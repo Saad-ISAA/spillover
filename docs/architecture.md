@@ -64,8 +64,13 @@ cwd ──► RouteStore.load()
                                     yes ───────► routed: apply ProfileEnvironment, exec real Claude
 ```
 
-`SPILLOVER_BYPASS=1` skips the decision. `RealClaudeLocator` never returns Spillover's own
-launcher or shim, so a launch cannot loop.
+`SPILLOVER_BYPASS=1` skips the decision. Editors call the launcher as `<launcher> <their Claude
+binary> <Claude's arguments>`, the way `exec "$@"` runs it: that binary, the exact version the
+extension expects, is what runs, and it is not passed on as an argument (Claude would read it as
+a prompt, which breaks commands such as `claude edit-chrome-settings --json`). Otherwise
+`RealClaudeLocator` finds Claude. Neither ever runs Spillover's own launcher or shim, so a launch
+cannot loop. Shared MCP servers are added to chats only; in an editor call, a launch whose first
+argument is a word rather than an option is a command.
 
 ## Usage
 

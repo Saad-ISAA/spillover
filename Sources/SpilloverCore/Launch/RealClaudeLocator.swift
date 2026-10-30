@@ -43,6 +43,10 @@ public struct RealClaudeLocator {
 
     // MARK: Internals
 
+    /// True for a Claude binary named by an editor that may be run: executable, and not one of
+    /// Spillover's own entry points (which would loop).
+    public func accepts(_ path: String) -> Bool { usable(path) }
+
     private func usable(_ path: String) -> Bool {
         guard FileManager.default.isExecutableFile(atPath: path) else { return false }
         return !isOurs(path)

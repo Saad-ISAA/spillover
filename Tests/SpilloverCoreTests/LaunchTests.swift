@@ -64,23 +64,60 @@ final class LaunchPlannerTests: XCTestCase {
             try FileManager.default.destinationOfSymbolicLink(atPath: link.path), box.home.appendingPathComponent(".claude.json").path)
 
         // Chats get it as one token after Claude's own arguments, which are left as they were.
-        // Editors pass the Claude binary first; nothing may come before it, or an option that
-        // takes several values reads the binary as one of them.
-        let binary = "/Users/example/.vscode/extensions/anthropic.claude-code-2.1.312-darwin-arm64/resources/native-binary/claude"
-        let chat = [binary, "--output-format", "stream-json", "--resume=abc"]
-        guard case .exec(let plan, _) = LaunchPlanner(env: env).plan(request(chat)) else { return XCTFail() }
+        let binary = try box.fakeExecutable(".vscode/extensions/anthropic.claude-code-2.1.314-darwin-arm64/resources/native-binary/claude").path
+        let options = ["--output-format", "stream-json", "--resume=abc"]
+        guard case .exec(let plan, _) = LaunchPlanner(env: env).plan(request([binary] + options)) else { return XCTFail() }
         XCTAssertEqual(plan.extraArgs, ["--mcp-config=\(link.path)"])
-        XCTAssertEqual(plan.args, chat)
-        XCTAssertEqual(plan.fullArgs, chat + ["--mcp-config=\(link.path)"])
+        XCTAssertEqual(plan.fullArgs, options + ["--mcp-config=\(link.path)"])
         // A `--` keeps everything after it as text, so the flag goes in front of it.
         guard case .exec(let print, _) = LaunchPlanner(env: env).plan(request(["-p", "--", "--hi"])) else { return XCTFail() }
         XCTAssertEqual(print.fullArgs, ["-p", "--mcp-config=\(link.path)", "--", "--hi"])
         // Commands and launches that choose their own MCP configuration do not.
         XCTAssertEqual(extras(["auth", "status", "--json"]), [])
         XCTAssertEqual(extras([binary, "auth", "status", "--json"]), [])
+        XCTAssertEqual(extras([binary, "edit-chrome-settings", "--json"]), [])
         XCTAssertEqual(extras(["--strict-mcp-config", "--mcp-config", "/x.json"]), [])
         // The normal login itself never gets the flag.
         XCTAssertNil(sharing.sharedMcpConfig(for: .builtInDefault()))
+    }
+
+    func testTheEditorsClaudeBinaryIsRunNotPassedOn() throws {
+        // Editors call the wrapper as `<launcher> <their Claude> <arguments>`. Passed on, the
+        // binary's path read as a prompt and broke commands: `claude <path> edit-chrome-settings
+        // --json` failed with "unknown option '--json'".
+        let (box, env, located) = try setup()
+        let bundled = try box.fakeExecutable(".vscode/extensions/anthropic.claude-code-2.1.314-darwin-arm64/resources/native-binary/claude").path
+        func plan(_ args: [String], mode: LaunchMode = .editorWrapper) -> LaunchPlan? {
+            if case .exec(let p, _) = LaunchPlanner(env: env).plan(
+                LaunchRequest(mode: mode, cwd: box.home.path, args: args, environment: env.processEnv))
+            {
+                return p
+            }
+            return nil
+        }
+        let command = try XCTUnwrap(plan([bundled, "edit-chrome-settings", "--enabled-by-default", "true", "--json"]))
+        XCTAssertEqual(command.executable, bundled)  // exactly the version the extension expects
+        XCTAssertEqual(command.args, ["edit-chrome-settings", "--enabled-by-default", "true", "--json"])
+        XCTAssertEqual(command.skippedLeadingArgs, 1)
+
+        let chat = try XCTUnwrap(plan([bundled, "--output-format", "stream-json"]))
+        XCTAssertEqual(chat.executable, bundled)
+        XCTAssertEqual(chat.fullArgs, ["--output-format", "stream-json"])
+
+        // Without a binary named first, or with one that cannot run, Claude is found as before
+        // and every argument is passed on.
+        let plain = try XCTUnwrap(plan(["--output-format", "stream-json"]))
+        XCTAssertEqual(plain.executable, located.path)
+        XCTAssertEqual(plain.skippedLeadingArgs, 0)
+        let missing = try XCTUnwrap(plan(["/Users/example/gone/claude", "--x"]))
+        XCTAssertEqual(missing.executable, located.path)
+        XCTAssertEqual(missing.args, ["/Users/example/gone/claude", "--x"])
+        // Spillover's own launcher is never run in its place (that would loop).
+        let ours = try XCTUnwrap(plan([env.paths.launcher.path, "--x"]))
+        XCTAssertNotEqual(ours.executable, env.paths.launcher.path)
+        // In a terminal the first word can be a prompt, so it is always passed on.
+        let shell = try XCTUnwrap(plan([bundled, "--x"], mode: .shellShim))
+        XCTAssertEqual(shell.args, [bundled, "--x"])
     }
 
     func testRoutedToDefaultUnsetsDirectory() throws {

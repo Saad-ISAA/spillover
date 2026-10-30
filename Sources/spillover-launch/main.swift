@@ -45,13 +45,16 @@ case .exec(let plan, _):
     cEnv.append(nil)
 
     var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup(plan.executable)]
-    // argv[i] is plan.args[i - 1]; the extra arguments go in at plan.extraArgsIndex.
-    let insertAt = min(max(plan.extraArgsIndex, 0), Int(CommandLine.argc) - 1) + 1
-    for i in 1..<Int(CommandLine.argc) {
+    // argv[first + i] is plan.args[i] (an editor's Claude binary, when named first, is skipped);
+    // the extra arguments go in at plan.extraArgsIndex.
+    let argc = Int(CommandLine.argc)
+    let first = min(1 + plan.skippedLeadingArgs, argc)
+    let insertAt = min(max(plan.extraArgsIndex, 0), argc - first) + first
+    for i in first..<argc {
         if i == insertAt { for extra in plan.extraArgs { cArgs.append(strdup(extra)) } }
         cArgs.append(CommandLine.unsafeArgv[i])
     }
-    if insertAt == Int(CommandLine.argc) { for extra in plan.extraArgs { cArgs.append(strdup(extra)) } }
+    if insertAt == argc { for extra in plan.extraArgs { cArgs.append(strdup(extra)) } }
     cArgs.append(nil)
 
     execve(plan.executable, &cArgs, &cEnv)

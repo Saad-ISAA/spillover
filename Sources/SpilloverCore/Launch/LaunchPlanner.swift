@@ -26,16 +26,19 @@ public struct LaunchPlan: Equatable, Sendable {
     /// Arguments Spillover adds to Claude's own (which are passed on unchanged).
     public var extraArgs: [String] = []
     /// Where in `args` the extra arguments go: after Claude's own options, never in front of
-    /// them. Editors pass the Claude binary as the first argument, and an option that takes
-    /// several values would read it as one of them.
+    /// them (an option that takes several values would read the next argument as one of them).
     public var extraArgsIndex: Int
+    /// How many of the launcher's own arguments are not passed on: 1 when an editor named its
+    /// Claude binary first (that binary is `executable`, not one of Claude's arguments).
+    public var skippedLeadingArgs: Int
 
     public init(
         executable: String, args: [String], environment: [String: String], extraArgs: [String] = [],
-        extraArgsIndex: Int? = nil
+        extraArgsIndex: Int? = nil, skippedLeadingArgs: Int = 0
     ) {
         self.executable = executable
         self.args = args
+        self.skippedLeadingArgs = skippedLeadingArgs
         self.environment = environment
         self.extraArgs = extraArgs
         self.extraArgsIndex = extraArgsIndex ?? args.count
@@ -94,9 +97,15 @@ public struct LaunchPlanner {
                 "spillover: \(refusal.message)\n(Set SPILLOVER_BYPASS=1 to run Claude without routing.)")
         }
 
+        // Editors call the wrapper as `<launcher> <their Claude binary> <Claude's arguments>`, the
+        // way `exec "$@"` would run it. That binary is the one to run (the exact version the
+        // extension expects), and it is not one of Claude's arguments: left in, Claude reads it as
+        // a prompt, so a command such as `claude edit-chrome-settings --json` fails.
+        let editorBinary = Self.editorBinary(request).flatMap { locator.accepts($0) ? $0 : nil }
+        let claudeArgs = editorBinary == nil ? request.args : Array(request.args.dropFirst())
         guard
-            let executable = locator.locate(
-                mode: request.mode, baseEnv: request.environment, parentExecutable: request.parentExecutable)
+            let executable = editorBinary
+                ?? locator.locate(mode: request.mode, baseEnv: request.environment, parentExecutable: request.parentExecutable)
         else {
             log.append(mode: request.mode, cwd: request.cwd, profile: "-", outcome: "refused:noClaude")
             return .refuse(
@@ -118,13 +127,13 @@ public struct LaunchPlanner {
             outcome += handOff(conversation, cwd: request.cwd, to: target, among: profiles)
         }
         // An account that shares MCP servers gets them for chats (not for commands such as
-        // `claude auth status`), unless the launch already chooses its MCP configuration.
-        // One `--opt=value` token at the end (before a `--`), so it can neither take nor give up
-        // a neighbouring argument.
+        // `claude auth status` or `claude edit-chrome-settings`), unless the launch already chooses
+        // its MCP configuration. One `--opt=value` token at the end (before a `--`), so it can
+        // neither take nor give up a neighbouring argument.
         var extraArgs: [String] = []
         if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target),
-            SessionScanner.isChat(argv: Self.claudeArgs(request)),
-            !request.args.contains(where: { $0.hasPrefix("--mcp-config") || $0 == "--strict-mcp-config" })
+            Self.isChat(claudeArgs, mode: request.mode),
+            !claudeArgs.contains(where: { $0.hasPrefix("--mcp-config") || $0 == "--strict-mcp-config" })
         {
             extraArgs = ["--mcp-config=\(mcp.path)"]
             outcome += "+mcp"
@@ -132,17 +141,26 @@ public struct LaunchPlanner {
         log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: outcome)
         return .exec(
             LaunchPlan(
-                executable: executable, args: request.args, environment: environment, extraArgs: extraArgs,
-                extraArgsIndex: request.args.firstIndex(of: "--") ?? request.args.count),
+                executable: executable, args: claudeArgs, environment: environment, extraArgs: extraArgs,
+                extraArgsIndex: claudeArgs.firstIndex(of: "--") ?? claudeArgs.count,
+                skippedLeadingArgs: editorBinary == nil ? 0 : 1),
             resolution)
     }
 
-    /// Claude's arguments without the Claude binary that editors pass first to the wrapper.
-    static func claudeArgs(_ request: LaunchRequest) -> [String] {
+    /// The Claude binary an editor names as the wrapper's first argument, if it did.
+    static func editorBinary(_ request: LaunchRequest) -> String? {
         guard request.mode == .editorWrapper, let first = request.args.first, first.hasPrefix("/"),
             (first as NSString).lastPathComponent.hasPrefix("claude")
-        else { return request.args }
-        return Array(request.args.dropFirst())
+        else { return nil }
+        return first
+    }
+
+    /// A chat, as opposed to a command. Editors start chats with options only; any leading word
+    /// is a command (`edit-chrome-settings`, `auth`, …). In a terminal a leading word can also be
+    /// a prompt, so only the known commands count there.
+    static func isChat(_ args: [String], mode: LaunchMode) -> Bool {
+        if mode == .editorWrapper, let first = args.first, !first.hasPrefix("-") { return false }
+        return SessionScanner.isChat(argv: args)
     }
 
     /// A resumed conversation must exist in the account it starts on: copy the newest copy there

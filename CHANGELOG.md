@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.8 (unreleased)
+
+- Fixed: in VS Code, Claude in Chrome could not be switched on ("error: unknown option '--json'"),
+  and other Claude commands the extension runs could fail the same way. VS Code hands Spillover
+  the Claude it wants to run as the first argument; Spillover passed that path on to Claude as an
+  argument, where it was read as a prompt. Spillover now runs exactly that Claude, the version
+  the extension expects, with only Claude's own arguments, and adds shared MCP servers to chats
+  only, never to such commands.
+
 ## 0.1.7 (2026-10-29)
 
 - Auto now picks the account with the most room, as it says: the one whose fuller limit (session
