@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.9 (unreleased)
+## 0.1.9 (2026-10-30)
 
 - Account caps (Accounts → each account → Stop using it at): a share of the week and of the
   5-hour window an account may use, such as 70%. At a cap, Spillover stops using the account
