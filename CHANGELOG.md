@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.8 (unreleased)
+## 0.1.8 (2026-10-30)
 
 - Fixed: in VS Code, Claude in Chrome could not be switched on ("error: unknown option '--json'"),
   and other Claude commands the extension runs could fail the same way. VS Code hands Spillover
