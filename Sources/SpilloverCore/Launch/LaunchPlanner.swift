@@ -118,6 +118,14 @@ public struct LaunchPlanner {
         var outcome = bypass ? "bypass" : "unrouted"
         var target = Profile.builtInDefault()
         if case .routed(let profile, let route) = resolution {
+            // A folder assigned to an account at a cap the user set starts no chats on it until
+            // that window resets (Auto folders never pick such an account; commands still run).
+            if route.profileId != Profile.autoID, Self.isChat(claudeArgs, mode: request.mode),
+                let window = AutoPolicyStore(env: env).current().capReached(UsageStore(env: env).load(profileId: profile.id))
+            {
+                log.append(mode: request.mode, cwd: request.cwd, profile: profile.id, outcome: "refused:capped")
+                return .refuse(Self.cappedMessage(profile, window))
+            }
             environment = ProfileEnvironment.apply(profile, to: environment)
             profileID = profile.id
             outcome = route.profileId == Profile.autoID ? "routed:auto" : "routed"
@@ -145,6 +153,16 @@ public struct LaunchPlanner {
                 extraArgsIndex: claudeArgs.firstIndex(of: "--") ?? claudeArgs.count,
                 skippedLeadingArgs: editorBinary == nil ? 0 : 1),
             resolution)
+    }
+
+    static func cappedMessage(_ profile: Profile, _ window: UsageWindow) -> String {
+        let reset = DateFormatter.localizedString(from: window.resetsAt, dateStyle: .short, timeStyle: .short)
+        let which = window.kind == .sevenDay ? "weekly" : "5-hour"
+        return """
+            spillover: \(profile.displayName) has reached the \(which) cap you set for it, so chats in this folder \
+            pause until that window resets (\(reset)); Spillover resumes them then. To continue now, assign \
+            the folder to another account or to Auto in Spillover, or raise the cap under Accounts.
+            """
     }
 
     /// The Claude binary an editor names as the wrapper's first argument, if it did.

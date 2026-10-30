@@ -54,7 +54,7 @@ struct SessionsView: View {
     /// Chats that stopped on a usage limit, and what Spillover will do about each.
     private var stoppedByLimit: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Stopped by a limit").font(TypeScale.bodyStrong).foregroundStyle(Ink.text).padding(.bottom, 8)
+            Text("Stopped by a limit or a cap").font(TypeScale.bodyStrong).foregroundStyle(Ink.text).padding(.bottom, 8)
             Rule()
             ForEach(model.stoppedChats) { chat in
                 HStack {
@@ -66,7 +66,7 @@ struct SessionsView: View {
                     Text(model.profile(id: chat.targetProfileId ?? "")?.displayName ?? "–")
                         .font(TypeScale.body).foregroundStyle(Ink.muted).lineLimit(1)
                         .frame(width: 150, alignment: .leading)
-                    Text("stopped \(Fmt.moment(chat.stop.stoppedAt, now: model.now))")
+                    Text("\(chat.pausedAtCap ? "paused" : "stopped") \(Fmt.moment(chat.stop.stoppedAt, now: model.now))")
                         .font(TypeScale.meta.monospacedDigit()).foregroundStyle(Ink.muted)
                         .frame(width: 110, alignment: .trailing)
                     ResumeStatePill(chat: chat).frame(width: 170, alignment: .trailing)

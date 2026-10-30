@@ -25,7 +25,7 @@ struct ResumePanel: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(chat.stop.title ?? "Untitled chat").font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1)
-                                Text("\(Fmt.folderName(chat.stop.cwd)) · stopped \(Fmt.moment(chat.stop.stoppedAt, now: model.now))")
+                                Text("\(Fmt.folderName(chat.stop.cwd)) · \(chat.pausedAtCap ? "paused at the cap" : "stopped") \(Fmt.moment(chat.stop.stoppedAt, now: model.now))")
                                     .font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)

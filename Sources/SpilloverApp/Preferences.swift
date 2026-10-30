@@ -154,6 +154,14 @@ enum LimitNotifier {
             guard let s = snapshots[p.id] else { continue }
             for w in s.windows where w.kind != .spendLimit {
                 let pct = w.effectivePercentage(at: now)
+                if let cap = policy.caps[p.id]?.limit(for: w.kind), pct >= cap {
+                    let key = "\(p.id)|\(w.kind.rawValue)|\(Int(w.resetsAt.timeIntervalSince1970))|cap"
+                    if !sent.contains(key) {
+                        sent.insert(key)
+                        notifyCap(p, window: w, cap: cap, snapshots: snapshots, profiles: profiles, policy: policy, now: now, key: key)
+                    }
+                    continue
+                }
                 guard let threshold = thresholds.last(where: { pct >= $0 }) else { continue }
                 let key = "\(p.id)|\(w.kind.rawValue)|\(Int(w.resetsAt.timeIntervalSince1970))|\(Int(threshold))"
                 guard !sent.contains(key) else { continue }
@@ -175,6 +183,33 @@ enum LimitNotifier {
             }
         }
         // Keep the memory small: only keys whose window has not reset yet matter.
+        defaults.set(Array(sent), forKey: "sentLimitNotifications")
+        prune(defaults, now: now)
+    }
+
+    /// An account reached a cap the user set: Spillover stops using it until the window resets.
+    private static func notifyCap(
+        _ p: Profile, window w: UsageWindow, cap: Double, snapshots: [String: UsageSnapshot], profiles: [Profile],
+        policy: AutoPolicy, now: Date, key: String
+    ) {
+        let content = UNMutableNotificationContent()
+        let which = w.kind == .sevenDay ? "weekly" : "5-hour"
+        content.title = "\(p.displayName) reached its \(Int(cap))% \(which) cap"
+        let pause = "Its chats pause and resume when it resets in \(Fmt.countdown(to: w.resetsAt, now: now))."
+        if let target = policy.choose(profiles: profiles.filter { $0.id != p.id }, snapshots: snapshots, now: now),
+            !policy.isOutOfRoom(snapshots[target.id], now: now)
+        {
+            content.body = "\(pause) \(target.displayName) has the most room."
+            content.categoryIdentifier = category(movingTo: target)
+            content.userInfo = ["from": p.id, "to": target.id]
+        } else {
+            content.body = pause
+        }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
+    }
+
+    private static func prune(_ defaults: UserDefaults, now: Date) {
+        let sent = Set(defaults.stringArray(forKey: "sentLimitNotifications") ?? [])
         let live = sent.filter { key in
             let parts = key.split(separator: "|")
             guard parts.count == 4, let t = Double(parts[2]) else { return false }

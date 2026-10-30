@@ -114,6 +114,7 @@ backups/              editor settings before each edit
 usage/                captured limits and the statusline chain
 limit-resumes.json    chats stopped by a limit: room since, resumed or why not (one week)
 awake.json            when to keep the Mac awake (off unless turned on)
+cap-pauses.json       chats paused at an account cap, until they are resumed (one week)
 tmp/                  short-lived Terminal scripts for login
 ```
 
@@ -208,6 +209,20 @@ windows do not switch back and forth. When a new account is needed, the one with
 wins: of the accounts with room (not full, and not forecast to run out within `runOutMinutes`),
 the one whose fullest limit, session or week, is lowest. The preference order in Setup only
 breaks ties. With no account left with room, the least used one is taken.
+
+## Account caps
+
+`AutoPolicy.caps` (in `auto.json`) holds, per account, an `AccountCap`: a percentage of the
+5-hour and of the weekly window the account may use. `AutoPolicy.capReached` names the window at
+its cap. A capped account is full for Auto (`isFull`, `isOutOfRoom`, `isNearlyOut`), so Auto
+picks another account and moves open chats off it; when no account has room, one not at a cap is
+preferred. For a folder assigned to a capped account the launcher refuses new chats (commands
+still run; unassigned folders are untouched), and the app pauses chats running there at their
+next pause (`Pausing.swift`: the chat is noted in `cap-pauses.json`, then ended). `CapPauses`
+turns those notes into stops for the resume tracker; `LimitStops.roomSince` counts a capped
+window as having no room until it resets, so each paused chat is resumed a minute after the
+reset. A pause is dropped once someone writes to the chat. A notification marks the moment an
+account reaches a cap and offers to move its work to the account with the most room.
 
 ## Keeping the Mac awake
 

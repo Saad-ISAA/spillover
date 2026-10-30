@@ -164,6 +164,8 @@ private struct AccountCard: View {
                 Spacer(minLength: 0)
             }
 
+            CapControls(profile: profile)
+
             if !profile.isDefault {
                 DisclosureGroup(isExpanded: $showSharing) {
                     SharingToggles(profile: profile).padding(.top, 8)
@@ -245,6 +247,45 @@ private struct AccountCard: View {
 }
 
 /// Toggles for linking skills/settings/etc. from the Default profile.
+/// The caps the user sets on an account: past them, Spillover stops using it until the window
+/// resets (Auto picks another account; folders assigned to it pause and resume after the reset).
+private struct CapControls: View {
+    @EnvironmentObject var model: AppModel
+    let profile: Profile
+
+    var body: some View {
+        let cap = model.autoPolicy.caps[profile.id] ?? AccountCap()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                Text("Stop using it at").font(TypeScale.body).foregroundStyle(Ink.muted)
+                choice("Week", cap.sevenDay) { v in model.setCap(profile) { $0.sevenDay = v } }
+                choice("5 hours", cap.fiveHour) { v in model.setCap(profile) { $0.fiveHour = v } }
+                Spacer(minLength: 0)
+            }
+            if let w = model.autoPolicy.capReached(model.snapshots[profile.id], now: model.now) {
+                Text("At its \(w.kind == .sevenDay ? "weekly" : "5-hour") cap: not used until it resets (\(Fmt.moment(w.resetsAt, now: model.now))); its paused chats resume then.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.tone(.warning))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !cap.isEmpty {
+                Text("Auto picks another account at the cap; folders assigned to this one pause their chats until the window resets, then resume them.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func choice(_ label: String, _ value: Double?, set: @escaping (Double?) -> Void) -> some View {
+        Menu {
+            Button("No cap") { set(nil) }
+            ForEach([50, 60, 70, 80, 90], id: \.self) { p in Button("\(p)%") { set(Double(p)) } }
+        } label: {
+            Text("\(label): \(value.map { "\(Int($0))%" } ?? "no cap")").font(TypeScale.body)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+}
+
 private struct SharingToggles: View {
     @EnvironmentObject var model: AppModel
     let profile: Profile

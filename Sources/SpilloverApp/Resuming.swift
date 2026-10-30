@@ -10,6 +10,8 @@ struct StoppedChat: Identifiable, Equatable {
     let targetProfileId: String?
     /// When Spillover expects to resume it, while its account has no room yet.
     let expected: Date?
+    /// Paused by Spillover at a cap the user set, rather than stopped by Claude at a limit.
+    let pausedAtCap: Bool
 
     var id: String { stop.conversationId }
 }
@@ -30,13 +32,22 @@ extension AppModel {
         let env = self.env
         let profiles = self.profiles
         let snapshots = self.snapshots
+        let caps = self.autoPolicy.caps
         Task.detached(priority: .utility) {
             let resolver = Resolver(env: env)
             let log = LimitResumeLog(env: env)
             let history = UsageHistory(env: env)
             var list: [StoppedChat] = []
             var due: [(stop: LimitStop, target: String)] = []
-            for stop in LimitStops(env: env).scan(profiles: profiles) {
+            // Chats Claude stopped at a limit, and chats Spillover paused at a cap (the later stop
+            // of a chat wins).
+            let paused = CapPauses(env: env).stops(profiles: profiles)
+            var byChat: [String: (LimitStop, Bool)] = [:]
+            for stop in LimitStops(env: env).scan(profiles: profiles) { byChat[stop.conversationId] = (stop, false) }
+            for stop in paused where (byChat[stop.conversationId]?.0.stoppedAt ?? .distantPast) < stop.stoppedAt {
+                byChat[stop.conversationId] = (stop, true)
+            }
+            for (stop, pausedAtCap) in byChat.values.sorted(by: { $0.0.stoppedAt < $1.0.stoppedAt }) {
                 var target: String?
                 switch resolver.resolve(cwd: stop.cwd, preferring: stop.profileId, record: false) {
                 case .routed(let p, _): target = p.id
@@ -44,13 +55,17 @@ extension AppModel {
                 case .refused: target = nil
                 }
                 let snapshot = target.flatMap { snapshots[$0] }
-                let room = target.flatMap { LimitStops.roomSince(snapshot, history: history.load(profileId: $0), after: stop.stoppedAt) }
+                let cap = target.flatMap { caps[$0] }
+                let room = target.flatMap {
+                    LimitStops.roomSince(snapshot, history: history.load(profileId: $0), after: stop.stoppedAt, cap: cap)
+                }
                 let entry = log.note(stop, roomSince: room)
                 list.append(
                     StoppedChat(
                         stop: stop, entry: entry, targetProfileId: target,
                         expected: entry.roomSince.map { $0.addingTimeInterval(LimitStops.grace) }
-                            ?? LimitStops.expectedResume(snapshot)))
+                            ?? LimitStops.expectedResume(snapshot, cap: cap),
+                        pausedAtCap: pausedAtCap))
                 if LimitResumeLog.isDue(entry), let target { due.append((stop, target)) }
             }
             let found = list

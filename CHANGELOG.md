@@ -2,6 +2,14 @@
 
 ## 0.1.9 (unreleased)
 
+- Account caps (Accounts → each account → Stop using it at): a share of the week and of the
+  5-hour window an account may use, such as 70%. At a cap, Spillover stops using the account
+  until that window resets: Auto counts it as full and moves its open chats to the account with
+  the most room; folders assigned to it pause their running chats at their next pause and start
+  no new ones (the chat panel says why); a notification offers to move the work elsewhere. When
+  the window resets, the paused chats are resumed in their own panels a minute later. The
+  Overview lists them with when they resume.
+
 - Moving a chat yourself (reassigning its folder, or Move in Sessions) now works like Auto's moves
   when Resume chats automatically is on: it waits only for the chat's current reply, then the
   chat continues on the new account and is told to resume its background work there. Every move

@@ -67,6 +67,24 @@ public struct LimitStops {
         .sorted { $0.stoppedAt < $1.stoppedAt }
     }
 
+    /// True when someone wrote to the chat after `since` (a prompt, not a background notice).
+    static func continued(transcript: URL, since: Date) -> Bool {
+        for line in tail(of: transcript, bytes: 512 * 1024).split(separator: 0x0A).reversed() {
+            guard line.range(of: Data("\"user\"".utf8)) != nil,
+                let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                obj["type"] as? String == "user", obj["isSidechain"] as? Bool != true, obj["isMeta"] as? Bool != true,
+                !isTaskNotice(obj), !isToolResult(obj), let at = timestamp(obj)
+            else { continue }
+            return at > since
+        }
+        return false
+    }
+
+    private static func isToolResult(_ obj: [String: Any]) -> Bool {
+        guard let blocks = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return false }
+        return blocks.contains { $0["type"] as? String == "tool_result" }
+    }
+
     /// True once the chat has been sent `message` after it stopped (it resumed).
     public static func wasResumed(_ stop: LimitStop, transcript: URL) -> Bool {
         let tail = tail(of: transcript, bytes: 512 * 1024)
@@ -92,17 +110,21 @@ public struct LimitStops {
     /// a latest reading that saw the limit gives its window's reset, and one taken after the stop
     /// that shows room counts from when it was taken.
     public static func roomSince(
-        _ snapshot: UsageSnapshot?, history: [UsagePoint] = [], after stoppedAt: Date, now: Date = Date()
+        _ snapshot: UsageSnapshot?, history: [UsagePoint] = [], after stoppedAt: Date, now: Date = Date(),
+        cap: AccountCap? = nil
     ) -> Date? {
-        guard let snapshot, snapshot.peakPercentage(at: now) < AutoPolicy.nearlyOutPercentage else { return nil }
-        let full = AutoPolicy.nearlyOutPercentage
-        let limited = snapshot.windows.filter { $0.effectivePercentage(at: snapshot.capturedAt) >= full }
+        guard let snapshot, snapshot.peakPercentage(at: now) < AutoPolicy.nearlyOutPercentage,
+            cap?.reached(in: snapshot, now: now) == nil
+        else { return nil }
+        // A window counts as stopped at the limit, or at the cap the user set for it.
+        let full = { (kind: UsageWindow.Kind) in min(AutoPolicy.nearlyOutPercentage, cap?.limit(for: kind) ?? 100) }
+        let limited = snapshot.windows.filter { $0.effectivePercentage(at: snapshot.capturedAt) >= full($0.kind) }
         if let reset = limited.map(\.resetsAt).max() { return reset }
         let after = history.filter { $0.at > stoppedAt }.sorted { $0.at < $1.at }
-        if let lastFull = after.lastIndex(where: { max($0.fiveHour ?? 0, $0.sevenDay ?? 0) >= full }) {
+        let atLimit = { (p: UsagePoint) in UsageWindow.Kind.allCases.filter { (p.value($0) ?? 0) >= full($0) } }
+        if let lastFull = after.lastIndex(where: { !atLimit($0).isEmpty }) {
             let point = after[lastFull]
-            let resets = UsageWindow.Kind.allCases.filter { (point.value($0) ?? 0) >= full }.compactMap { point.resetsAt($0) }
-            if let reset = resets.max() { return reset }
+            if let reset = atLimit(point).compactMap({ point.resetsAt($0) }).max() { return reset }
             return after.indices.contains(lastFull + 1) ? after[lastFull + 1].at : nil
         }
         if let first = after.first { return first.at }
@@ -110,10 +132,12 @@ public struct LimitStops {
     }
 
     /// When the chat is expected to be resumed, while its account still has no room: the reset
-    /// of the window that hit the limit, plus the grace period. Nil when that is not known.
-    public static func expectedResume(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Date? {
+    /// of the window that hit the limit (or the cap the user set), plus the grace period. Nil
+    /// when that is not known.
+    public static func expectedResume(_ snapshot: UsageSnapshot?, now: Date = Date(), cap: AccountCap? = nil) -> Date? {
         guard let snapshot else { return nil }
-        let limited = snapshot.windows.filter { $0.effectivePercentage(at: now) >= AutoPolicy.nearlyOutPercentage }
+        let full = { (kind: UsageWindow.Kind) in min(AutoPolicy.nearlyOutPercentage, cap?.limit(for: kind) ?? 100) }
+        let limited = snapshot.windows.filter { $0.effectivePercentage(at: now) >= full($0.kind) }
         return limited.map(\.resetsAt).max().map { $0.addingTimeInterval(grace) }
     }
 
@@ -328,5 +352,80 @@ public struct LimitResumeLog {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(kept) { try? SafeFS.writeAtomic(data, to: url) }
+    }
+}
+
+/// Chats Spillover paused because their account reached a cap the user set (Claude itself had not
+/// stopped them). They are resumed like chats stopped by a limit once that window resets; a chat
+/// someone wrote to since its pause is no longer listed.
+public struct CapPauses {
+    public struct Pause: Codable, Equatable, Sendable {
+        public var cwd: String
+        public var title: String?
+        public var profileId: String
+        public var pausedAt: Date
+
+        public init(cwd: String, title: String?, profileId: String, pausedAt: Date) {
+            self.cwd = cwd
+            self.title = title
+            self.profileId = profileId
+            self.pausedAt = pausedAt
+        }
+    }
+
+    private let env: SBEnvironment
+
+    public init(env: SBEnvironment) {
+        self.env = env
+    }
+
+    private var url: URL { env.paths.root.appendingPathComponent("cap-pauses.json") }
+
+    public func all() -> [String: Pause] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([String: Pause].self, from: data)) ?? [:]
+    }
+
+    public func record(conversationId: String, _ pause: Pause) {
+        var pauses = all()
+        pauses[conversationId] = pause
+        save(pauses)
+    }
+
+    public func remove(_ conversationId: String) {
+        var pauses = all()
+        guard pauses.removeValue(forKey: conversationId) != nil else { return }
+        save(pauses)
+    }
+
+    /// The paused chats still waiting, as stops to resume (the newest copy of each transcript).
+    /// Pauses whose chat has been written to since, or that are over a week old, are dropped.
+    public func stops(profiles: [Profile], now: Date = Date()) -> [LimitStop] {
+        var pauses = all()
+        var stops: [LimitStop] = []
+        let store = ConversationStore(env: env)
+        for (id, pause) in pauses {
+            guard now.timeIntervalSince(pause.pausedAt) < 8 * 86400,
+                let copy = store.holders(id: id, cwd: pause.cwd, among: profiles).first,
+                !LimitStops.continued(transcript: copy.file, since: pause.pausedAt)
+            else {
+                pauses.removeValue(forKey: id)
+                continue
+            }
+            stops.append(
+                LimitStop(
+                    conversationId: id, cwd: pause.cwd, title: pause.title ?? LimitStops.title(transcript: copy.file),
+                    stoppedAt: pause.pausedAt, profileId: pause.profileId, transcript: copy.file))
+        }
+        if pauses.count != all().count { save(pauses) }
+        return stops
+    }
+
+    private func save(_ pauses: [String: Pause]) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(pauses) { try? SafeFS.writeAtomic(data, to: url) }
     }
 }

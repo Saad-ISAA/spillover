@@ -24,10 +24,13 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// that stopped its background work, and once a limit it stopped on has reset. Applies to every
     /// folder. Off until the user turns it on (it needs the Accessibility permission).
     public var resumeChats = false
+    /// Caps the user set per account (account id → cap). An account at a cap counts as full
+    /// until that window resets.
+    public var caps: [String: AccountCap] = [:]
 
     public init(
         order: [String] = [], threshold: Double = 90, runOutMinutes: Double = 30, moveOpenChats: Bool = true,
-        unavailable: [String] = [], resumeChats: Bool = false
+        unavailable: [String] = [], resumeChats: Bool = false, caps: [String: AccountCap] = [:]
     ) {
         self.order = order
         self.threshold = threshold
@@ -35,10 +38,11 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         self.moveOpenChats = moveOpenChats
         self.unavailable = unavailable
         self.resumeChats = resumeChats
+        self.caps = caps
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats
+        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,6 +54,13 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         moveOpenChats = try c.decodeIfPresent(Bool.self, forKey: .moveOpenChats) ?? true
         unavailable = try c.decodeIfPresent([String].self, forKey: .unavailable) ?? []
         resumeChats = try c.decodeIfPresent(Bool.self, forKey: .resumeChats) ?? false
+        caps = try c.decodeIfPresent([String: AccountCap].self, forKey: .caps) ?? [:]
+    }
+
+    /// The window of the account behind `snapshot` that has reached the cap the user set, if any.
+    public func capReached(_ snapshot: UsageSnapshot?, now: Date = Date()) -> UsageWindow? {
+        guard let snapshot, let cap = caps[snapshot.profileId] else { return nil }
+        return cap.reached(in: snapshot, now: now)
     }
 
     /// The accounts Auto may choose from, in preference order: listed, not marked unavailable,
@@ -80,13 +91,13 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// on it move.
     public func isFull(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Bool {
         guard let snapshot else { return false }
-        return snapshot.peakPercentage(at: now) >= threshold
+        return snapshot.peakPercentage(at: now) >= threshold || capReached(snapshot, now: now) != nil
     }
 
     /// True when the account should not be picked for new work: full, or forecast to run out soon.
     public func isOutOfRoom(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Bool {
         guard let snapshot else { return false }
-        if snapshot.peakPercentage(at: now) >= threshold { return true }
+        if isFull(snapshot, now: now) { return true }
         for w in snapshot.windows {
             if case .runsOut(let at, _) = PaceForecast.forecast(w, now: now)?.outlook,
                 at.timeIntervalSince(now) <= runOutMinutes * 60
@@ -108,7 +119,7 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// limit would stop it anyway).
     public func isNearlyOut(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Bool {
         guard let snapshot else { return false }
-        if snapshot.peakPercentage(at: now) >= Self.nearlyOutPercentage { return true }
+        if snapshot.peakPercentage(at: now) >= Self.nearlyOutPercentage || capReached(snapshot, now: now) != nil { return true }
         for w in snapshot.windows {
             if case .runsOut(let at, _) = PaceForecast.forecast(w, now: now)?.outlook,
                 at.timeIntervalSince(now) <= Self.nearlyOutMinutes * 60
@@ -142,7 +153,9 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         let byRoom = { (a: Profile, b: Profile) in used(a) < used(b) }
         if let roomy = candidates.filter({ !isOutOfRoom(snapshots[$0.id], now: now) }).min(by: byRoom) { return roomy }
         if let notFull = candidates.filter({ !isFull(snapshots[$0.id], now: now) }).min(by: byRoom) { return notFull }
-        return candidates.min(by: byRoom)
+        // Nobody has room: the least used account, one not at a cap the user set if there is one.
+        let uncapped = candidates.filter { capReached(snapshots[$0.id], now: now) == nil }
+        return uncapped.min(by: byRoom) ?? candidates.min(by: byRoom)
     }
 
 }
@@ -171,6 +184,7 @@ public struct AutoPolicyStore {
             guard policy.threshold > 0, policy.threshold <= 100, policy.runOutMinutes >= 0 else {
                 return .corrupt("threshold out of range")
             }
+            guard policy.caps.values.allSatisfy(\.isValid) else { return .corrupt("an account cap is out of range") }
             return .loaded(policy)
         } catch {
             return .corrupt(error.localizedDescription)

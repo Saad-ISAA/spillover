@@ -60,6 +60,8 @@ final class AppModel: ObservableObject {
     /// Chats stopped by a usage limit, with what Spillover will do about each.
     @Published var stoppedChats: [StoppedChat] = []
     var checkingStoppedChats = false
+    /// Chats being paused at a cap right now (by conversation id).
+    var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
     @Published var lastStoppedCheck: Date?
     /// Whether macOS lets Spillover type into VS Code (re-checked on every refresh and whenever the
@@ -115,6 +117,16 @@ final class AppModel: ObservableObject {
                 if self.ticks % 20 == 0 && !self.scanning { self.scanLocalUsage() }
                 if self.ticks % 6 == 0 { self.refreshLimits() } else { self.followSavedLimits() }
             }
+        }
+    }
+
+    // MARK: Account caps
+
+    func setCap(_ profile: Profile, _ change: (inout AccountCap) -> Void) {
+        updateAutoPolicy { policy in
+            var cap = policy.caps[profile.id] ?? AccountCap()
+            change(&cap)
+            policy.caps[profile.id] = cap.isEmpty ? nil : cap
         }
     }
 
@@ -306,7 +318,10 @@ final class AppModel: ObservableObject {
             let assessed = scanner.assess(DemoSessions.load(env) ?? scanner.scan())
             await MainActor.run {
                 self.sessions = assessed
-                if !DemoSessions.isActive(env) { self.autoMoveChatsIfNeeded() }
+                if !DemoSessions.isActive(env) {
+                    self.autoMoveChatsIfNeeded()
+                    self.pauseChatsAtCaps()
+                }
             }
         }
     }
