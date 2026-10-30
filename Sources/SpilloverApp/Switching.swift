@@ -201,7 +201,9 @@ extension AppModel {
                 // work anyway).
                 var ready = false
                 var hadBackgroundWork = false
-                let deadline = Date().addingTimeInterval(automatic ? 6 * 3600 : 15 * 60)
+                // A move waits for the chat's next pause however long its turn runs (a long agentic
+                // turn rarely pauses within minutes), up to six hours.
+                let deadline = Date().addingTimeInterval(6 * 3600)
                 while Date() < deadline {
                     // An automatic move is dropped once the chat's account has room again.
                     if automatic, !(await MainActor.run { self.isStillBehind(session.pid) }) {
@@ -211,14 +213,13 @@ extension AppModel {
                     guard let transcript = conversations.transcript(id: id, cwd: cwd, in: source) else {
                         throw MoveFailure.transcriptMissing
                     }
-                    // With resuming on, an automatic move need not wait: the chat is told to resume
-                    // its work in its panel on the new account right after the switch.
-                    var stopsWork = false
-                    if automatic {
-                        stopsWork = await MainActor.run {
-                            (self.autoPolicy.resumeChats && ChatSender.isAllowed)
-                                || self.autoPolicy.isNearlyOut(self.snapshots[source.id], now: Date())
-                        }
+                    // With resuming on, no move waits for background work (one asked for in Folders or
+                    // Sessions included): the chat is told to resume its work in its panel on the new
+                    // account right after the switch. Without it, only an automatic move whose account
+                    // is about to stop working goes ahead anyway.
+                    let stopsWork = await MainActor.run {
+                        (self.autoPolicy.resumeChats && ChatSender.isAllowed)
+                            || (automatic && self.autoPolicy.isNearlyOut(self.snapshots[source.id], now: Date()))
                     }
                     let waitsForTasks = !stopsWork
                     if Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks) {

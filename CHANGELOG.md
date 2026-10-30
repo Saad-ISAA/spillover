@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (unreleased)
+
+- Moving a chat yourself (reassigning its folder, or Move in Sessions) now works like Auto's moves
+  when Resume chats automatically is on: it waits only for the chat's current reply, then the
+  chat continues on the new account and is told to resume its background work there. Every move
+  now waits up to six hours for the chat's next pause instead of giving up after 15 minutes, so a
+  chat in a long run of work still moves.
+
 ## 0.1.8 (2026-10-30)
 
 - Fixed: in VS Code, Claude in Chrome could not be switched on ("error: unknown option '--json'"),

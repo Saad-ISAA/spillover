@@ -129,13 +129,13 @@ process has ended, the panel keeps the conversation and its next message starts 
 2. waits until the chat is between turns and has no background work (`ConversationActivity`: the
    last conversational record is a finished assistant reply, the file is quiet, and every
    background subagent or background command the process started has reported back with a task
-   notification; they run inside the chat's process and would end with it). A manual move waits
-   for that background work. An automatic move does not wait when resuming chats is on (see
-   below: right after the switch the chat is told to resume its work in its own panel, and it
-   restarts its subagents and background commands itself), or when the account is about to stop
-   working (`AutoPolicy.isNearlyOut`: 98% of a limit, or forecast to reach one within 10
-   minutes); otherwise it waits too. A waiting automatic move is dropped when the chat's account
-   has room again;
+   notification; they run inside the chat's process and would end with it). With resuming chats
+   on, no move waits for that background work, whether Auto or the user started it (see below:
+   right after the switch the chat is told to resume its work in its own panel, and it restarts
+   its subagents and background commands itself). Without it, a move waits for the work, except
+   an automatic one whose account is about to stop working (`AutoPolicy.isNearlyOut`: 98% of a
+   limit, or forecast to reach one within 10 minutes). A move waits up to six hours for the
+   chat's next pause; a waiting automatic move is dropped when the chat's account has room again;
 3. ends that one process (`SessionControl.end`, which re-checks the pid is still the same chat).
    It sends SIGINT, which a chat between turns treats as a clean exit, so the editor shows no
    error; SIGTERM follows only if the process is still running five seconds later;
