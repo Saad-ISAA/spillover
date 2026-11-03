@@ -46,12 +46,21 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var capturedAt: Date
     public var windows: [UsageWindow]
     public var model: String?
+    /// The login the reading belongs to (`AccountIdentity`), when known.
+    public var account: String?
 
-    public init(profileId: String, capturedAt: Date, windows: [UsageWindow], model: String? = nil) {
+    public init(profileId: String, capturedAt: Date, windows: [UsageWindow], model: String? = nil, account: String? = nil) {
         self.profileId = profileId
         self.capturedAt = capturedAt
         self.windows = windows
         self.model = model
+        self.account = account
+    }
+
+    /// True when the reading is known to belong to another login than `identity`.
+    public func isFromAnotherLogin(than identity: String?) -> Bool {
+        guard let account, let identity else { return false }
+        return account != identity
     }
 
     public func window(_ kind: UsageWindow.Kind) -> UsageWindow? {

@@ -82,6 +82,14 @@ caches the answer in the account's `.claude.json` (`cachedUsageUtilization`). Sp
 that key's percentages and reset times. The app does this at launch, every five minutes, on Refresh
 and when the menu bar popover opens after a minute or more.
 
+Readings are tied to the login behind the account. `AccountIdentity` hashes the account and
+organization ids Claude keeps in the state file (`oauthAccount`); no token is read. A cache whose
+`accountUuid` is not the current login's is ignored (it was fetched before a `/login` to another
+account). Each stored reading carries the fingerprint; a reading from another login replaces the
+stored one, whatever its time, and that account's history starts again. The app checks the logins
+every 30 seconds, hides readings from another login and refreshes limits at once when a login
+changes. Two accounts with the same fingerprint hold one login, and Accounts says so.
+
 Optionally, in Terminal chats, Claude Code passes `rate_limits` (5-hour, 7-day, spend limit) to the statusline command on stdin.
 `spillover statusline` stores them per profile (`usage/<profile>.json`) and then runs the user's
 original statusline with the same input. Profile detection: `SPILLOVER_PROFILE` (set by the

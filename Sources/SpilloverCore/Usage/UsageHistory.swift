@@ -76,6 +76,12 @@ public struct UsageHistory {
         return (try? Self.decoder.decode([UsagePoint].self, from: data)) ?? []
     }
 
+    /// Forgets an account's history (its login changed: the points belong to another login).
+    public func clear(profileId: String) {
+        guard ProfileID.isValid(profileId) else { return }
+        try? FileManager.default.removeItem(at: url(for: profileId))
+    }
+
     /// Records a snapshot unless it repeats the last reading within `unchangedInterval`.
     public func record(_ snapshot: UsageSnapshot) throws {
         guard ProfileID.isValid(snapshot.profileId), !snapshot.windows.isEmpty else { return }

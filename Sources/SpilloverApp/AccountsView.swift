@@ -164,6 +164,12 @@ private struct AccountCard: View {
                 Spacer(minLength: 0)
             }
 
+            let twins = model.sameLogin(as: profile)
+            if !twins.isEmpty {
+                Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
+                       text: "Same Claude login as \(twins.map(\.displayName).joined(separator: ", ")): these are one account, sharing one set of limits. Log one of them in to another Claude account.")
+            }
+
             CapControls(profile: profile)
 
             if !profile.isDefault {

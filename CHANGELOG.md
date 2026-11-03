@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.12 (unreleased)
+
+- Fixed: after you logged an account in to another Claude login, its limits kept showing the old
+  login's usage until the next check. Claude's cache of the old login's usage was read as the new
+  one's. Spillover now ties each reading to the login it was taken for: when the login behind an
+  account changes, the old readings and history are dropped and limits are read again at once.
+- Accounts warns when two accounts are logged in to the same Claude login: they share one set of
+  limits, so Auto and caps cannot treat them as separate accounts.
+
 ## 0.1.11 (2026-11-03)
 
 - Folders: each folder shows the editor it is open in (VS Code, Antigravity) and its account's

@@ -32,7 +32,7 @@ public struct AccountUsageFetcher {
                 directory: folder)
         }
         guard let snapshot = cached(profile) else { return nil }
-        return record(snapshot) ? snapshot : UsageStore(env: env).load(profileId: profile.id)
+        return record(snapshot, login: AccountIdentity.current(profile, env: env)) ? snapshot : UsageStore(env: env).load(profileId: profile.id)
     }
 
     /// Picks up usage Claude saved for the account since Spillover last looked (the editor's usage
@@ -41,17 +41,26 @@ public struct AccountUsageFetcher {
     @discardableResult
     public func follow(_ profile: Profile) -> Bool {
         guard let snapshot = cached(profile) else { return false }
-        return record(snapshot)
+        return record(snapshot, login: AccountIdentity.current(profile, env: env))
     }
 
     /// Keeps the newer reading: one from a chat (statusline) can be newer than Claude's cache.
-    private func record(_ snapshot: UsageSnapshot) -> Bool {
+    /// A reading of another login than the stored one replaces it whatever its time, and starts
+    /// the history again (the old points belong to that other login).
+    func record(_ reading: UsageSnapshot, login: String?) -> Bool {
+        var snapshot = reading
+        snapshot.account = login ?? reading.account
         let store = UsageStore(env: env)
-        if let current = store.load(profileId: snapshot.profileId), current.capturedAt >= snapshot.capturedAt {
-            return false
+        let history = UsageHistory(env: env)
+        if let current = store.load(profileId: snapshot.profileId) {
+            if current.isFromAnotherLogin(than: snapshot.account) {
+                history.clear(profileId: snapshot.profileId)
+            } else if current.capturedAt >= snapshot.capturedAt {
+                return false
+            }
         }
         try? store.save(snapshot)
-        try? UsageHistory(env: env).record(snapshot)
+        try? history.record(snapshot)
         return true
     }
 
@@ -69,13 +78,17 @@ public struct AccountUsageFetcher {
         return Self.parse(stateFile: data, profileId: profile.id)
     }
 
-    /// Only the usage cache is read from the state file; nothing else in it is kept.
+    /// Only the usage cache is read from the state file; nothing else in it is kept. A cache made
+    /// for another login than the one the file now holds (the account was logged in to another
+    /// login since; the cache names its own `accountUuid`) is not this login's usage and is ignored.
     public static func parse(stateFile data: Data, profileId: String) -> UsageSnapshot? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let cache = root[cacheKey] as? [String: Any],
             let fetchedMs = (cache["fetchedAtMs"] as? NSNumber)?.doubleValue,
             let utilization = cache["utilization"] as? [String: Any]
         else { return nil }
+        let login = (root["oauthAccount"] as? [String: Any])?["accountUuid"] as? String
+        if let owner = cache["accountUuid"] as? String, let login, owner != login { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()

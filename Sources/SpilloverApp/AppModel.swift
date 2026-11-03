@@ -60,6 +60,8 @@ final class AppModel: ObservableObject {
     /// Chats stopped by a usage limit, with what Spillover will do about each.
     @Published var stoppedChats: [StoppedChat] = []
     var checkingStoppedChats = false
+    /// The login each account holds (`AccountIdentity`, nil when logged out).
+    @Published var logins: [String: String?] = [:]
     /// Chats being paused at a cap right now (by conversation id).
     var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
@@ -97,6 +99,7 @@ final class AppModel: ObservableObject {
         refreshAuth()
         refreshSessions()
         checkStoppedChats()
+        checkLogins()
         syncEditorHistory(within: 8 * 86400)
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.accessibilityAllowed = ChatSender.isAllowed }
@@ -108,6 +111,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.now = Date()
                 self.applyAwake()
+                self.checkLogins()
                 self.accessibilityAllowed = ChatSender.isAllowed
                 self.refreshUsageSnapshots()
                 self.refreshSessions()
@@ -139,6 +143,33 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Folders
+
+    /// Notes which login each account holds (`AccountIdentity`) on every refresh. When it changes,
+    /// the old login's reading stops showing at once and the limits are fetched again.
+    func checkLogins() {
+        let env = self.env
+        let profiles = self.profiles
+        Task.detached(priority: .utility) {
+            var found: [String: String?] = [:]
+            for p in profiles { found[p.id] = AccountIdentity.current(p, env: env) }
+            let now = found
+            await MainActor.run {
+                let changed = now.contains { id, login in
+                    guard let before = self.logins[id] else { return false }  // first look
+                    return before != login
+                }
+                self.logins = now
+                self.refreshUsageSnapshots()
+                if changed { self.refreshLimits() }
+            }
+        }
+    }
+
+    /// Other accounts holding the same login as `profile` (they are one Claude account).
+    func sameLogin(as profile: Profile) -> [Profile] {
+        guard let login = logins[profile.id] ?? nil else { return [] }
+        return profiles.filter { $0.id != profile.id && (logins[$0.id] ?? nil) == login }
+    }
 
     /// What folders without an assignment use (nil: the normal login).
     func setUnassigned(_ target: String?) {
@@ -334,7 +365,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshUsageSnapshots() {
-        snapshots = service.usageSnapshots()
+        // A reading taken while an account held another login is not shown as its usage.
+        snapshots = service.usageSnapshots().filter { id, s in !s.isFromAnotherLogin(than: logins[id] ?? nil) }
         history = service.usageHistory()
         if UserDefaults.standard.object(forKey: "notifyNearLimit") as? Bool ?? true {
             LimitNotifier.check(snapshots: snapshots, profiles: profiles, policy: autoPolicy, now: now)
