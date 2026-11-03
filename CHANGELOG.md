@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.10 (unreleased)
+## 0.1.10 (2026-11-03)
 
 - Fixed: after VS Code restarted, chats that had been running on another account reopened with
   old history ("Idle 3d"), or empty. VS Code shows a chat's history from your normal ~/.claude,
