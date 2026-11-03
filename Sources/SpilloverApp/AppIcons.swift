@@ -6,18 +6,8 @@ import SwiftUI
 enum AppIcons {
     private static var cache: [String: NSImage] = [:]
 
-    static func bundleID(for editor: Editor) -> String {
-        switch editor {
-        case .code: return "com.microsoft.VSCode"
-        case .insiders: return "com.microsoft.VSCodeInsiders"
-        case .vscodium: return "com.vscodium"
-        case .cursor: return "com.todesktop.230313mzl4w4u92"
-        case .windsurf: return "com.exafunction.windsurf"
-        }
-    }
-
     static func icon(for editor: Editor?) -> NSImage? {
-        icon(bundleID: editor.map(bundleID(for:)) ?? "com.apple.Terminal")
+        icon(bundleID: editor?.bundleIdentifier ?? "com.apple.Terminal")
     }
 
     static func icon(bundleID: String) -> NSImage? {

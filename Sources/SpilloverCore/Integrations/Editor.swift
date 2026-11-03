@@ -2,7 +2,7 @@ import Foundation
 
 /// VS Code family editors that can host the Claude Code extension.
 public enum Editor: String, CaseIterable, Codable, Sendable {
-    case code, insiders, vscodium, cursor, windsurf
+    case code, insiders, vscodium, cursor, windsurf, antigravity
 
     public var displayName: String {
         switch self {
@@ -11,6 +11,29 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
         case .vscodium: return "VSCodium"
         case .cursor: return "Cursor"
         case .windsurf: return "Windsurf"
+        case .antigravity: return "Antigravity IDE"
+        }
+    }
+
+    /// A short name for tight spaces.
+    public var shortName: String {
+        switch self {
+        case .code: return "VS Code"
+        case .insiders: return "VS Code Insiders"
+        case .antigravity: return "Antigravity"
+        default: return displayName
+        }
+    }
+
+    /// The app's bundle identifier (to find it running, and its icon).
+    public var bundleIdentifier: String {
+        switch self {
+        case .code: return "com.microsoft.VSCode"
+        case .insiders: return "com.microsoft.VSCodeInsiders"
+        case .vscodium: return "com.vscodium"
+        case .cursor: return "com.todesktop.230313mzl4w4u92"
+        case .windsurf: return "com.exafunction.windsurf"
+        case .antigravity: return "com.google.antigravity-ide"
         }
     }
 
@@ -22,6 +45,7 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
         case .vscodium: return "VSCodium"
         case .cursor: return "Cursor"
         case .windsurf: return "Windsurf"
+        case .antigravity: return "Antigravity IDE"
         }
     }
 
@@ -45,6 +69,7 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
         case .vscodium: return "vscodium"
         case .cursor: return "cursor"
         case .windsurf: return "windsurf"
+        case .antigravity: return "antigravity-ide"
         }
     }
 
@@ -56,6 +81,7 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
         case .vscodium: return ".vscode-oss"
         case .cursor: return ".cursor"
         case .windsurf: return ".windsurf"
+        case .antigravity: return ".antigravity-ide"
         }
     }
 

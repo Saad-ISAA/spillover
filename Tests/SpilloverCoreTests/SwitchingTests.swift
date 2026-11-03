@@ -157,6 +157,18 @@ final class ConversationTests: XCTestCase {
         XCTAssertNil(Editor.hosting(executable: "/Users/example/.local/share/claude/versions/2.1.266"))
         XCTAssertEqual(Editor.code.claudeSessionURL(id)?.absoluteString, "vscode://anthropic.claude-code/open?session=\(id)")
         XCTAssertNil(Editor.code.claudeSessionURL("../x"))
+
+        // Antigravity IDE: its own extensions folder, helper app, settings folder and link scheme.
+        XCTAssertEqual(
+            Editor.hosting(executable: "/Users/example/.antigravity-ide/extensions/anthropic.claude-code-2.1.317-darwin-arm64/resources/native-binary/claude"),
+            .antigravity)
+        XCTAssertEqual(
+            Editor.owning(appExecutable: "/Applications/Antigravity IDE.app/Contents/Frameworks/Antigravity IDE Helper (Plugin).app/Contents/MacOS/Antigravity IDE Helper (Plugin)"),
+            .antigravity)
+        XCTAssertEqual(Editor.antigravity.claudeSessionURL(id)?.absoluteString, "antigravity-ide://anthropic.claude-code/open?session=\(id)")
+        let env = SBEnvironment(home: URL(fileURLWithPath: "/Users/example"), processEnv: [:])
+        XCTAssertTrue(Editor.antigravity.settingsFile(env: env).path.hasSuffix("/Antigravity IDE/User/settings.json"))
+        XCTAssertEqual(Editor.antigravity.bundleIdentifier, "com.google.antigravity-ide")
     }
 
     func testEndRefusesAReusedPid() {

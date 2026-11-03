@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.11 (unreleased)
+
+- Antigravity IDE is supported like VS Code: connect it under Setup and its Claude chats follow
+  your folder assignments, move between accounts and are resumed after a limit. Before, chats in
+  Antigravity always ran on your normal login, whatever the folder was assigned to.
+
 ## 0.1.10 (2026-11-03)
 
 - Fixed: after VS Code restarted, chats that had been running on another account reopened with

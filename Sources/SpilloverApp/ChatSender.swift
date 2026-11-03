@@ -24,9 +24,9 @@ enum ChatSender {
 
         var errorDescription: String? {
             switch self {
-            case .notAllowed: return "Spillover is not allowed to control VS Code (System Settings → Privacy & Security → Accessibility)."
-            case .editorNotRunning: return "VS Code is not running."
-            case .windowNotFound: return "its VS Code window is not open."
+            case .notAllowed: return "Spillover is not allowed to control the editor (System Settings → Privacy & Security → Accessibility)."
+            case .editorNotRunning: return "no editor with Claude is running."
+            case .windowNotFound: return "its editor window is not open."
             case .chatNotFound: return "its chat is not open in that window."
             case .chatBusy: return "the chat is busy."
             case .draftInInput: return "the chat's message box has text you typed; it was left alone."
@@ -35,8 +35,6 @@ enum ChatSender {
             }
         }
     }
-
-    static let bundleID = "com.microsoft.VSCode"
 
     static var isAllowed: Bool { AXIsProcessTrusted() }
 
@@ -51,20 +49,33 @@ enum ChatSender {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
-    /// Types `text` into the chat titled `title` in the VS Code window for `folder`. When the chat is
-    /// not open in that window it is opened there by its id first (which brings VS Code forward).
+    /// Types `text` into the chat titled `title` in the editor window for `folder` (VS Code,
+    /// Antigravity or another VS Code family editor, whichever has it open). When the chat is not
+    /// open in that window it is opened there by its id first (which brings the editor forward).
     static func send(_ text: String, toChat title: String, conversationId: String, folder: String) throws {
         guard isAllowed else { throw Failure.notAllowed }
-        guard let code = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
-            throw Failure.editorNotRunning
+        // Every running editor with a window for the folder; one already showing the chat wins.
+        var candidates: [(editor: Editor, app: NSRunningApplication, window: AXUIElement, chat: [Panel])] = []
+        for editor in Editor.allCases {
+            guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: editor.bundleIdentifier).first
+            else { continue }
+            let app = AXUIElementCreateApplication(running.processIdentifier)
+            // Electron apps expose their page contents to accessibility only when asked.
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            guard let window = window(in: app, folder: folder) else { continue }
+            candidates.append((editor, running, window, panels(in: window).filter { $0.title == title }))
         }
-        let app = AXUIElementCreateApplication(code.processIdentifier)
-        // Electron apps expose their page contents to accessibility only when asked.
-        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        guard let window = window(in: app, folder: folder) else { throw Failure.windowNotFound }
+        guard !candidates.isEmpty else {
+            let anyRunning = Editor.allCases.contains {
+                !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleIdentifier).isEmpty
+            }
+            throw anyRunning ? Failure.windowNotFound : Failure.editorNotRunning
+        }
+        let pick = candidates.first { !$0.chat.isEmpty } ?? candidates[0]
+        let (editor, code, window) = (pick.editor, pick.app, pick.window)
 
-        var chat = panels(in: window).filter { $0.title == title }
-        if chat.isEmpty, let url = URL(string: "vscode://anthropic.claude-code/open?session=\(conversationId)") {
+        var chat = pick.chat
+        if chat.isEmpty, let url = editor.claudeSessionURL(conversationId) {
             // The link opens the chat in the window in front, so that window goes first.
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             NSWorkspace.shared.open(url)
@@ -97,14 +108,17 @@ enum ChatSender {
         let busy: Bool
     }
 
-    /// The window whose title ends with the name of `folder` or of the nearest folder above it
-    /// ("<editor> — <folder name>").
+    /// The window whose title names `folder` or the nearest folder above it: VS Code ends its
+    /// titles with it ("<editor> — <folder name>"), Antigravity starts with it ("<folder name> — …").
     private static func window(in app: AXUIElement, folder: String) -> AXUIElement? {
         let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
         var path = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
         while path.path != "/" {
             let name = path.lastPathComponent
-            let hits = windows.filter { string($0, kAXTitleAttribute).hasSuffix("— " + name) || string($0, kAXTitleAttribute) == name }
+            let hits = windows.filter {
+                let title = string($0, kAXTitleAttribute)
+                return title.hasSuffix("— " + name) || title.hasPrefix(name + " —") || title == name
+            }
             if hits.count == 1 { return hits[0] }
             if hits.count > 1 { return nil }
             path.deleteLastPathComponent()
