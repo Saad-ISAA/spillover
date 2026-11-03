@@ -31,6 +31,10 @@ enum DemoRender {
                     .frame(width: 880).padding(20)
                     .background(scheme == .dark ? Color(white: 0.09) : Color.white)
                 write(panel, to: out.appendingPathComponent("resume-panel-\(name).png"), appearance: scheme == .dark ? .darkAqua : .aqua)
+                let folders = FoldersRendering().environmentObject(model).environment(\.colorScheme, scheme)
+                    .frame(width: 1000).padding(24)
+                    .background(scheme == .dark ? Color(white: 0.09) : Color.white)
+                write(folders, to: out.appendingPathComponent("folders-\(name).png"), appearance: scheme == .dark ? .darkAqua : .aqua)
             }
             write(BrandMark(size: 64).padding(8).background(Color.white), to: out.appendingPathComponent("brand-light.png"), appearance: .aqua)
             write(BrandMark(size: 64).padding(8).background(Color(white: 0.09)), to: out.appendingPathComponent("brand-dark.png"), appearance: .darkAqua)

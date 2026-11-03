@@ -343,8 +343,10 @@ struct AccountMenu: View {
     var body: some View {
         let exact = model.exactRoute(for: folder)
         let resolution = model.resolution(for: folder)
+        let inherited = { (route: Route) in model.routes.contains { $0.folder == route.folder } }
         Dropdown(
-            title: Self.chipText(exact: exact, resolution: resolution, defaultName: model.defaultName), look: .chip,
+            title: Self.chipText(exact: exact, resolution: resolution, defaultName: model.defaultName, inherited: inherited),
+            look: .chip,
             help: Self.helpText(exact: exact, resolution: resolution)
         ) {
             var items: [DropdownItem] = model.profiles.filter { !$0.isDefault }.map { p in
@@ -367,7 +369,11 @@ struct AccountMenu: View {
         }
     }
 
-    static func chipText(exact: Route?, resolution: Resolution, defaultName: String = "Default") -> String {
+    /// `inherited` says whether a route comes from an assigned folder above (rather than from the
+    /// choice for unassigned folders).
+    static func chipText(
+        exact: Route?, resolution: Resolution, defaultName: String = "Default", inherited: (Route) -> Bool = { _ in true }
+    ) -> String {
         switch resolution {
         case .unrouted:
             return defaultName
@@ -375,7 +381,8 @@ struct AccountMenu: View {
             return "Blocked"
         case .routed(let p, let route):
             let name = route.profileId == Profile.autoID ? "Auto · \(p.displayName)" : p.displayName
-            return exact == nil ? "\(name) · from \(Fmt.folderName(route.folder))" : name
+            guard exact == nil else { return name }
+            return inherited(route) ? "\(name) · from \(Fmt.folderName(route.folder))" : "\(name) · unassigned"
         }
     }
 
@@ -385,7 +392,7 @@ struct AccountMenu: View {
         case .refused(let r): return "Claude refuses to start here: \(r.message)"
         case .routed(let p, let route):
             var text = route.profileId == Profile.autoID
-                ? "Auto: new chats start on the account with the most room (now \(p.displayName))."
+                ? "Auto: stays on \(p.displayName) until it is full, then moves on to the account with the most room."
                 : "Claude uses \(p.displayName) here."
             if exact == nil { text += " Inherited from \(Fmt.shortFolder(route.folder))." }
             return text

@@ -138,6 +138,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Folders
+
+    /// What folders without an assignment use (nil: the normal login).
+    func setUnassigned(_ target: String?) {
+        updateAutoPolicy { $0.unassigned = target }
+        refreshSessions()
+    }
+
+    /// The editors whose Claude chats run in `folder` (or below it) right now.
+    func editors(openIn folder: String) -> [Editor] {
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+        let found = sessions.compactMap { a -> Editor? in
+            guard let cwd = a.session.cwd, cwd == folder || cwd.hasPrefix(prefix) else { return nil }
+            return a.session.editor
+        }
+        return Editor.allCases.filter(found.contains)
+    }
+
     // MARK: Account caps
 
     func setCap(_ profile: Profile, _ change: (inout AccountCap) -> Void) {

@@ -217,9 +217,15 @@ final class LimitStopsTests: XCTestCase {
         let project = try box.mkdir("p")
         try service.assign(folder: project.path, to: Profile.autoID)
         let choices = AutoChoices(env: box.env)
+        // Switching to Auto kept the folder on the account it used (the normal login).
+        XCTAssertEqual(choices.current(folder: project.path), Profile.defaultID)
+        // Fill it, so Auto would pick another account: looking ahead does not record that.
+        try UsageStore(env: box.env).save(UsageSnapshot(profileId: Profile.defaultID, capturedAt: Date(), windows: [
+            .init(kind: .fiveHour, usedPercentage: 99, resetsAt: Date().addingTimeInterval(3600))
+        ]))
         _ = Resolver(env: box.env).resolve(cwd: project.path, preferring: a.id, record: false)
-        XCTAssertNil(choices.current(folder: project.path))
+        XCTAssertEqual(choices.current(folder: project.path), Profile.defaultID)
         _ = Resolver(env: box.env).resolve(cwd: project.path, preferring: a.id)
-        XCTAssertNotNil(choices.current(folder: project.path))
+        XCTAssertEqual(choices.current(folder: project.path), a.id)
     }
 }

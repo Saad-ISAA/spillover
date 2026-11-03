@@ -13,6 +13,7 @@ It lives in the menu bar and also shows each account's session and weekly limits
 - **Per-folder accounts** in a single, normal VS Code. No extra VS Code instances, no profile juggling.
 - **Every launch path**: the Claude Code panel in VS Code, Antigravity, Cursor and other VS Code family editors, `claude` in their terminals, iTerm, Ghostty, Terminal.
 - **Move open chats**: switch a VS Code window to another account and its chats move with their history, each after its current reply.
+- **Folders**: each folder shows its account, that account's 5-hour and weekly use, and the editor it is open in; folders without an assignment use your normal login, an account or Auto, as you choose.
 - **Auto**: folders set to Auto start each chat on the account with the most room and move chats on when an account reaches its threshold (90% by default); a resumed chat stays on its account while that account has room.
 - **Resume after limits** (opt-in): chats stopped by a usage limit continue on their own, in their own VS Code panel, a minute after their account has room again, and chats Auto moves pick their background work back up on the new account. The Overview shows what will resume and when.
 - **Account caps**: set how far each account may go, say 70% of the week or of the 5-hour window. At a cap Spillover stops using it until that window resets: Auto picks another account, folders assigned to it pause their chats, and the chats resume on their own after the reset.

@@ -201,6 +201,15 @@ the message starts it again through the launcher on that account with its histor
 within five minutes of a resume counts as a failed try of the same stop
 (`LimitResumeLog.afterResume`), so a resume that did not take can never repeat endlessly.
 
+## Folders without an assignment
+
+`AutoPolicy.unassigned` says what a folder without an assignment uses: nil for the normal login
+(environment untouched, the default), Auto, or an account. `Resolver` treats such a folder as
+assigned to that target (Auto choices are kept per folder); a target that cannot be honoured, such
+as a removed account, falls back to the normal login instead of refusing. Switching a folder to
+Auto (`AppService.assign`) records the account it uses now as Auto's choice for it, so it stays
+there, with its open chats, until that account is full.
+
 ## Choosing an account for Auto
 
 `AutoPolicy.choose` keeps a resumed chat on the account holding it while that account is not

@@ -53,9 +53,21 @@ public final class AppService {
     // MARK: Routes
 
     @discardableResult
+    /// Switching a folder to Auto keeps it on the account it uses now: Auto starts from there and
+    /// moves on only once that account is full, so open chats stay where they are.
     public func assign(folder: String, to profileId: String) throws -> Route {
         let ids = Set(try profiles.all().map(\.id)).union([Profile.autoID])
-        return try routes.set(folder: folder, profileId: profileId, knownProfileIDs: ids)
+        var keep: String?
+        if profileId == Profile.autoID {
+            switch resolve(folder: folder) {
+            case .routed(let p, let route) where route.profileId != Profile.autoID: keep = p.id
+            case .unrouted: keep = Profile.defaultID
+            default: break
+            }
+        }
+        let route = try routes.set(folder: folder, profileId: profileId, knownProfileIDs: ids)
+        if let keep { AutoChoices(env: env).record(folder: route.folder, profileId: keep) }
+        return route
     }
 
     public func unassign(folder: String) throws {

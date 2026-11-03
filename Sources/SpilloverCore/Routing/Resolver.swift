@@ -40,7 +40,7 @@ public struct Resolver {
         let routes: [Route]
         switch routeStore.load() {
         case .missing:
-            return .unrouted
+            return unassigned(cwd, preferring: preferring, record: record)
         case .corrupt(let why):
             return .refused(
                 Refusal(
@@ -54,7 +54,7 @@ public struct Resolver {
         case .loaded(let loaded):
             routes = loaded
         }
-        if routes.isEmpty { return .unrouted }
+        if routes.isEmpty { return unassigned(cwd, preferring: preferring, record: record) }
 
         guard
             let path = PathNormalizer.normalize(
@@ -65,8 +65,24 @@ public struct Resolver {
         }
 
         let table = RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
-        guard let route = table.match(path) else { return .unrouted }
+        guard let route = table.match(path) else { return unassigned(cwd, preferring: preferring, record: record) }
+        return resolve(route, preferring: preferring, record: record)
+    }
 
+    /// A folder without an assignment uses what the user chose for such folders
+    /// (`AutoPolicy.unassigned`): the normal login (the default, environment untouched), Auto, or
+    /// an account. A choice that cannot be honoured (an account removed since, say) falls back to
+    /// the normal login rather than refusing every unassigned folder.
+    private func unassigned(_ cwd: String, preferring: String?, record: Bool) -> Resolution {
+        guard let target = AutoPolicyStore(env: env).current().unassigned,
+            let path = PathNormalizer.normalize(cwd, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)
+        else { return .unrouted }
+        let resolution = resolve(Route(folder: path.display, profileId: target), preferring: preferring, record: record)
+        if case .refused = resolution { return .unrouted }
+        return resolution
+    }
+
+    private func resolve(_ route: Route, preferring: String?, record: Bool) -> Resolution {
         let profile: Profile
         do {
             if route.profileId == Profile.autoID {

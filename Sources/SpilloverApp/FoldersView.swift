@@ -8,10 +8,15 @@ struct FoldersView: View {
     var body: some View {
         Page(
             title: "Folders",
-            subtitle: "A folder's account also applies to everything inside it. Folders without an assignment use your normal login (\(model.defaultName))."
+            subtitle: "A folder's account also applies to everything inside it."
         ) {
             AssignFolderMenu(bordered: true)
         } content: {
+            HStack(spacing: 8) {
+                Text("Folders without an assignment use").font(TypeScale.body).foregroundStyle(Ink.muted)
+                UnassignedMenu()
+                Spacer()
+            }
             if let problem = model.routesProblem {
                 Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
                        text: "Folder assignments cannot be read: \(problem) Claude refuses to start in any folder until this is fixed, so no session silently uses the wrong account.") {
@@ -24,7 +29,7 @@ struct FoldersView: View {
                     Text(Fmt.plural(model.routes.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)
                 }
                 if model.routes.isEmpty {
-                    Text("Nothing assigned yet. Every folder uses your normal login.")
+                    Text("Nothing assigned yet. Every folder uses the choice above.")
                         .font(TypeScale.body)
                         .foregroundStyle(Ink.muted)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -64,7 +69,7 @@ struct FoldersView: View {
                 }
             }
 
-            Text("Switching a folder also moves the chats open in it: each waits for its current reply and background tasks, then continues on the new account with its history.")
+            Text("Switching a folder also moves the chats open in it: each waits for its current reply\(model.autoPolicy.resumeChats ? "" : " and background tasks"), then continues on the new account with its history. Switching a folder to Auto keeps it on the account it uses now until that account is full.")
                 .font(TypeScale.meta)
                 .foregroundStyle(Ink.faint)
         }
@@ -92,7 +97,10 @@ private struct FolderRow: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            AccountMenu(folder: path)
+            OpenIn(folder: path)
+            if let p = model.assignedProfile(for: path) { AccountUsage(profile: p) } else { Color.clear.frame(width: 150, height: 1) }
+            // A fixed column, so the usage meters line up from row to row.
+            AccountMenu(folder: path).frame(width: 190, alignment: .trailing)
             Dropdown(title: "More", look: .icon("ellipsis")) {
                 var items: [DropdownItem] = [
                     .action("Open in VS Code") { model.openInVSCode(path) },
@@ -124,6 +132,98 @@ struct ResolutionText: View {
             Notice(icon: "checkmark.circle.fill", tone: .positive, text: "\(p.displayName), via \(Fmt.shortFolder(route.folder)).")
         case .refused(let refusal):
             Notice(icon: "xmark.octagon.fill", tone: .negative, text: "Claude would refuse to start: \(refusal.message)")
+        }
+    }
+}
+
+/// The editors a folder is open in right now (from its running Claude chats).
+private struct OpenIn: View {
+    @EnvironmentObject var model: AppModel
+    let folder: String
+
+    var body: some View {
+        let editors = model.editors(openIn: folder)
+        HStack(spacing: 3) {
+            ForEach(editors, id: \.self) { e in
+                AppIconView(editor: e, size: 16).help("Open in \(e.shortName)")
+            }
+        }
+        .frame(width: 40, alignment: .trailing)
+    }
+}
+
+/// An account's session and weekly use, small: two thin meters with their percentages.
+struct AccountUsage: View {
+    @EnvironmentObject var model: AppModel
+    let profile: Profile
+
+    var body: some View {
+        let s = model.snapshots[profile.id]
+        HStack(spacing: 10) {
+            meter("5h", s?.window(.fiveHour))
+            meter("7d", s?.window(.sevenDay))
+        }
+        .frame(width: 150)
+        .help("\(profile.displayName): session and weekly limits used")
+    }
+
+    private func meter(_ label: String, _ w: UsageWindow?) -> some View {
+        let pct = w?.effectivePercentage(at: model.now)
+        let capped = w.flatMap { model.autoPolicy.caps[profile.id]?.limit(for: $0.kind) }.map { pct ?? 0 >= $0 } ?? false
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                Text(label).foregroundStyle(Ink.faint)
+                Text(pct.map(Fmt.percent) ?? "–").foregroundStyle(capped ? Ink.tone(.warning) : Ink.muted)
+            }
+            .font(TypeScale.meta.monospacedDigit())
+            MeterBar(percent: pct, height: 3)
+        }
+        .frame(width: 70, alignment: .leading)
+    }
+}
+
+/// What folders without an assignment use: the normal login, Auto, or an account.
+private struct UnassignedMenu: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let current = model.autoPolicy.unassigned
+        let name: String = {
+            guard let current else { return "Your normal login (\(model.defaultName))" }
+            if current == Profile.autoID { return "Auto (most room)" }
+            return model.profile(id: current)?.displayName ?? "Your normal login (\(model.defaultName))"
+        }()
+        Dropdown(title: name, look: .chip, help: "Applies to every folder you have not assigned") {
+            var items: [DropdownItem] = [
+                .action("Your normal login (\(model.defaultName))", checked: current == nil) { model.setUnassigned(nil) },
+                .action("Auto (most room)", checked: current == Profile.autoID) { model.setUnassigned(Profile.autoID) },
+                .divider,
+            ]
+            items += model.profiles.filter { !$0.isDefault }.map { p in
+                .action(p.displayName, checked: current == p.id) { model.setUnassigned(p.id) }
+            }
+            return items
+        }
+    }
+}
+
+/// The Folders page without its scroll view, for offscreen renders (`SPILLOVER_DEMO_RENDER`).
+struct FoldersRendering: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text("Folders without an assignment use").font(TypeScale.body).foregroundStyle(Ink.muted)
+                UnassignedMenu()
+                Spacer()
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(model.routes.enumerated()), id: \.element.id) { i, route in
+                    if i > 0 { Rule() }
+                    FolderRow(path: route.folder, assigned: true)
+                }
+            }
         }
     }
 }

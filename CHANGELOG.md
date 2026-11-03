@@ -2,6 +2,13 @@
 
 ## 0.1.11 (unreleased)
 
+- Folders: each folder shows the editor it is open in (VS Code, Antigravity) and its account's
+  5-hour and weekly use as two small meters.
+- Folders without an assignment no longer have to use your normal login: choose the normal
+  login, an account, or Auto at the top of Folders.
+- Switching a folder to Auto keeps it on the account it uses now; Auto moves it on only when that
+  account is full, so its open chats stay where they are.
+
 - Antigravity IDE is supported like VS Code: connect it under Setup and its Claude chats follow
   your folder assignments, move between accounts and are resumed after a limit. Before, chats in
   Antigravity always ran on your normal login, whatever the folder was assigned to.

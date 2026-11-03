@@ -27,10 +27,13 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// Caps the user set per account (account id → cap). An account at a cap counts as full
     /// until that window resets.
     public var caps: [String: AccountCap] = [:]
+    /// What folders without an assignment use: nil for the normal login (environment untouched),
+    /// `Profile.autoID` for Auto, or an account id.
+    public var unassigned: String?
 
     public init(
         order: [String] = [], threshold: Double = 90, runOutMinutes: Double = 30, moveOpenChats: Bool = true,
-        unavailable: [String] = [], resumeChats: Bool = false, caps: [String: AccountCap] = [:]
+        unavailable: [String] = [], resumeChats: Bool = false, caps: [String: AccountCap] = [:], unassigned: String? = nil
     ) {
         self.order = order
         self.threshold = threshold
@@ -39,10 +42,11 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         self.unavailable = unavailable
         self.resumeChats = resumeChats
         self.caps = caps
+        self.unassigned = unassigned
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps
+        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps, unassigned
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,6 +59,7 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         unavailable = try c.decodeIfPresent([String].self, forKey: .unavailable) ?? []
         resumeChats = try c.decodeIfPresent(Bool.self, forKey: .resumeChats) ?? false
         caps = try c.decodeIfPresent([String: AccountCap].self, forKey: .caps) ?? [:]
+        unassigned = try c.decodeIfPresent(String.self, forKey: .unassigned)
     }
 
     /// The window of the account behind `snapshot` that has reached the cap the user set, if any.
