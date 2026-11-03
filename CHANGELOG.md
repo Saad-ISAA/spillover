@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.11 (unreleased)
+## 0.1.11 (2026-11-03)
 
 - Folders: each folder shows the editor it is open in (VS Code, Antigravity) and its account's
   5-hour and weekly use as two small meters.

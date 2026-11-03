@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.10"
+let version = "0.1.11"
 
 let help = """
     spillover \(version) — one Claude subscription per folder, window and terminal.
