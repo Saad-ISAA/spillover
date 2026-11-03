@@ -148,6 +148,7 @@ spillover status                     # accounts, logins, limits, assignments, se
 spillover route which ~/Code/app     # which account would Claude use here?
 spillover sessions                   # running Claude sessions and their accounts
 spillover stopped                    # chats stopped by a usage limit, and when each resumes
+spillover sync-history               # bring VS Code's copy of chat histories up to date
 spillover doctor                     # read-only health checks
 spillover log 20                     # recent launch decisions
 spillover help                       # everything else

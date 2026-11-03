@@ -26,6 +26,7 @@ let help = """
       spillover usage [--days N]              Limits and local token totals per profile
       spillover sessions                      Running Claude sessions and their accounts
       spillover stopped                       Chats stopped by a usage limit, and their resume state
+      spillover sync-history                  Bring VS Code's copy of chat histories up to date
       spillover doctor [--no-keychain]        Health checks (read-only)
       spillover log [N]                       Recent launch decisions
       spillover open <folder> [--editor code] Open a folder in an editor
@@ -59,6 +60,8 @@ do {
         commands.sessions(args)
     case "stopped":
         commands.stopped()
+    case "sync-history":
+        commands.syncHistory()
     case "statusline":
         commands.statusline()
     case "doctor":

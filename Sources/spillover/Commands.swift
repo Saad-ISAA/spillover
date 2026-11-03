@@ -305,6 +305,17 @@ struct Commands {
         Out.table(rows)
     }
 
+    /// Brings the editor's copy of recent VS Code chats up to date (what a reloaded panel shows).
+    func syncHistory() {
+        let profiles = (try? ProfileStore(env: env).all()) ?? [Profile.builtInDefault()]
+        let scanner = SessionScanner(env: env)
+        let onDefault = Set(
+            scanner.assess(scanner.scan()).filter { $0.actualProfileId == Profile.defaultID }.compactMap(\.session.conversationId))
+        let synced = EditorHistory(env: env).sync(profiles: profiles, skipping: onDefault, within: 8 * 86400)
+        Out.line(synced.isEmpty ? "Every VS Code chat's history is already up to date." : "Brought \(synced.count) chat\(synced.count == 1 ? "" : "s") up to date. Reload a VS Code window to see them.")
+        for id in synced { Out.line("  \(id)") }
+    }
+
     /// Chats stopped by a usage limit, and what Spillover knows about resuming each (read-only).
     func stopped() {
         let profiles = (try? ProfileStore(env: env).all()) ?? [Profile.builtInDefault()]

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.10 (unreleased)
+
+- Fixed: after VS Code restarted, chats that had been running on another account reopened with
+  old history ("Idle 3d"), or empty. VS Code shows a chat's history from your normal ~/.claude,
+  whichever account the chat runs on, and that copy fell behind. Spillover now keeps it up to
+  date: at start for chats of the last eight days, then every two minutes, the same way it copies
+  history for a move (an earlier copy that does not simply continue is backed up first).
+  `spillover sync-history` does it on demand. Claude itself always had the full history.
+
 ## 0.1.9 (2026-10-30)
 
 - Account caps (Accounts → each account → Stop using it at): a share of the week and of the

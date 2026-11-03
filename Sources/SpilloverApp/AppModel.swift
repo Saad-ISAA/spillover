@@ -97,6 +97,7 @@ final class AppModel: ObservableObject {
         refreshAuth()
         refreshSessions()
         checkStoppedChats()
+        syncEditorHistory(within: 8 * 86400)
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.accessibilityAllowed = ChatSender.isAllowed }
         }
@@ -113,10 +114,27 @@ final class AppModel: ObservableObject {
                 self.ticks += 1
                 // Stopped chats are resumed a minute after their limit resets: once a minute is enough.
                 if self.ticks % 2 == 0 { self.checkStoppedChats() }
+                if self.ticks % 4 == 0 { self.syncEditorHistory(within: 15 * 60) }
                 // Token totals come from walking session logs: every ten minutes is plenty.
                 if self.ticks % 20 == 0 && !self.scanning { self.scanLocalUsage() }
                 if self.ticks % 6 == 0 { self.refreshLimits() } else { self.followSavedLimits() }
             }
+        }
+    }
+
+    // MARK: Editor history
+
+    /// Keeps the copy of each VS Code chat that the editor reads (the normal login's) as new as
+    /// the copy on the account it runs on, so a reloaded window shows the whole conversation.
+    func syncEditorHistory(within: TimeInterval) {
+        guard !DemoSessions.isActive(env) else { return }
+        let env = self.env
+        let profiles = self.profiles
+        Task.detached(priority: .utility) {
+            let scanner = SessionScanner(env: env)
+            let onDefault = Set(
+                scanner.assess(scanner.scan()).filter { $0.actualProfileId == Profile.defaultID }.compactMap(\.session.conversationId))
+            EditorHistory(env: env).sync(profiles: profiles, skipping: onDefault, within: within)
         }
     }
 

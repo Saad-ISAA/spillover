@@ -210,6 +210,18 @@ wins: of the accounts with room (not full, and not forecast to run out within `r
 the one whose fullest limit, session or week, is lowest. The preference order in Setup only
 breaks ties. With no account left with room, the least used one is taken.
 
+## What the editor shows
+
+The VS Code extension reads a chat's history from the normal login's folder
+(`~/.claude/projects`, or its own `CLAUDE_CONFIG_DIR` setting), not from the account the chat
+runs on, so a panel reopened after a reload showed the copy left there when the chat last ran on
+the normal login. `EditorHistory.sync` keeps that copy current: for each VS Code chat (entrypoint
+`claude-vscode`) whose newest copy is on another account, `ConversationStore.ensure` brings it to
+the normal login (complete lines; a copy that does not simply continue is backed up; on APFS the
+copy is a clone). Chats running on the normal login are skipped, since Claude writes that copy
+itself. The app runs it at start for the last eight days and every two minutes for chats
+changed in the last fifteen; `spillover sync-history` runs it on demand.
+
 ## Account caps
 
 `AutoPolicy.caps` (in `auto.json`) holds, per account, an `AccountCap`: a percentage of the
