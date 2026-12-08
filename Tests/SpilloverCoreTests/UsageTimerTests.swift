@@ -119,6 +119,27 @@ final class UsageTimerTests: XCTestCase {
         XCTAssertEqual(timer.uninstall(), [])
     }
 
+    func testUninstallKeepsTheFilesWhenTheTimerCannotBeDisabled() throws {
+        let box = try Sandbox()
+        let runner = FakeRunner()
+        let timer = UsageTimer(env: try makeEnv(box), runner: runner)
+        _ = timer.install()
+        runner.handler = { _, args in
+            args.contains("disable") ? CommandResult(status: 1, stderr: "no bus") : CommandResult(status: 0)
+        }
+        let steps = timer.uninstall()
+        XCTAssertEqual(steps.map(\.ok), [false, false])
+        XCTAssertTrue(timer.isInstalled)
+    }
+
+    func testUninstallWithoutSystemctlKeepsTheFiles() throws {
+        let box = try Sandbox()
+        _ = UsageTimer(env: try makeEnv(box), runner: FakeRunner()).install()
+        let timer = UsageTimer(env: try makeEnv(box, withSystemctl: false), runner: FakeRunner())
+        XCTAssertEqual(timer.uninstall().map(\.ok), [false])
+        XCTAssertTrue(timer.isInstalled)
+    }
+
     func testUninstallKeepsAForeignFileWithOurName() throws {
         let box = try Sandbox()
         let runner = FakeRunner()

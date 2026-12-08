@@ -101,6 +101,8 @@ public struct UsageTimer {
             try SafeFS.writeAtomic(Data(Self.serviceText(cli: cli).utf8), to: serviceFile, mode: 0o644)
             try SafeFS.writeAtomic(Data(Self.timerText(minutes: minutes).utf8), to: timerFile, mode: 0o644)
         } catch {
+            // Don't leave half an install behind: remove whatever of ours was written.
+            for file in [serviceFile, timerFile] where isOurs(file) { try? FileManager.default.removeItem(at: file) }
             return [Setup.Step(name: "usage timer", ok: false, detail: error.localizedDescription)]
         }
         var steps = [Setup.Step(name: "usage timer", ok: true, detail: "wrote \(serviceFile.path) and \(Self.timerName)")]
@@ -115,17 +117,38 @@ public struct UsageTimer {
         return steps
     }
 
-    /// Stop and disable the timer, then remove both files if they are ours.
+    /// Stop and disable the timer, then remove both files if they are ours. When the timer
+    /// cannot be disabled the files are kept, so systemd is not left with a link to a missing
+    /// unit; the step says what to run.
     public func uninstall() -> [Setup.Step] {
         let present = [serviceFile, timerFile].filter { isOurs($0) }
         guard !present.isEmpty else { return [] }
         var steps: [Setup.Step] = []
         let systemctl = systemctlPath()
-        if let systemctl, isOurs(timerFile) {
-            steps.append(systemctlStep(systemctl, ["disable", "--now", Self.timerName]))
+        if isOurs(timerFile) {
+            guard let systemctl else {
+                return [Setup.Step(
+                    name: "usage timer", ok: false,
+                    detail: "systemctl not found; kept the files. Run: systemctl --user disable --now \(Self.timerName), then uninstall again")]
+            }
+            let disable = systemctlStep(systemctl, ["disable", "--now", Self.timerName])
+            steps.append(disable)
+            guard disable.ok else {
+                steps.append(Setup.Step(name: "usage timer", ok: false, detail: "kept \(Self.timerName) because it could not be disabled"))
+                return steps
+            }
         }
-        for file in present { try? FileManager.default.removeItem(at: file) }
-        steps.append(Setup.Step(name: "usage timer", ok: true, detail: "removed \(Self.serviceName) and \(Self.timerName)"))
+        var failed: [String] = []
+        for file in present {
+            do { try FileManager.default.removeItem(at: file) } catch { failed.append(file.lastPathComponent) }
+        }
+        let removed = present.map(\.lastPathComponent).filter { !failed.contains($0) }
+        if !removed.isEmpty {
+            steps.append(Setup.Step(name: "usage timer", ok: true, detail: "removed \(removed.joined(separator: " and "))"))
+        }
+        if !failed.isEmpty {
+            steps.append(Setup.Step(name: "usage timer", ok: false, detail: "could not remove \(failed.joined(separator: " and "))"))
+        }
         if let systemctl { steps.append(systemctlStep(systemctl, ["daemon-reload"])) }
         return steps
     }
