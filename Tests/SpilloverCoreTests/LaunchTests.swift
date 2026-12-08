@@ -230,6 +230,24 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(box.read(rc), "export FOO=1\n# keep me\n")
     }
 
+    #if os(Linux)
+    func testLinuxShellFilesAreBashrcAndAnExistingZshrc() throws {
+        let box = try Sandbox()
+        let shim = ShellShim(env: box.env)
+        XCTAssertEqual(shim.defaultRCFiles().map(\.lastPathComponent), [".bashrc"])
+        try box.write(".zshrc", "# mine\n")
+        XCTAssertEqual(shim.defaultRCFiles().map(\.lastPathComponent), [".bashrc", ".zshrc"])
+
+        let steps = Setup(env: box.env).connectShell()
+        XCTAssertEqual(steps.map(\.ok), [true, true])
+        XCTAssertTrue(RCFile.hasBlock(at: box.home.appendingPathComponent(".bashrc")))
+        XCTAssertTrue(box.read(box.home.appendingPathComponent(".zshrc")).hasPrefix("# mine\n"))
+        _ = Setup(env: box.env).disconnectShell()
+        XCTAssertFalse(RCFile.hasBlock(at: box.home.appendingPathComponent(".bashrc")))
+        XCTAssertEqual(box.read(box.home.appendingPathComponent(".zshrc")), "# mine\n")
+    }
+    #endif
+
     func testRCInstallIntoMissingFile() throws {
         let box = try Sandbox()
         let rc = box.home.appendingPathComponent(".zshrc")

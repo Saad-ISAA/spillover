@@ -65,7 +65,14 @@ public struct ShellShim {
 
     /// Startup files we manage by default (zsh is the macOS default shell).
     public func defaultRCFiles() -> [URL] {
+        #if os(Linux)
+        // bash is the usual Linux shell; zsh is covered too when the user already has a .zshrc.
+        let zshrc = env.home.appendingPathComponent(".zshrc")
+        return [env.home.appendingPathComponent(".bashrc")]
+            + (FileManager.default.fileExists(atPath: zshrc.path) ? [zshrc] : [])
+        #else
         [env.home.appendingPathComponent(".zshrc")]
+        #endif
     }
 }
 

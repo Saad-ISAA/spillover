@@ -42,6 +42,7 @@ L() { local dir="$1"; shift; (cd "$dir" && E timeout 10 claude "$@" 2>&1); echo 
 out=$(S install --shell)
 check "install --shell" "$out" "shell: updated"
 [ -x "$SB/home/.spillover/shims/claude" ] && pass "shim installed" || fail "shim installed"
+check "bash startup file puts the shims on PATH" "$(cat "$SB/home/.bashrc" 2>/dev/null)" '$HOME/.spillover/shims'
 
 S profile create alpha >/dev/null
 S profile create beta >/dev/null
@@ -112,6 +113,7 @@ check "uninstall disables the timer" "$(cat "$SB/systemctl-calls.log")" "--user 
 
 check "uninstall" "$out" "binaries: removed"
 [ -e "$SB/home/.spillover/shims/claude" ] && fail "shim removed" || pass "shim removed"
+case "$(cat "$SB/home/.bashrc" 2>/dev/null)" in *spillover*) fail "bash startup file cleaned" ;; *) pass "bash startup file cleaned" ;; esac
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "All checks passed."; else echo "$FAILS check(s) failed."; fi
