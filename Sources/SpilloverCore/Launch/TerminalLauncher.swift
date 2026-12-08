@@ -65,7 +65,7 @@ public struct TerminalLauncher {
         // Opening a new terminal window is macOS-only (Terminal.app).
         throw SafeFS.Failure(
             description: "opening a Terminal window is macOS-only; on Linux run the command in your own terminal (to log in: `spillover profile login \(profile.id)`)")
-        #endif
+        #else
         let paths = env.paths
         try SafeFS.ensureDir(paths.root)
         try SafeFS.ensureDir(paths.tmpDir)
@@ -77,5 +77,6 @@ public struct TerminalLauncher {
             throw SafeFS.Failure(description: "could not open Terminal: \(result.stderr)")
         }
         return script
+        #endif
     }
 }
