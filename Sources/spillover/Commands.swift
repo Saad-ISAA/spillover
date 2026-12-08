@@ -217,17 +217,25 @@ struct Commands {
         var steps = setup.installBinaries(from: exe.deletingLastPathComponent())
 
         let wantsAll = args.flag("all")
+        #if os(Linux)
+        let timerOnly = args.flag("usage-timer")
+        #else
+        let timerOnly = false
+        #endif
         var editors: [Editor] = []
         if let name = args.option("editor") {
             guard let e = Editor(rawValue: name) else {
                 throw CLIError.usage("Unknown editor '\(name)'. One of: \(Editor.allCases.map(\.rawValue).joined(separator: ", "))")
             }
             editors = [e]
-        } else if wantsAll || !args.flag("shell") && !args.flag("statusline") {
+        } else if wantsAll || !args.flag("shell") && !args.flag("statusline") && !timerOnly {
             editors = Editor.installed(env: env).filter { $0 == .code || wantsAll }
         }
         for editor in editors { steps.append(setup.connectEditor(editor, force: args.flag("force"))) }
         if args.flag("shell") || wantsAll { steps += setup.connectShell() }
+        #if os(Linux)
+        if args.flag("usage-timer") || wantsAll { steps += setup.connectUsageTimer() }
+        #endif
         if args.flag("statusline") || wantsAll {
             for p in try service.allProfiles() { steps.append(setup.connectStatusline(for: p)) }
         }
@@ -248,6 +256,14 @@ struct Commands {
     // MARK: usage
 
     func usage(_ args: Args) throws {
+        #if os(Linux)
+        if args.flag("refresh") {
+            // Run by the usage timer: refresh, print one line, no report.
+            let refreshed = service.refreshUsage()
+            Out.line("Refreshed usage for \(refreshed.count) account(s)\(refreshed.isEmpty ? "" : ": " + refreshed.joined(separator: ", ")).")
+            return
+        }
+        #endif
         let days = Int(args.option("days") ?? "7") ?? 7
         let since = Date().addingTimeInterval(-Double(days) * 86400)
         let prices = PriceTable.load(env: env)

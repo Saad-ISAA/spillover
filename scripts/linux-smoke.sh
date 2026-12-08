@@ -20,13 +20,18 @@ check() { # check <name> <haystack> <needle>
 }
 
 mkdir -p "$SB/home" "$SB/stub" "$SB/proj/client-a/sub" "$SB/proj/other" "$SB/procbin"
-cat > "$SB/stub/claude" <<'STUB'
+# The stub logs each call with the account it ran under, then prints what it was given.
+cat > "$SB/stub/claude" <<STUB
 #!/bin/sh
-echo "STUB args=$*"
-echo "STUB CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-<unset>}"
-echo "STUB SPILLOVER_PROFILE=${SPILLOVER_PROFILE-<unset>}"
+echo "\${CLAUDE_CONFIG_DIR-default} \$*" >> "$SB/claude-calls.log"
+echo "STUB args=\$*"
+echo "STUB CLAUDE_CONFIG_DIR=\${CLAUDE_CONFIG_DIR-<unset>}"
+echo "STUB SPILLOVER_PROFILE=\${SPILLOVER_PROFILE-<unset>}"
 STUB
 chmod +x "$SB/stub/claude"
+# A fake systemctl, first on PATH, so the real user systemd is never asked to do anything.
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$SB/systemctl-calls.log" > "$SB/stub/systemctl"
+chmod +x "$SB/stub/systemctl"
 
 # A clean environment: only these variables reach the tools.
 E() { env -i HOME="$SB/home" PATH="$SB/home/.spillover/shims:$SB/stub:/usr/bin:/bin" \
@@ -85,7 +90,26 @@ line=$(printf '%s\n' "$out" | grep "^$PID ")
 check "sessions: /proc scan lists the process" "$line" "$SB/proj/client-a"
 check "sessions: account read from its environment" "$line" "beta"
 
+UNITS="$SB/home/.config/systemd/user"
+[ "$(E sh -c 'command -v systemctl')" = "$SB/stub/systemctl" ] || { echo "fake systemctl not first on PATH; stopping"; exit 1; }
+out=$(S install --usage-timer)
+check "install --usage-timer" "$out" "usage timer: wrote"
+[ -f "$UNITS/spillover-usage.service" ] && [ -f "$UNITS/spillover-usage.timer" ] && pass "unit files written" || fail "unit files written"
+check "service runs the installed CLI" "$(cat "$UNITS/spillover-usage.service" 2>/dev/null)" "ExecStart=\"$SB/home/.spillover/bin/spillover\" usage --refresh"
+check "timer enabled" "$(cat "$SB/systemctl-calls.log" 2>/dev/null)" "--user enable --now spillover-usage.timer"
+
+: > "$SB/claude-calls.log"
+out=$(S usage --refresh)
+check "usage --refresh runs" "$out" "Refreshed usage for"
+calls=$(cat "$SB/claude-calls.log")
+check "refresh: Default (has a login) checked" "$calls" "default -p /usage"
+check "refresh: beta (has a login) checked" "$calls" "profiles/beta -p /usage"
+case "$calls" in *profiles/alpha*) fail "refresh: alpha (no login) skipped" ;; *) pass "refresh: alpha (no login) skipped" ;; esac
+
 out=$(S uninstall)
+check "uninstall disables the timer" "$(cat "$SB/systemctl-calls.log")" "--user disable --now spillover-usage.timer"
+[ -e "$UNITS/spillover-usage.timer" ] && fail "unit files removed" || pass "unit files removed"
+
 check "uninstall" "$out" "binaries: removed"
 [ -e "$SB/home/.spillover/shims/claude" ] && fail "shim removed" || pass "shim removed"
 

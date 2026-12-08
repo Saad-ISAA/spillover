@@ -91,6 +91,18 @@ public final class AppService {
 
     // MARK: Usage
 
+    #if os(Linux)
+    /// Refresh plan usage for every account with a saved login, one at a time, the way the
+    /// menu-bar app does on macOS. Returns the ids of the accounts that reported usage.
+    @discardableResult
+    public func refreshUsage() -> [String] {
+        let fetcher = AccountUsageFetcher(env: env, runner: runner)
+        return ((try? profiles.all()) ?? [])
+            .filter { CredentialFile.loginExists(at: CredentialFile.url(for: $0, paths: env.paths)) }
+            .compactMap { fetcher.refresh($0) == nil ? nil : $0.id }
+    }
+    #endif
+
     public func usageSnapshots() -> [String: UsageSnapshot] {
         let store = UsageStore(env: env)
         var out: [String: UsageSnapshot] = [:]

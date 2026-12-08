@@ -3,6 +3,18 @@ import SpilloverCore
 
 let version = "0.1.11"
 
+// Declared before `help`: top-level values here are set up in order.
+#if os(Linux)
+let platformHelp = "\n" + """
+
+    Linux:
+      spillover install --usage-timer         systemd user timer that refreshes usage every 15 min
+      spillover usage --refresh               Refresh usage for every account with a login now
+    """
+#else
+let platformHelp = ""
+#endif
+
 let help = """
     spillover \(version) — one Claude subscription per folder, window and terminal.
 
@@ -32,7 +44,7 @@ let help = """
       spillover open <folder> [--editor code] Open a folder in an editor
 
     Emergency: SPILLOVER_BYPASS=1 runs Claude without routing.
-    """
+    """ + platformHelp
 
 let env = SBEnvironment.live()
 let args = Args(Array(CommandLine.arguments.dropFirst()))

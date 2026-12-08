@@ -101,6 +101,17 @@ public struct Setup {
         }
     }
 
+    #if os(Linux)
+    /// Linux: a systemd user timer that refreshes plan usage (see `UsageTimer`).
+    public func connectUsageTimer(runner: CommandRunning = SystemCommandRunner()) -> [Step] {
+        UsageTimer(env: env, runner: runner).install()
+    }
+
+    public func disconnectUsageTimer(runner: CommandRunning = SystemCommandRunner()) -> [Step] {
+        UsageTimer(env: env, runner: runner).uninstall()
+    }
+    #endif
+
     /// Undo everything Spillover installed. Profiles, logins and routes are kept.
     public func uninstallAll() -> [Step] {
         var steps: [Step] = []
@@ -111,6 +122,9 @@ public struct Setup {
         for p in (try? ProfileStore(env: env).all()) ?? [] where StatuslineInstaller(env: env).isInstalled(for: p) {
             steps.append(disconnectStatusline(for: p))
         }
+        #if os(Linux)
+        steps += disconnectUsageTimer()
+        #endif
         ShellShim(env: env).removeLauncher()
         try? FileManager.default.removeItem(at: env.paths.binDir.appendingPathComponent("spillover"))
         steps.append(Step(name: "binaries", ok: true, detail: "removed launcher, shim and CLI copy"))
