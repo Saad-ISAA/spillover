@@ -88,6 +88,22 @@ final class ArchitectureTests: XCTestCase {
         }
     }
 
+    func testCredentialFileIsNeverRead() {
+        // Only CredentialFile names the credential file in code (ProfileSharing lists it to keep it
+        // unshared), and that file never opens anything: it checks attributes only.
+        XCTAssertEqual(
+            offenders(
+                containing: ".credentials.json",
+                allowed: ["SpilloverCore/Profiles/CredentialFile.swift", "SpilloverCore/Profiles/ProfileSharing.swift"]),
+            [])
+        let file = sources().first { $0.relativePath == "SpilloverCore/Profiles/CredentialFile.swift" }
+        let code = codeLines(file?.text ?? "").joined(separator: "\n")
+        XCTAssertNotNil(file)
+        for reader in ["contents(atPath", "contentsOf", "FileHandle", "InputStream", "fopen(", "open(", "read("] {
+            XCTAssertFalse(code.contains(reader), "CredentialFile must not read the file (\(reader))")
+        }
+    }
+
     func testNoNetworkClients() {
         // Spillover makes no network requests of its own (no telemetry, no undocumented APIs).
         XCTAssertEqual(offenders(containing: "URLSession", allowed: []), [])

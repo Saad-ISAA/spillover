@@ -29,7 +29,12 @@ public struct Doctor {
         checks += routeChecks(profiles: profiles)
         checks += editorChecks()
         checks += shimChecks()
+        #if os(Linux)
+        // No Keychain on Linux: logins live in each account's credential file.
+        if keychain != nil { checks += loginFileChecks(profiles: profiles) }
+        #else
         if let keychain { checks += keychainChecks(profiles: profiles, probe: keychain) }
+        #endif
         return checks
     }
 
@@ -245,6 +250,25 @@ public struct Doctor {
             detail = "Launcher not installed. Run `spillover install`."
         }
         return [HealthCheck(id: "shell", title: "Terminals", status: status, detail: detail)]
+    }
+
+    /// Linux login checks: each profile's credential file exists and is not empty. Only file
+    /// attributes are read (see `CredentialFile`).
+    func loginFileChecks(profiles: [Profile]) -> [HealthCheck] {
+        var out: [HealthCheck] = []
+        for p in profiles where !CredentialFile.loginExists(at: CredentialFile.url(for: p, paths: env.paths)) {
+            out.append(
+                HealthCheck(
+                    id: "login.\(p.id)", title: "Login for \(p.displayName)", status: .warning,
+                    detail: "No saved login found. Run `spillover profile login \(p.id)`."))
+        }
+        if out.isEmpty {
+            out.append(
+                HealthCheck(
+                    id: "logins", title: "Logins", status: .ok,
+                    detail: "Every profile has a saved login."))
+        }
+        return out
     }
 
     private func keychainChecks(profiles: [Profile], probe: KeychainProbe) -> [HealthCheck] {
