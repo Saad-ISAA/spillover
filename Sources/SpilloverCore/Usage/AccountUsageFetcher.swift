@@ -9,6 +9,15 @@ import Foundation
 public struct AccountUsageFetcher {
     public static let cacheKey = "cachedUsageUtilization"
 
+    /// The check needs no MCP server, so it starts none. Started from the app, Claude would launch
+    /// every configured server with the app's bare PATH; servers that need node, npx or bun fail
+    /// there, and Claude records those failures in a cache every session reads, so real chats then
+    /// skip the servers for a while.
+    public static let arguments = [
+        "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+        "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+    ]
+
     private let env: SBEnvironment
     private let runner: CommandRunning
 
@@ -27,7 +36,7 @@ public struct AccountUsageFetcher {
             try? SafeFS.ensureDir(env.paths.tmpDir)
             try? SafeFS.ensureDir(folder)
             _ = runner.run(
-                claude, ["-p", "/usage", "--output-format", "json", "--no-session-persistence"],
+                claude, Self.arguments,
                 env: ProfileEnvironment.apply(profile, to: env.processEnv), timeout: 45, stdin: nil,
                 directory: folder)
         }

@@ -243,4 +243,17 @@ final class AccountUsageFetcherTests: XCTestCase {
         XCTAssertEqual(fetched?.window(.sevenDay)?.usedPercentage, 20)
         XCTAssertEqual(UsageStore(env: box.env).load(profileId: Profile.defaultID)?.window(.sevenDay)?.usedPercentage, 20)
     }
+
+    /// The check starts no MCP server: one that failed inside it would be recorded as failed for
+    /// every real session.
+    func testUsageCheckStartsNoMCPServers() {
+        let args = AccountUsageFetcher.arguments
+        XCTAssertEqual(Array(args.prefix(2)), ["-p", "/usage"])
+        XCTAssertTrue(args.contains("--strict-mcp-config"))
+        guard let i = args.firstIndex(of: "--mcp-config"), i + 1 < args.count else {
+            return XCTFail("missing --mcp-config")
+        }
+        let config = try? JSONSerialization.jsonObject(with: Data(args[i + 1].utf8)) as? [String: Any]
+        XCTAssertEqual((config?["mcpServers"] as? [String: Any])?.count, 0)
+    }
 }
