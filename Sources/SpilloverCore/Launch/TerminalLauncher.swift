@@ -61,6 +61,11 @@ public struct TerminalLauncher {
     private func open(
         profile: Profile, folder: String?, claudePath: String, command: [String], name: String
     ) throws -> URL {
+        #if os(Linux)
+        // Opening a new terminal window is macOS-only (Terminal.app).
+        throw SafeFS.Failure(
+            description: "opening a Terminal window is macOS-only; on Linux run the command in your own terminal (to log in: `spillover profile login \(profile.id)`)")
+        #endif
         let paths = env.paths
         try SafeFS.ensureDir(paths.root)
         try SafeFS.ensureDir(paths.tmpDir)

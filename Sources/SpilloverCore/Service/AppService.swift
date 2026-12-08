@@ -82,8 +82,19 @@ public final class AppService {
 
     /// Open a folder in an editor. Which account its Claude sessions use is decided by routes.
     public func open(folder: String, in editor: Editor = .code) throws {
+        #if os(Linux)
+        // No `open -a` on Linux: start the editor's own launcher from PATH.
+        let found = (env.processEnv["PATH"] ?? "").split(separator: ":")
+            .map { (String($0) as NSString).appendingPathComponent(editor.commandName) }
+            .first { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }
+        guard let launcher = found else {
+            throw SafeFS.Failure(description: "could not open \(editor.displayName): `\(editor.commandName)` is not on PATH")
+        }
+        let result = runner.run(launcher, [folder], env: nil, timeout: 15)
+        #else
         let result = runner.run(
             "/usr/bin/open", ["-a", editor.applicationName, folder], env: nil, timeout: 15)
+        #endif
         guard result.succeeded else {
             throw SafeFS.Failure(description: "could not open \(editor.displayName): \(result.stderr)")
         }

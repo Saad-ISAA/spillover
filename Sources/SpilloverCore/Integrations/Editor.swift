@@ -52,6 +52,18 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
     /// Application name for `open -a`.
     public var applicationName: String { displayName }
 
+    /// The editor's own command-line launcher, as Linux packages put it on PATH.
+    public var commandName: String {
+        switch self {
+        case .code: return "code"
+        case .insiders: return "code-insiders"
+        case .vscodium: return "codium"
+        case .cursor: return "cursor"
+        case .windsurf: return "windsurf"
+        case .antigravity: return "antigravity"
+        }
+    }
+
     public func userDirectory(env: SBEnvironment) -> URL {
         env.appSupport.appendingPathComponent(supportDirectoryName, isDirectory: true)
             .appendingPathComponent("User", isDirectory: true)

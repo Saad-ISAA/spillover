@@ -63,3 +63,27 @@ final class LinuxConfigHomeTests: XCTestCase {
             "/home/example/.config/Code/User/settings.json")
     }
 }
+
+#if os(Linux)
+final class LinuxEditorOpenTests: XCTestCase {
+    func testOpenRunsTheEditorsLauncherFromPATH() throws {
+        let box = try Sandbox()
+        let bin = try box.mkdir("bin")
+        try box.fakeExecutable("bin/cursor")
+        let runner = FakeRunner()
+        let env = SBEnvironment(home: box.home, processEnv: ["PATH": "relative:\(bin.path)"], caseInsensitivePaths: false)
+        try AppService(env: env, runner: runner).open(folder: "/p/app", in: .cursor)
+        XCTAssertEqual(runner.calls.map(\.executable), [bin.appendingPathComponent("cursor").path])
+        XCTAssertEqual(runner.calls.map(\.args), [["/p/app"]])
+        XCTAssertThrowsError(try AppService(env: env, runner: runner).open(folder: "/p/app", in: .code))
+    }
+
+    func testTerminalWindowsAreRefusedOnLinux() throws {
+        let box = try Sandbox()
+        let runner = FakeRunner()
+        XCTAssertThrowsError(try TerminalLauncher(env: box.env, runner: runner).openLogin(
+            profile: .builtInDefault(), claudePath: "/bin/claude"))
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+}
+#endif

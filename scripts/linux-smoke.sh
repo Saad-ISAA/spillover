@@ -60,6 +60,9 @@ check "install --editor code" "$(S install --editor code)" "✓"
 settings=$(cat "$SB/home/.config/Code/User/settings.json")
 check "VS Code settings name the launcher" "$settings" "\"claudeCode.claudeProcessWrapper\": \"$SB/home/.spillover/bin/spillover-launch\""
 check "VS Code settings keep the user's own keys" "$settings" '"editor.fontSize": 13'
+printf '#!/bin/sh\necho "code $*" >> "%s"\n' "$SB/editor-calls.log" > "$SB/stub/code"; chmod +x "$SB/stub/code"
+check "open: runs the editor's launcher" "$(S open "$SB/proj/other" --editor code; cat "$SB/editor-calls.log" 2>/dev/null)" "code $SB/proj/other"
+check "login --terminal: clear Linux message" "$(S profile login beta --terminal)" "macOS-only"
 check "doctor sees VS Code connected" "$(S doctor)" "Claude panel sessions are routed by Spillover."
 
 out=$(L "$SB/proj/client-a/sub" --version)
