@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 /// Folders recently opened in VS Code family editors, used to suggest what to assign.
 /// Read-only: opens the editor's state database with SQLITE_OPEN_READONLY and never writes.

@@ -3,6 +3,38 @@ import PackageDescription
 
 // Layering (one-way): SpilloverCore <- spillover (CLI), spillover-launch, SpilloverApp.
 // All logic lives in SpilloverCore; the executables are thin. See docs/architecture.md.
+//
+// macOS builds everything, unchanged. Linux builds the core, the CLI, the launcher and the
+// tests: the menu-bar app is macOS-only, SQLite comes through a system-library module, and
+// SHA-256 comes from swift-crypto (CryptoKit is Apple-only).
+
+#if os(Linux)
+let coreDependencies: [Target.Dependency] = [
+    "CSQLite",
+    .product(name: "Crypto", package: "swift-crypto"),
+]
+let platformDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/apple/swift-crypto.git", "3.9.1"..<"4.0.0"),
+]
+let platformTargets: [Target] = [
+    .systemLibrary(name: "CSQLite", path: "Sources/CSQLite"),
+]
+let appProducts: [Product] = []
+#else
+let coreDependencies: [Target.Dependency] = []
+let platformDependencies: [Package.Dependency] = []
+let platformTargets: [Target] = [
+    .executableTarget(
+        name: "SpilloverApp",
+        dependencies: ["SpilloverCore"],
+        path: "Sources/SpilloverApp"
+    ),
+]
+let appProducts: [Product] = [
+    .executable(name: "SpilloverApp", targets: ["SpilloverApp"]),
+]
+#endif
+
 let package = Package(
     name: "Spillover",
     platforms: [.macOS(.v14)],
@@ -10,11 +42,12 @@ let package = Package(
         .library(name: "SpilloverCore", targets: ["SpilloverCore"]),
         .executable(name: "spillover", targets: ["spillover"]),
         .executable(name: "spillover-launch", targets: ["spillover-launch"]),
-        .executable(name: "SpilloverApp", targets: ["SpilloverApp"]),
-    ],
+    ] + appProducts,
+    dependencies: platformDependencies,
     targets: [
         .target(
             name: "SpilloverCore",
+            dependencies: coreDependencies,
             path: "Sources/SpilloverCore",
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
@@ -28,16 +61,11 @@ let package = Package(
             dependencies: ["SpilloverCore"],
             path: "Sources/spillover-launch"
         ),
-        .executableTarget(
-            name: "SpilloverApp",
-            dependencies: ["SpilloverCore"],
-            path: "Sources/SpilloverApp"
-        ),
         .testTarget(
             name: "SpilloverCoreTests",
             dependencies: ["SpilloverCore"],
             path: "Tests/SpilloverCoreTests"
         ),
-    ],
+    ] + platformTargets,
     swiftLanguageModes: [.v5]
 )

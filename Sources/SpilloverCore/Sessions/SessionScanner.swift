@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 /// A Claude process running right now, as seen from outside.
@@ -78,8 +82,12 @@ public struct SessionScanner {
     static func session(pid: Int32) -> RunningSession? {
         guard pid > 0, let path = executablePath(pid), isClaudeExecutable(path) else { return nil }
         guard let info = basicInfo(pid), info.uid == getuid() else { return nil }
+        #if os(Linux)
+        guard let parsed = procFiles(pid) else { return nil }
+        #else
         guard let args = procArgs(pid) else { return nil }
         let parsed = parseProcArgs(args)
+        #endif
         guard isChat(argv: Array(parsed.argv.dropFirst())) else { return nil }
         return RunningSession(
             pid: pid, executable: path, cwd: workingDirectory(pid),
@@ -196,6 +204,94 @@ public struct SessionScanner {
         return (argv, env)
     }
 
+    /// Parse Linux `/proc/<pid>/cmdline` and `/proc/<pid>/environ`: NUL-separated strings.
+    /// `cmdline` starts with argv[0], like the argv `parseProcArgs` returns. Only `keptVariables`
+    /// survive.
+    static func parseProcFiles(cmdline: [UInt8], environ: [UInt8]) -> (argv: [String], env: [String: String]) {
+        func strings(_ bytes: [UInt8]) -> [String] {
+            bytes.split(separator: 0, omittingEmptySubsequences: false)
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+        var argv = strings(cmdline)
+        // cmdline ends with a NUL, which leaves one empty string after the last argument.
+        if argv.last == "" { argv.removeLast() }
+        var env: [String: String] = [:]
+        for entry in strings(environ) where !entry.isEmpty {
+            guard let eq = entry.firstIndex(of: "=") else { continue }
+            let key = String(entry[..<eq])
+            if keptVariables.contains(key) {
+                env[key] = String(entry[entry.index(after: eq)...])
+            }
+        }
+        return (argv, env)
+    }
+
+    /// Start time from `/proc/<pid>/stat` (field 22, clock ticks after boot) and the boot time
+    /// (`btime` in `/proc/stat`). The command name (field 2) may contain spaces and parentheses,
+    /// so fields are counted after its last `)`.
+    static func linuxStartTime(stat: String, bootTime: TimeInterval, ticksPerSecond: Double) -> Date? {
+        guard ticksPerSecond > 0, let close = stat.lastIndex(of: ")") else { return nil }
+        let rest = stat[stat.index(after: close)...].split(separator: " ")
+        // rest[0] is field 3 (state), so field 22 is rest[19].
+        guard rest.count > 19, let ticks = Double(rest[19]) else { return nil }
+        return Date(timeIntervalSince1970: bootTime + ticks / ticksPerSecond)
+    }
+
+    /// `btime` from the contents of `/proc/stat`.
+    static func linuxBootTime(procStat: String) -> TimeInterval? {
+        for line in procStat.split(separator: "\n") where line.hasPrefix("btime ") {
+            return TimeInterval(line.dropFirst("btime ".count).trimmingCharacters(in: .whitespaces))
+        }
+        return nil
+    }
+
+#if os(Linux)
+    // MARK: Linux (/proc)
+
+    private static func allPIDs() -> [Int32] {
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
+        return entries.compactMap { Int32($0) }.filter { $0 > 0 }
+    }
+
+    /// Path of the program running as `pid` (nil when it cannot be read).
+    public static func executable(of pid: Int32) -> String? { executablePath(pid) }
+
+    private static func readLink(_ path: String) -> String? {
+        guard var target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else { return nil }
+        // A program replaced on disk while running shows as "<path> (deleted)".
+        if target.hasSuffix(" (deleted)") { target.removeLast(" (deleted)".count) }
+        return target.isEmpty ? nil : target
+    }
+
+    private static func executablePath(_ pid: Int32) -> String? {
+        readLink("/proc/\(pid)/exe")
+    }
+
+    private static func basicInfo(_ pid: Int32) -> (uid: uid_t, started: Date?)? {
+        var st = stat()
+        guard stat("/proc/\(pid)", &st) == 0 else { return nil }
+        var started: Date?
+        if let statLine = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+           let procStat = try? String(contentsOfFile: "/proc/stat", encoding: .utf8),
+           let boot = linuxBootTime(procStat: procStat) {
+            started = linuxStartTime(stat: statLine, bootTime: boot, ticksPerSecond: Double(sysconf(Int32(_SC_CLK_TCK))))
+        }
+        return (st.st_uid, started)
+    }
+
+    /// Arguments and the kept environment variables of `pid`. `environ` is readable only for
+    /// this user's own processes, which `session(pid:)` has already checked.
+    private static func procFiles(_ pid: Int32) -> (argv: [String], env: [String: String])? {
+        guard let cmdline = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline"), !cmdline.isEmpty,
+              let environ = FileManager.default.contents(atPath: "/proc/\(pid)/environ")
+        else { return nil }
+        return parseProcFiles(cmdline: [UInt8](cmdline), environ: [UInt8](environ))
+    }
+
+    private static func workingDirectory(_ pid: Int32) -> String? {
+        readLink("/proc/\(pid)/cwd")
+    }
+#else
     // MARK: Darwin
 
     private static func allPIDs() -> [Int32] {
@@ -245,4 +341,5 @@ public struct SessionScanner {
             ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
         }
     }
+#endif
 }
