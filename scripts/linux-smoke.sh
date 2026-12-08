@@ -50,6 +50,18 @@ check "profiles created" "$(S profile list)" "beta"
 S route set "$SB/proj/client-a" beta >/dev/null
 check "route which (below a routed folder)" "$(S route which "$SB/proj/client-a/sub")" "beta [beta]"
 
+mkdir -p "$SB/proj/CLIENT-A"
+check "routes are case-sensitive (Linux file systems are)" "$(S route which "$SB/proj/CLIENT-A")" "no route"
+# VS Code keeps its settings in ~/.config/Code/User on Linux.
+mkdir -p "$SB/home/.config/Code/User"
+printf '{\n  "editor.fontSize": 13\n}\n' > "$SB/home/.config/Code/User/settings.json"
+check "VS Code found under ~/.config" "$(S doctor)" "Not connected. Run \`spillover install --editor code\`"
+check "install --editor code" "$(S install --editor code)" "✓"
+settings=$(cat "$SB/home/.config/Code/User/settings.json")
+check "VS Code settings name the launcher" "$settings" "\"claudeCode.claudeProcessWrapper\": \"$SB/home/.spillover/bin/spillover-launch\""
+check "VS Code settings keep the user's own keys" "$settings" '"editor.fontSize": 13'
+check "doctor sees VS Code connected" "$(S doctor)" "Claude panel sessions are routed by Spillover."
+
 out=$(L "$SB/proj/client-a/sub" --version)
 check "shim: routed folder gets the profile dir" "$out" "CLAUDE_CONFIG_DIR=$SB/home/.spillover/profiles/beta"
 check "shim: arguments passed through" "$out" "STUB args=--version"
@@ -113,6 +125,7 @@ check "uninstall disables the timer" "$(cat "$SB/systemctl-calls.log")" "--user 
 
 check "uninstall" "$out" "binaries: removed"
 [ -e "$SB/home/.spillover/shims/claude" ] && fail "shim removed" || pass "shim removed"
+case "$(cat "$SB/home/.config/Code/User/settings.json")" in *claudeProcessWrapper*) fail "VS Code settings restored" ;; *) pass "VS Code settings restored" ;; esac
 case "$(cat "$SB/home/.bashrc" 2>/dev/null)" in *spillover*) fail "bash startup file cleaned" ;; *) pass "bash startup file cleaned" ;; esac
 
 echo

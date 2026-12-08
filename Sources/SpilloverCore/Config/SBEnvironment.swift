@@ -33,6 +33,14 @@ public struct SBEnvironment: Sendable {
         self.caseInsensitivePaths = caseInsensitivePaths
     }
 
+    /// `$XDG_CONFIG_HOME` when it is an absolute path, else `~/.config` (the XDG rule).
+    static func linuxConfigHome(env: [String: String], home: URL) -> URL {
+        if let xdg = env["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+            return URL(fileURLWithPath: xdg, isDirectory: true)
+        }
+        return home.appendingPathComponent(".config", isDirectory: true)
+    }
+
     /// Build the environment from the real process. Only called from executables' entry points.
     public static func live() -> SBEnvironment {
         let env = ProcessInfo.processInfo.environment
@@ -43,9 +51,18 @@ public struct SBEnvironment: Sendable {
         }
         // Case sensitivity follows the volume that holds the home folder (APFS can be either).
         let values = try? home.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        #if os(Linux)
+        // Foundation on Linux does not report this; Linux file systems are case-sensitive.
+        let caseSensitive = values?.volumeSupportsCaseSensitiveNames ?? true
+        // Editors keep their settings under the XDG config folder (~/.config/Code/User, ...).
+        let appSupport = linuxConfigHome(env: env, home: home)
+        #else
         let caseSensitive = values?.volumeSupportsCaseSensitiveNames ?? false
+        let appSupport: URL? = nil
+        #endif
         var live = SBEnvironment(
-            home: home, appRoot: root, processEnv: env, caseInsensitivePaths: !caseSensitive)
+            home: home, appRoot: root, appSupport: appSupport, processEnv: env,
+            caseInsensitivePaths: !caseSensitive)
         live.temporaryFolders = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/", NSTemporaryDirectory()]
         return live
     }

@@ -50,3 +50,16 @@ final class CredentialFileTests: XCTestCase {
         XCTAssertEqual(all.first?.status, .ok)
     }
 }
+
+/// Linux keeps editor settings under the XDG config folder.
+final class LinuxConfigHomeTests: XCTestCase {
+    func testXDGConfigHomeWhenAbsoluteElseDotConfig() {
+        let home = URL(fileURLWithPath: "/home/example", isDirectory: true)
+        XCTAssertEqual(SBEnvironment.linuxConfigHome(env: [:], home: home).path, "/home/example/.config")
+        XCTAssertEqual(SBEnvironment.linuxConfigHome(env: ["XDG_CONFIG_HOME": "/cfg"], home: home).path, "/cfg")
+        XCTAssertEqual(SBEnvironment.linuxConfigHome(env: ["XDG_CONFIG_HOME": "rel"], home: home).path, "/home/example/.config")
+        XCTAssertEqual(
+            Editor.code.settingsFile(env: SBEnvironment(home: home, appSupport: SBEnvironment.linuxConfigHome(env: [:], home: home))).path,
+            "/home/example/.config/Code/User/settings.json")
+    }
+}
