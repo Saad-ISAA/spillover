@@ -83,6 +83,11 @@ public struct SystemCommandRunner: CommandRunning {
             process.standardInput = FileHandle.nullDevice
         }
 
+        // Told by the process itself when it ends. Waiting with waitUntilExit() on a worker thread
+        // can miss the end of a program that finishes at once and then wait for the whole timeout.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+
         do { try process.run() } catch {
             return CommandResult(status: -1, stderr: "\(error.localizedDescription)")
         }
@@ -107,11 +112,6 @@ public struct SystemCommandRunner: CommandRunning {
             readers.leave()
         }
 
-        let exited = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            process.waitUntilExit()
-            exited.signal()
-        }
         var timedOut = false
         if exited.wait(timeout: .now() + timeout) == .timedOut {
             timedOut = true
