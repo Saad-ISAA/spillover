@@ -46,7 +46,7 @@ let help = """
       spillover doctor [--no-keychain] [--json]  Health checks (read-only)
       spillover log [N]                       Recent launch decisions
       spillover open <folder> [--editor code] Open a folder in an editor
-          spillover state --json                  Everything the desktop app shows, as JSON
+      spillover state --json                  Everything the desktop app shows, as JSON
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
                      | move-chats on|off | resume-chats on|off | cap <id> week|session <pct|none>
 
