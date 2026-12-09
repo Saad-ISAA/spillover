@@ -2,6 +2,11 @@
 # Package a release of Spillover for GitHub Releases and Homebrew.
 #
 #   scripts/release.sh
+#   scripts/release.sh --bump <x.y.z>
+#
+# --bump only sets the version, in every file that carries it, and stops so the change can be
+# committed: Sources/spillover/main.swift, and in apps/desktop package.json, src-tauri/tauri.conf.json
+# and src-tauri/Cargo.toml (plus their lock files, so locked builds keep working).
 #
 # Builds a universal Spillover.app (Apple silicon and Intel) and writes to dist/release/:
 #   Spillover-<version>.dmg   open it and drag Spillover to Applications
@@ -21,8 +26,57 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+DESKTOP=apps/desktop
+
+# Rewrites `file` through an awk program, keeping the file's permissions (macOS and GNU tools).
+rewrite() { # file, awk program, version
+    awk -v v="$3" "$2" "$1" > "$1.new" && cat "$1.new" > "$1" && rm -f "$1.new"
+}
+
+# The version each file carries (empty when it is not found).
+versions() {
+    sed -n 's/^let version = "\(.*\)"$/\1/p' Sources/spillover/main.swift
+    sed -n 's/^  "version": "\(.*\)",$/\1/p' "$DESKTOP/package.json"
+    sed -n 's/^  "version": "\(.*\)",$/\1/p' "$DESKTOP/src-tauri/tauri.conf.json"
+    awk '/^\[/ { s = $0 } s == "[package]" && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' \
+        "$DESKTOP/src-tauri/Cargo.toml"
+}
+
+if [ "${1:-}" = "--bump" ]; then
+    NEW=${2:-}
+    echo "$NEW" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "usage: scripts/release.sh --bump <x.y.z>" >&2; exit 2; }
+    rewrite Sources/spillover/main.swift '/^let version = "/ { $0 = "let version = \"" v "\"" } { print }' "$NEW"
+    # The top-level "version" of the two JSON files (two-space indent; nested ones are deeper).
+    for f in "$DESKTOP/package.json" "$DESKTOP/src-tauri/tauri.conf.json"; do
+        rewrite "$f" '!done && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" v "\""); done = 1 } { print }' "$NEW"
+    done
+    # package-lock.json: the top-level version and the root package's ("" under "packages").
+    rewrite "$DESKTOP/package-lock.json" '
+        /^  "version": "/ && !top { sub(/"version": "[^"]*"/, "\"version\": \"" v "\""); top = 1 }
+        /^    "": \{/ { root = 1 }
+        root && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" v "\""); root = 0 }
+        { print }' "$NEW"
+    # Cargo.toml: the version line of [package]. Cargo.lock: the one after the package name.
+    rewrite "$DESKTOP/src-tauri/Cargo.toml" '
+        /^\[/ { section = $0 }
+        section == "[package]" && /^version = "/ && !done { $0 = "version = \"" v "\""; done = 1 }
+        { print }' "$NEW"
+    rewrite "$DESKTOP/src-tauri/Cargo.lock" '
+        next_is_ours && /^version = "/ { $0 = "version = \"" v "\""; next_is_ours = 0 }
+        { next_is_ours = ($0 == "name = \"spillover-desktop\"") ? 1 : next_is_ours }
+        { print }' "$NEW"
+    [ "$(versions | sort -u)" = "$NEW" ] || { echo "release: the version was not set everywhere" >&2; versions >&2; exit 1; }
+    echo "Version set to $NEW in:"
+    git status --short -- Sources/spillover/main.swift "$DESKTOP"
+    exit 0
+fi
+
 VERSION=$(sed -n 's/^let version = "\(.*\)"$/\1/p' Sources/spillover/main.swift)
 [ -n "$VERSION" ] || { echo "release: no version in Sources/spillover/main.swift" >&2; exit 1; }
+if [ "$(versions | sort -u)" != "$VERSION" ] || [ "$(versions | wc -l | tr -d ' ')" != 4 ]; then
+    echo "release: the four files do not carry the same version (scripts/release.sh --bump $VERSION fixes that)" >&2
+    exit 1
+fi
 if [ "${ALLOW_DIRTY:-0}" != 1 ] && [ -n "$(git status --porcelain)" ]; then
     echo "release: commit or stash your changes first (or ALLOW_DIRTY=1 for a trial run)" >&2
     exit 1

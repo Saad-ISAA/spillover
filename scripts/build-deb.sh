@@ -25,7 +25,7 @@ DEB="$OUT/spillover_${VERSION}_${ARCH}.deb"
 [ -n "$VERSION" ] || { echo "Could not read the version from Sources/spillover/main.swift" >&2; exit 1; }
 for f in "$DESKTOP/package.json" "$DESKTOP/src-tauri/tauri.conf.json" "$DESKTOP/src-tauri/Cargo.toml"; do
     grep -q "\"version\": \"$VERSION\"\|^version = \"$VERSION\"" "$f" \
-        || { echo "$f does not carry version $VERSION" >&2; exit 1; }
+        || { echo "$f does not carry version $VERSION (scripts/release.sh --bump $VERSION sets it)" >&2; exit 1; }
 done
 
 cd "$ROOT"

@@ -16,8 +16,9 @@ The app is universal (Apple silicon and Intel) and needs macOS 14 or later.
 
 ## Steps
 
-1. Set the version in `Sources/spillover/main.swift` (`let version = "x.y.z"`) and add the release
-   to `CHANGELOG.md`. Commit.
+1. Set the version with `scripts/release.sh --bump x.y.z`. It writes it into
+   `Sources/spillover/main.swift` and into the desktop app's `package.json`, `tauri.conf.json` and
+   `Cargo.toml` (and their lock files), then stops. Add the release to `CHANGELOG.md`. Commit.
 2. Run the tests: `swift test`.
 3. Build the release from a clean working tree:
 
@@ -55,7 +56,8 @@ dpkg-deb -I dist/spillover_<version>_amd64.deb   # the control data
 ```
 
 The script checks that `package.json`, `tauri.conf.json` and `Cargo.toml` in `apps/desktop`
-carry the same version as `Sources/spillover/main.swift`; bump all four together.
+carry the same version as `Sources/spillover/main.swift`; `scripts/release.sh --bump x.y.z` sets all
+four. `scripts/release.sh` makes the same check before it builds.
 
 What it installs:
 
