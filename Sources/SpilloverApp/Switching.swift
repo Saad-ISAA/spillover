@@ -144,8 +144,9 @@ extension AppModel {
                     await MainActor.run { self.finishMove(id, .closed, target: target, folder: cwd) }
                 case .ended(let hadBackgroundWork) where inHerdr:
                     let resumes = await MainActor.run { self.autoPolicy.resumeChats }
-                    var outcome = await HerdrChats(env: env).continueMoved(request, resumeWork: hadBackgroundWork && resumes)
-                    if case .done = outcome, hadBackgroundWork { outcome = .workStopped("resuming chats is off") }
+                    let moved = await HerdrChats(env: env).continueMoved(request, resumeWork: hadBackgroundWork && resumes)
+                    let outcome: ChatMove.Phase
+                    if case .done = moved, hadBackgroundWork { outcome = .workStopped("resuming chats is off") } else { outcome = moved }
                     await MainActor.run { self.finishMove(id, outcome, target: target, folder: cwd) }
                 case .ended(let hadBackgroundWork) where hadBackgroundWork:
                     let resumes = await MainActor.run { self.autoPolicy.resumeChats && ChatSender.isAllowed }
