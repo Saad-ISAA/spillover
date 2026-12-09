@@ -1,0 +1,184 @@
+# The JSON interface for desktop front ends
+
+The macOS app links the Swift core directly. Every other front end (the Tauri desktop app in
+`apps/desktop`, and anything built later) talks to the `spillover` command instead: it runs the
+command, reads the JSON it prints, and runs another command for every action. The front end holds
+no rules of its own. Forecasts, urgency, which account has the most room, how a folder resolves,
+which sessions are on the wrong account and what a stopped chat is waiting for are all worked out
+in the core and arrive ready to show.
+
+This page lists the read commands, their output, and the commands that change things.
+
+## Conventions
+
+- Output is UTF-8 JSON with keys sorted. Dates are ISO 8601 in UTC (`2026-12-09T12:41:36Z`).
+- A key whose value is unknown is left out rather than sent as `null`. Front ends treat a missing
+  key as "not known".
+- Percentages are numbers from 0 to 100 (they can be fractional). Durations are seconds.
+- Account ids are the short ids from `spillover profile list` (`default`, `work`, ...).
+  `default` is always present and is the user's normal Claude login.
+- Folder paths are absolute, with no trailing slash. `home` in the state lets a front end show
+  them as `~/...`.
+- Emails are always masked (`m***@example.com`). No command prints a credential.
+- A command that fails exits non-zero and prints a one-line reason on standard error.
+- Action commands print a short sentence for people on success. Front ends ignore it and read
+  the state again.
+
+## `spillover state`
+
+Everything the main window and the tray panel show, in one object. It reads files and the process
+list only: it does not call Claude, check logins or read session logs, so it is cheap enough to
+run every few seconds.
+
+Top level:
+
+| Key | Meaning |
+| --- | --- |
+| `schema` | Version of this format. Currently `1`. A front end refuses a higher major version. |
+| `generatedAt` | When the report was made. |
+| `platform` | `linux` or `macos`. Front ends hide features the platform does not offer. |
+| `home` | The user's home folder. |
+| `accounts` | Every account, Default first, in display order. See below. |
+| `routesProblem` | Present only if the folder assignments cannot be read. Claude refuses to start in every folder until it is fixed, so the UI shows it prominently. |
+| `folders` | Assigned folders, folders with an open Claude chat, and recently opened editor folders (up to 30). |
+| `sessions` | Claude processes running now. |
+| `openWindows` | Sessions grouped by editor folder: `folder` and the `pids` of the chats in it. |
+| `headroom` | Accounts ranked by room left: `profileId` and `peak` (fullest limit, missing if no reading). |
+| `focusProfileId` | The account the charts open on: the one with the most urgent forecast, otherwise the first with a reading. |
+| `finding` | The single most urgent warning, if any: `profileId`, `kind` (`five_hour` or `seven_day`) and `key`. `key` changes when the warning changes, so a front end can remember that the user dismissed it. |
+| `lastCapture` | When any account last reported its limits. |
+| `setup` | What is connected. See below. |
+| `policy` | Automatic switching settings. See below. |
+| `stoppedChats` | Chats stopped by a usage limit or a cap, and what happens to them. See below. |
+| `launches` | Recent lines from the launch log, newest first. Arguments and prompts are never logged. |
+
+### Accounts
+
+| Key | Meaning |
+| --- | --- |
+| `id`, `name`, `isDefault` | Identity. |
+| `configDir` | The account's Claude configuration folder. Missing for Default, which uses Claude's own default. |
+| `folders` | Folders assigned to this account. |
+| `usage` | The latest limits reading, missing until Claude has reported one. |
+| `history` | Recorded readings for the charts: `at`, `fiveHour`, `sevenDay` and the reset time of each window. |
+| `statusline` | Whether limit tracking is installed for this account. |
+| `running` | Claude sessions running on this account now. |
+| `sameLoginAs` | Other accounts logged in to the same Claude account (they share limits). |
+| `autoUnavailable` | Automatic switching skips this account (for example, it is not logged in). |
+
+`usage` holds `capturedAt`, `model`, `peak` (the fullest window), `outOfRoom` (at or over the
+switching threshold or a cap) and `windows`. Each window has:
+
+| Key | Meaning |
+| --- | --- |
+| `kind` | `five_hour` (the session limit) or `seven_day` (the weekly limit). |
+| `used` | Percentage used now. A window whose reset time has passed counts as 0. |
+| `reported` | The percentage as Claude last reported it. |
+| `resetsAt` | When the window resets. |
+| `cap` | The user's own cap for this window, if set. |
+| `capReached` | `used` is at or over the cap. |
+| `forecast` | Where the current pace leads. Missing once the window has reset. |
+
+A forecast has `windowStart`, `resetsAt`, `used`, `elapsedFraction` (0 to 1: how much of the
+window has gone), `paceDelta` (percentage points ahead of an even pace; negative is behind),
+`outlook`, and `urgency`:
+
+| `outlook` | Meaning | Extra keys |
+| --- | --- | --- |
+| `tooEarly` | Too little of the window has gone to say. | |
+| `idle` | Nothing used yet. | |
+| `full` | Used up until the reset. | |
+| `lastsUntilReset` | It lasts. | `projected`: the percentage expected at the reset. |
+| `runsOut` | It runs out before the reset. | `runsOutAt`, `early` (seconds before the reset). |
+
+`urgency` orders warnings: 0 for nothing to report, 3 for a full window, and between 2 and 3 for
+a window that runs out (the earlier, the higher).
+
+### Folders
+
+| Key | Meaning |
+| --- | --- |
+| `path` | The folder. |
+| `exact` | The assigned folder this one resolves through, when it is inside one. |
+| `assigned`, `recent` | Whether it is assigned itself, and whether an editor opened it recently. |
+| `resolution` | How Claude started here would be routed (below). |
+| `openIn` | Editors with this folder open now (`code`, `cursor`, ...). |
+
+A resolution has `kind`: `unrouted` (the Default account, untouched), `routed` (with
+`profileId`, `via` = the assigned folder that matched, `auto` when the account was chosen by
+room, and `fromUnassignedChoice` when the route comes from the setting for unassigned folders),
+or `refused` (with `message`: Claude will not start here, for example because the assigned account
+was removed).
+
+### Sessions
+
+| Key | Meaning |
+| --- | --- |
+| `pid` | Process id. |
+| `cwd` | Its folder, if readable. |
+| `editor` | The editor it runs in, if any. |
+| `startedAt` | When it started. |
+| `conversationId` | The chat it belongs to, when known. |
+| `actualProfileId` | The account it is running on. |
+| `state` | `matches` (on the assigned account), `stale` (the folder now uses another account: `expected` names it), `refusedNow` (the folder would now be refused), `unknownAccount` (started with a configuration folder that is not a Spillover account), or `background` (a short helper run in a temporary folder). |
+
+### Setup
+
+`editors` lists each supported editor: `id`, `name`, `status` (`connected`, `notConnected`,
+`otherWrapper` with `otherWrapper` naming it, or `notFound`), and when the Claude extension was
+checked, `extensionVersion` and `contract` (`ok`, `extensionNotFound`, `wrapperSettingMissing`,
+`wrapperScopeChanged`). Also `launcherInstalled`, `shellConnected`, `shellFiles` (the shell files
+the terminal block goes in, shortened with `~`) and, on Linux only, `usageTimer` (whether the
+background limits refresh is installed).
+
+### Policy
+
+`unassigned` (missing for the Default account, `auto`, or an account id), `threshold` (the
+percentage at which Auto moves on), `runOutMinutes`, `moveOpenChats`, `resumeChats`, `order`
+(account ids in preference order) and `unavailable` (accounts Auto skips).
+
+### Stopped chats
+
+Each has `conversationId`, `title`, `cwd`, `profileId` (the account it stopped on),
+`targetProfileId` (where it would resume; missing if its folder is now refused), `stoppedAt`,
+`pausedAtCap`, and as known: `expected` (when its account has room again), `roomSince`,
+`attemptedAt`, `outcome` (`resumed` or the reason it was not), `tries`, `retrying` and `missed`
+(its account has had room for a long time, so it is left as it is). Reading the state never
+changes this list.
+
+## Other read commands
+
+| Command | Output |
+| --- | --- |
+| `spillover profile logins [id] --json` | One entry per account: `profileId`, `state` (`loggedIn`, `loggedOut` or `error`), and when known `email` (masked), `plan`, `org`, `error`. Runs Claude's own status check, so it takes a few seconds; front ends run it less often than `state`. |
+| `spillover usage --json [--profile id] [--days n]` | One entry per account (or the one asked for) from the local session logs over `days` (1 to 90, default 14): `total` (`total`, `input`, `output`, `cacheCreation`, `cacheRead`, `messages`), `byDay` (`date` as `yyyy-MM-dd` and `tokens`, oldest first), `week` (the last seven days in the same form), `byModel` and `byFolder` (`name` and `tokens`, largest first), and `costUSD` and `unpricedModels` when prices are configured. Message content is never read. |
+| `spillover doctor --json` | The health checks: `id`, `title`, `status` (`ok`, `warning`, `failure`, `info`) and `detail`. |
+| `spillover profile sharing <id> --json` | The configuration items an account can link from the normal setup: `item`, `label`, `state` (`absent`, `local`, `linked`), `available` (present in the normal setup) and `suggested` (linked by default for a new account). |
+| `spillover route which <folder> --json` | `folder` and its `resolution`, as above. |
+| `spillover profile create <name> --json` | After creating: `id`, `name`, `configDir`. |
+
+## Commands that change things
+
+| Action | Command |
+| --- | --- |
+| Add an account | `spillover profile create <name> --json`, then `spillover profile share <id> <item...>` |
+| Adopt an existing configuration folder | `spillover profile adopt <name> <dir>` |
+| Rename, remove | `spillover profile rename <id> <name>`, `spillover profile remove <id> --unassign [--delete-dir]` |
+| Log in, log out | `spillover profile login <id>` (interactive: the app runs it in a terminal window), `spillover profile logout <id>` |
+| Link or unlink a shared item | `spillover profile share <id> <item> [--replace]` (`--replace` keeps a backup of a local copy), `spillover profile unshare <id> <item>` |
+| Assign a folder | `spillover route set <folder> <id or auto>` |
+| Remove an assignment | `spillover route unset <folder>` |
+| Folders without an assignment | `spillover policy unassigned default`, `auto` or an account id |
+| Auto threshold, order | `spillover policy threshold <50-100>`, `spillover policy order <id,id,...>` |
+| Moving and resuming chats | `spillover policy move-chats on/off`, `spillover policy resume-chats on/off` |
+| Caps | `spillover policy cap <id> week/session <percent or none>` |
+| Connect or disconnect an editor | `spillover install --editor <id> [--force]` (`--force` replaces another tool's wrapper, restored on disconnect), `spillover uninstall --editor <id>` |
+| Terminals | `spillover install --shell`, `spillover uninstall --shell` |
+| Limit tracking | `spillover install --statusline --profile <id>`, `spillover uninstall --statusline --profile <id>` |
+| Background limits refresh (Linux) | `spillover install --usage-timer`, `spillover uninstall --usage-timer` |
+| Undo everything | `spillover uninstall` |
+| Open a folder in an editor | `spillover open <folder> --editor <id>` |
+| A terminal on an account | `spillover shell <id> [folder]` (replaces itself with a login shell using that account) |
+
+Every change keeps a backup of the file it edits and can be undone with the matching
+`uninstall` command.

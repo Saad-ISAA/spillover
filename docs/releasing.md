@@ -43,6 +43,45 @@ The app is universal (Apple silicon and Intel) and needs macOS 14 or later.
    `github.com/Saad-ISAA/homebrew-spillover`, commit and push. Check with
    `brew install --cask saad-isaa/spillover/spillover` on a clean machine.
 
+## Linux package
+
+The Debian package is built on Linux (x86-64) with `scripts/build-deb.sh`:
+
+```sh
+scripts/build-deb.sh          # release builds of the CLI, launcher and desktop app, then the package
+lintian dist/spillover_<version>_amd64.deb
+dpkg-deb -c dist/spillover_<version>_amd64.deb   # the file list
+dpkg-deb -I dist/spillover_<version>_amd64.deb   # the control data
+```
+
+The script checks that `package.json`, `tauri.conf.json` and `Cargo.toml` in `apps/desktop`
+carry the same version as `Sources/spillover/main.swift`; bump all four together.
+
+What it installs:
+
+| Path | What |
+| --- | --- |
+| `/usr/bin/spillover`, `/usr/bin/spillover-launch` | The CLI and launcher, with the Swift standard library linked in statically. |
+| `/usr/bin/spillover-desktop` | The desktop app (tray icon and main window). |
+| `/usr/share/applications/spillover.desktop` | The menu entry. |
+| `/usr/share/icons/hicolor/*/apps/spillover.png` | Icons from 16 to 256 pixels. |
+| `/usr/share/metainfo/io.github.spillover.metainfo.xml` | Software-centre metadata. |
+| `/usr/share/doc/spillover/` | Copyright (MIT, plus the fonts' and icons' licences), changelogs, README. |
+
+The package has no maintainer scripts. Installing or removing it never touches a home folder, a
+shell file, an editor setting or a Claude configuration: people connect those from the app, and
+`spillover uninstall` (or Setup → Undo all changes) reverses them before removing the package.
+
+To check a package without installing it, unpack it and run it from there:
+
+```sh
+dpkg-deb -x dist/spillover_<version>_amd64.deb /tmp/spillover-deb
+/tmp/spillover-deb/usr/bin/spillover --version
+/tmp/spillover-deb/usr/bin/spillover-desktop      # finds the CLI next to itself
+```
+
+Attach the `.deb` to the GitHub release with its checksum added to `SHA256SUMS`.
+
 ## Signing and notarization
 
 Without an Apple Developer ID the app is ad-hoc signed. It works, but the first launch on another

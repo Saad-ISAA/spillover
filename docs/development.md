@@ -24,7 +24,8 @@ Sources/SpilloverCore/
   Service/        AppService (shared by CLI and app), Setup
 Sources/spillover/          CLI
 Sources/spillover-launch/   launcher
-Sources/SpilloverApp/       menu bar app
+Sources/SpilloverApp/       menu bar app (macOS)
+apps/desktop/               desktop app for Linux (and later Windows): Tauri shell + Svelte UI
 Tests/SpilloverCoreTests/   tests, including ArchitectureTests
 ```
 
@@ -68,6 +69,58 @@ placeholders in this mode:
 
 ```sh
 HOME="$DEMO" SPILLOVER_DEMO_SESSIONS="$DEMO/demo-sessions.json" SPILLOVER_DEMO_RENDER=/tmp/spillover-render .build/debug/SpilloverApp
+```
+
+## Linux
+
+The CLI and launcher build with the Swift toolchain for Linux (`swift build`). The desktop app in
+`apps/desktop` is a Tauri v2 shell (Rust, `src-tauri/`) around a Svelte front end (`src/`). It
+contains no rules of its own: it runs the `spillover` command and renders its JSON, described in
+[state-json.md](state-json.md). When something is missing from that JSON, add it to the Swift
+core and the CLI, not to the front end.
+
+Requirements, besides Swift: Node.js 20 or later with npm, Rust (stable) with cargo, and the
+system packages Tauri needs on Linux (on Debian and Ubuntu: `libwebkit2gtk-4.1-dev`,
+`libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`).
+
+```sh
+swift build                                   # the CLI the app runs
+cd apps/desktop
+npm ci
+npm run check                                 # type checks
+npm test                                      # unit tests of the formatting and chart helpers
+npm run build && (cd src-tauri && cargo build --features custom-protocol)
+SPILLOVER_CLI="$PWD/../../.build/debug/spillover" src-tauri/target/debug/spillover-desktop
+```
+
+`npm run tauri dev` runs the app against the Vite dev server with live reload instead.
+
+Platform specifics (opening a terminal, revealing a folder, editor icons) live in
+`src-tauri/src/platform/`, one file per system. Everything else is shared, so a Windows build
+needs only its own module there and the CLI built for Windows.
+
+Settings for the app's process:
+
+| Variable | Effect |
+| --- | --- |
+| `SPILLOVER_CLI` | The `spillover` binary to run. Default: next to the app, then `PATH`. |
+| `SPILLOVER_APPEARANCE` | `light`, `dark` or `system`, overriding the saved choice. |
+| `SPILLOVER_SECTION` | The main window section to open on (`overview`, `accounts`, ...). |
+| `SPILLOVER_VIEW=popover` | Open the tray panel as a normal window (for screenshots). |
+| `--hidden`, `--panel` | Start in the tray only, or with the tray panel open. |
+
+To look at the app with made-up data and no display, seed a demo home and run it on a virtual
+screen:
+
+```sh
+DEMO=$(mktemp -d)
+swift scripts/seed-demo.swift "$DEMO"
+Xvfb :99 -screen 0 1440x900x24 &
+DISPLAY=:99 HOME="$DEMO" SPILLOVER_REAL_CLAUDE="$DEMO/bin/claude" \
+  SPILLOVER_DEMO_SESSIONS="$DEMO/demo-sessions.json" SPILLOVER_CLI="$PWD/.build/debug/spillover" \
+  SPILLOVER_SECTION=usage SPILLOVER_APPEARANCE=dark \
+  apps/desktop/src-tauri/target/debug/spillover-desktop &
+sleep 6; DISPLAY=:99 import -window root /tmp/usage-dark.png
 ```
 
 ## Conventions
