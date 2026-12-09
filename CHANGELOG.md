@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.16 (2026-12-09)
+
+- Moving a chat to another account no longer stops at Claude's own questions. The account the chat
+  moves to now trusts the chat's folder when the account it came from did, and Claude's "copy this
+  conversation to this login?" question is answered by your move itself. Other resumes still ask.
+- Herdr: when a moved or resumed chat does wait on a question in Claude (first-run screens, a
+  permission, a sign-in), Spillover no longer types into it. It tells you to answer Claude in the
+  chat, and `spillover chats continue <id> --json` (or Continue in the desktop app) picks the work
+  up afterwards.
+- Organization accounts (Team and Enterprise): moving a chat into one now asks first, because the
+  organization's admins may be able to read chats moved there. Auto never moves a chat into one
+  unless you allow it with `spillover policy org-moves <id> on` or, on Linux, under Accounts.
+- Commands that finish at once are no longer sometimes treated as hung for 30 seconds.
+- New: `spillover chats move <pid> --confirmed`, `spillover chats continue <id> [--moved] --json`,
+  `spillover policy org-moves <id> on|off`; `state --json` and `profile logins --json` report
+  organization accounts. The questions Claude asks when a chat changes account are described in
+  `docs/claude-questions.md`.
+
 ## 0.1.15 (2026-12-09)
 
 - Linux: logging in to an account from the desktop app (or `spillover profile login`) did nothing:
