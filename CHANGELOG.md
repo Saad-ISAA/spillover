@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.14 (2026-12-09)
+
+- Herdr: Spillover can now reach chats that run in Herdr terminals, on macOS and Linux. Turn it on
+  under Setup → Herdr (shown when Herdr is installed). With it on, moving a chat to another account
+  restarts it in the same terminal with its history, and when resuming chats is on, chats stopped
+  by a limit continue by themselves once their account has room, through Herdr and without any
+  extra permission. New chats started in a Herdr terminal get a conversation id so Spillover can
+  find them later. Off by default; chats elsewhere work as before.
+- Linux: the desktop app now checks every account's limits itself, on start and every few minutes,
+  like the macOS app, so Overview, the menu and Accounts fill in without the usage timer. The timer
+  stays optional for while the app is closed.
+- Linux: Setup and Getting started lead with connecting terminals; VS Code and the other editors
+  are optional, and their warnings only appear for an editor you connected. Accounts are "logged
+  in"; terminals and editors are "connected".
+- Linux: "Move open chats automatically" and "Resume chats automatically" are available in Auto.
+- Health no longer shows a green check for the Claude extension next to an editor that is not
+  connected, and tells you to run `spillover install --shell` for terminals.
+- New commands: `spillover usage --refresh --json`, `usage --follow --json`,
+  `spillover chats resume <id> --json` and `spillover policy herdr on|off`.
+
 ## 0.1.13 (2026-12-09)
 
 - Linux: a desktop app and a `.deb` package. `spillover_0.1.13_amd64.deb` installs the
