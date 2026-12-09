@@ -88,6 +88,39 @@ public struct ChatMover {
         /// Not moved; tell the user why.
         case info(String)
         case error(String)
+        /// A move the user asked for that needs their confirmation first (the warning to show).
+        /// Asked again with `confirmed`, it starts.
+        case confirm(String, MoveRequest)
+    }
+
+    /// What a move needs to know about the account it would go to.
+    public struct TargetFacts: Equatable, Sendable {
+        /// The login belongs to an organization (Team or Enterprise): its admins may be able to
+        /// read chats moved there.
+        public var isOrganization = false
+        /// The person allowed Auto to move chats into this organization account.
+        public var allowsAutomaticMoves = false
+        /// The account has been through Claude's first-run screens (it shows them once).
+        public var completedFirstRun = true
+
+        public init(isOrganization: Bool = false, allowsAutomaticMoves: Bool = false, completedFirstRun: Bool = true) {
+            self.isOrganization = isOrganization
+            self.allowsAutomaticMoves = allowsAutomaticMoves
+            self.completedFirstRun = completedFirstRun
+        }
+
+        /// What this machine knows about `profile`.
+        public static func live(_ profile: Profile, env: SBEnvironment) -> TargetFacts {
+            TargetFacts(
+                isOrganization: AccountPlans(env: env).isOrganization(profile),
+                allowsAutomaticMoves: AutoPolicyStore(env: env).current().organizationMoves.contains(profile.id),
+                completedFirstRun: ClaudeAccountState(env: env).hasCompletedFirstRun(profile))
+        }
+    }
+
+    /// The warning shown before a chat moves into an organization account.
+    public static func organizationWarning(_ target: Profile) -> String {
+        "\(target.displayName) belongs to an organization; its admins may be able to read chats moved there, with their history. Move this chat anyway?"
     }
 
     /// How a move's waiting and ending went; the caller confirms the account afterwards.
@@ -113,9 +146,32 @@ public struct ChatMover {
 
     /// Whether `assessment` can be moved to the account its folder now uses. Automatic moves stay
     /// silent when they cannot go ahead; a move the user asked for says why.
+    ///
+    /// `targetFacts` describes the account a chat would move to (nil: nothing known, as in tests
+    /// of other rules). An automatic move never goes into an organization account the person did
+    /// not allow, nor into an account that would stop the chat on Claude's first-run screens; a
+    /// move the user asked for into an organization account needs `confirmed`.
     public static func check(
         _ assessment: SessionAssessment, automatic: Bool, profiles: [Profile], demo: Bool, inProgress: Bool,
-        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool = false
+        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool = false,
+        confirmed: Bool = false, targetFacts: ((Profile) -> TargetFacts)? = nil
+    ) -> Check {
+        let check = checkSession(
+            assessment, automatic: automatic, profiles: profiles, demo: demo, inProgress: inProgress,
+            editorConnected: editorConnected, loggedOut: loggedOut, herdr: herdr)
+        guard case .start(let request) = check, let facts = targetFacts?(request.target) else { return check }
+        if automatic {
+            if facts.isOrganization && !facts.allowsAutomaticMoves { return .skip }
+            if !facts.completedFirstRun { return .skip }
+            return check
+        }
+        if facts.isOrganization && !confirmed { return .confirm(organizationWarning(request.target), request) }
+        return check
+    }
+
+    private static func checkSession(
+        _ assessment: SessionAssessment, automatic: Bool, profiles: [Profile], demo: Bool, inProgress: Bool,
+        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool
     ) -> Check {
         guard !demo else { return .skip }
         guard case .stale(let expectedID) = assessment.state,

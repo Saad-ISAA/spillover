@@ -55,6 +55,10 @@ export interface Account {
   running: number;
   sameLoginAs: string[];
   autoUnavailable: boolean;
+  /** Its login belongs to an organization (Team, Enterprise): a move there is confirmed first. */
+  organization: boolean;
+  /** Organization accounts: Auto may move chats here. */
+  autoMovesAllowed: boolean;
 }
 
 export interface Resolved {
@@ -99,7 +103,7 @@ export interface ResumeReport {
 
 /** `spillover chats move <pid> --json`. */
 export interface MoveReport {
-  outcome: "done" | "resumed" | "workStopped" | "closed" | "needsYou" | "failed" | "dropped" | "skipped";
+  outcome: "done" | "resumed" | "workStopped" | "closed" | "needsYou" | "needsConfirmation" | "failed" | "dropped" | "skipped";
   notice?: "success" | "info" | "error";
   message?: string;
   conversationId?: string;

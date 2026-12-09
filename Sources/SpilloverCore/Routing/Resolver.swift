@@ -138,9 +138,13 @@ public struct Resolver {
         var snapshots: [String: UsageSnapshot] = [:]
         for p in profiles { snapshots[p.id] = store.load(profileId: p.id) }
         let choices = AutoChoices(env: env)
+        // Only a resumed conversation can move (with its history) into an organization account.
+        let plans = AccountPlans(env: env)
+        let organizations = preferring == nil ? [] : Set(profiles.filter { plans.isOrganization($0) }.map(\.id))
         guard
             let chosen = policy.choose(
-                profiles: profiles, snapshots: snapshots, preferring: preferring, current: choices.current(folder: folder))
+                profiles: profiles, snapshots: snapshots, preferring: preferring, current: choices.current(folder: folder),
+                organizations: organizations)
         else {
             return .failure(Refusal(code: .noAccounts, message: "No usable account for Auto (none logged in?). Run `spillover doctor`."))
         }

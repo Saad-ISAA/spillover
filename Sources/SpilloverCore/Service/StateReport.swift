@@ -86,6 +86,10 @@ public struct StateReport: Encodable, Sendable {
         public let sameLoginAs: [String]
         /// Auto skips this account (not logged in).
         public let autoUnavailable: Bool
+        /// The login belongs to an organization (Team or Enterprise): moving a chat there needs a
+        /// confirmation, and Auto moves chats there only when `autoMovesAllowed`.
+        public let organization: Bool
+        public let autoMovesAllowed: Bool
     }
 
     public struct Resolved: Encodable, Sendable {
@@ -250,6 +254,7 @@ extension StateReport {
         let assessed = scanner.assess(demo ?? scanner.scan())
         let statusline = StatuslineInstaller(env: env)
 
+        let plans = AccountPlans(env: env)
         let accounts = profiles.map { p -> Account in
             let login = logins[p.id] ?? nil
             let twins = login == nil ? [] : profiles.filter { $0.id != p.id && (logins[$0.id] ?? nil) == login }.map(\.id)
@@ -261,7 +266,9 @@ extension StateReport {
                 statusline: statusline.isInstalled(for: p),
                 running: assessed.filter { $0.actualProfileId == p.id }.count,
                 sameLoginAs: twins,
-                autoUnavailable: policy.unavailable.contains(p.id))
+                autoUnavailable: policy.unavailable.contains(p.id),
+                organization: plans.isOrganization(p),
+                autoMovesAllowed: policy.organizationMoves.contains(p.id))
         }
 
         // Folders the windows show: assigned ones, recently opened ones, and ones with open chats.

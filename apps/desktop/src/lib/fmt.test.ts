@@ -9,7 +9,7 @@ const forecast = (over: Partial<Forecast>): Forecast => ({
 });
 
 const account = (id: string, isDefault = false, windows: UsageWindow[] = []): Account =>
-  ({ id, name: id, isDefault, folders: [], history: [], statusline: false, running: 0, sameLoginAs: [], autoUnavailable: false,
+  ({ id, name: id, isDefault, folders: [], history: [], statusline: false, running: 0, sameLoginAs: [], autoUnavailable: false, organization: false, autoMovesAllowed: false,
      usage: windows.length ? { capturedAt: "2026-12-01T00:00:00Z", peak: 0, windows, outOfRoom: false } : undefined } as unknown as Account);
 
 describe("fmt", () => {

@@ -125,6 +125,8 @@ public struct FrontEndCommands {
         public let plan: String?
         public let org: String?
         public let error: String?
+        /// The login belongs to an organization (Team or Enterprise plan).
+        public var organization: Bool? = nil
     }
 
     /// Asks the Claude CLI about every account's login (one process per account, in parallel).
@@ -144,7 +146,8 @@ public struct FrontEndCommands {
             case .success(let s) where s.loggedIn:
                 row = LoginRow(
                     profileId: p.id, state: "loggedIn", email: s.email.map(Redaction.email), plan: s.planLabel,
-                    org: s.orgName, error: nil)
+                    org: s.orgName, error: nil,
+                    organization: s.subscriptionType.map(AccountPlans.isOrganizationPlan) ?? false)
             case .success:
                 row = LoginRow(profileId: p.id, state: "loggedOut", email: nil, plan: nil, org: nil, error: nil)
             case .failure(let e):
@@ -248,6 +251,19 @@ public struct FrontEndCommands {
             policy.resumeChats = try onOff(value)
         case "herdr":
             policy.herdr = try onOff(value)
+        case "org-moves":
+            let usage = "spillover policy org-moves <profile-id> on|off"
+            guard arguments.count == 3 else { throw UsageError(usage) }
+            let id = arguments[1]
+            guard ids.contains(id) else { throw ProfileError.notFound(id) }
+            let allow: Bool
+            switch arguments[2] {
+            case "on", "true", "yes": allow = true
+            case "off", "false", "no": allow = false
+            default: throw UsageError(usage)
+            }
+            policy.organizationMoves.removeAll { $0 == id }
+            if allow { policy.organizationMoves.append(id) }
         case "cap":
             guard arguments.count == 4 else { throw UsageError(capUsage) }
             let id = arguments[1], which = arguments[2], amount = arguments[3]

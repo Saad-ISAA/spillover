@@ -66,7 +66,10 @@ public struct ClaudeCLI {
         let childEnv = ProfileEnvironment.apply(profile, to: env.processEnv)
         let result = runner.run(claude, ["auth", "status"], env: childEnv, timeout: 20)
         if result.timedOut { return .failure(.timedOut) }
-        if let status = Self.parseAuthStatus(result.stdout) { return .success(status) }
+        if let status = Self.parseAuthStatus(result.stdout) {
+            AccountPlans(env: env).record(status, for: profile)
+            return .success(status)
+        }
         if !result.succeeded {
             return .failure(.failed(Redaction.scrub(String(result.stderr.prefix(300)))))
         }

@@ -39,12 +39,14 @@ extension Commands {
     func chats(_ args: Args) async throws {
         let rest = Array(args.positionals.dropFirst(2))
         switch args.positional(1) {
-        case "move": try print(await frontEnd.moveChat(rest + (args.flag("auto") ? ["--auto"] : [])))
+        case "move":
+            let flags = (args.flag("auto") ? ["--auto"] : []) + (args.flag("confirmed") ? ["--confirmed"] : [])
+            try print(await frontEnd.moveChat(rest + flags))
         case "check": try print(frontEnd.resumeCheck())
         case "prepare": try print(frontEnd.prepareResume(rest))
         case "resume": try print(await frontEnd.resumeInHerdr(rest))
         case "continue": try print(await frontEnd.continueInHerdr(rest + (args.flag("moved") ? ["--moved"] : [])))
-        default: throw FrontEndCommands.UsageError("usage: spillover chats move <pid> [--auto] | check | prepare <conversation-id> | resume <conversation-id> | continue <conversation-id> [--moved] --json")
+        default: throw FrontEndCommands.UsageError("usage: spillover chats move <pid> [--auto] [--confirmed] | check | prepare <conversation-id> | resume <conversation-id> | continue <conversation-id> [--moved] --json")
         }
     }
 

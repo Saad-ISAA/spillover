@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
   Account, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
@@ -431,6 +431,11 @@ class AppState {
     if (!out.ok) this.show("error", failure(out));
   }
 
+  /** Organization accounts: whether Auto may move chats (with their history) there. */
+  setOrganizationMoves(id: string, allowed: boolean) {
+    return this.change(["policy", "org-moves", id, allowed ? "on" : "off"]);
+  }
+
   setCap(id: string, which: "week" | "session", value: number | undefined) {
     return this.change(["policy", "cap", id, which, value === undefined ? "none" : String(value)]);
   }
@@ -457,14 +462,26 @@ class AppState {
 
   /** A chat still on its old account: moved once its current reply ends (the core decides
    *  whether it can be, and says why not). */
-  async restartOnAssignedAccount(pid: number, automatic = false) {
+  async restartOnAssignedAccount(pid: number, automatic = false, confirmed = false): Promise<void> {
     const s = this.state?.sessions.find((x) => x.pid === pid);
     if (!s || pid in this.moving) return;
     this.moving[pid] = s.expected ?? "";
     const args = ["chats", "move", String(pid), "--json"];
     if (automatic) args.push("--auto");
+    if (confirmed) args.push("--confirmed");
     const out = await cli(args);
     delete this.moving[pid];
+    if (out.ok && !automatic && !confirmed) {
+      const report = JSON.parse(out.stdout) as MoveReport;
+      if (report.outcome === "needsConfirmation") {
+        // An organization account: its admins may be able to read the moved chat.
+        const yes = await ask(report.message ?? "This account belongs to an organization. Move this chat anyway?", {
+          title: "Move to an organization account?", kind: "warning", okLabel: "Move", cancelLabel: "Cancel",
+        });
+        if (yes) return this.restartOnAssignedAccount(pid, false, true);
+        return;
+      }
+    }
     if (s.conversationId) this.lastMoveTry[s.conversationId] = Date.now();
     if (!out.ok) {
       if (!automatic) this.show("error", failure(out));

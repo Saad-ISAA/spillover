@@ -8,7 +8,9 @@ extension FrontEndCommands {
     public struct MoveReport: Encodable, Equatable, Sendable {
         /// done, resumed, workStopped, closed, needsYou (restarted, but Claude waits for an answer
         /// in the chat: see message), failed, dropped (an automatic move whose account has room
-        /// again) or skipped (nothing to do, or the move cannot go ahead: see message).
+        /// again), needsConfirmation (the target belongs to an organization: show message and
+        /// ask; run again with --confirmed to move) or skipped (nothing to do, or the move cannot
+        /// go ahead: see message).
         public let outcome: String
         /// success, info or error; nil when there is nothing to show.
         public let notice: String?
@@ -44,8 +46,9 @@ extension FrontEndCommands {
 
     // MARK: chats move
 
-    /// `chats move <pid> [--auto]`: moves the chat with this pid to the account its folder now uses,
-    /// waiting for its turn to end. `editorConnected` and `loggedOut` default to what this machine
+    /// `chats move <pid> [--auto] [--confirmed]`: moves the chat with this pid to the account its
+    /// folder now uses, waiting for its turn to end. `--confirmed`: the person accepted the warning
+    /// for an organization account. `editorConnected` and `loggedOut` default to what this machine
     /// shows; tests pass their own.
     public func moveChat(
         _ args: [String], poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600, confirmAttempts: Int = 20,
@@ -53,9 +56,10 @@ extension FrontEndCommands {
         herdrChats: HerdrChats? = nil, now: Date = Date()
     ) async throws -> MoveReport {
         let automatic = args.contains("--auto")
-        let rest = args.filter { $0 != "--auto" }
+        let confirmed = args.contains("--confirmed")
+        let rest = args.filter { $0 != "--auto" && $0 != "--confirmed" }
         guard rest.count == 1, let pid = Int32(rest[0]), pid > 0 else {
-            throw UsageError("usage: spillover chats move <pid> [--auto] --json")
+            throw UsageError("usage: spillover chats move <pid> [--auto] [--confirmed] --json")
         }
         let scanner = SessionScanner(env: env)
         guard let assessment = scanner.assess(scanner.scan()).first(where: { $0.session.pid == pid }) else {
@@ -81,10 +85,15 @@ extension FrontEndCommands {
         let connected = editorConnected ?? { installer.status(of: $0) == .installed }
         let check = ChatMover.check(
             assessment, automatic: automatic, profiles: profiles, demo: DemoSessionsFile.isActive(env),
-            inProgress: false, editorConnected: connected, loggedOut: loggedOut, herdr: herdrOn)
+            inProgress: false, editorConnected: connected, loggedOut: loggedOut, herdr: herdrOn,
+            confirmed: confirmed, targetFacts: { [env] in ChatMover.TargetFacts.live($0, env: env) })
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
+        case .confirm(let warning, let r):
+            return MoveReport(
+                outcome: "needsConfirmation", notice: "info", message: warning, conversationId: r.conversationId,
+                folder: r.cwd, targetProfileId: r.target.id)
         case .skip:
             return MoveReport(
                 outcome: "skipped", notice: nil, message: nil, conversationId: assessment.session.conversationId,

@@ -94,16 +94,28 @@ extension AppModel {
         }
     }
 
-    private func startMove(_ a: SessionAssessment, automatic: Bool) {
+    private func startMove(_ a: SessionAssessment, automatic: Bool, confirmed: Bool = false) {
         let inProgress = a.session.conversationId.map { moves[$0]?.inProgress == true } ?? false
+        let env = self.env
         let check = ChatMover.check(
             a, automatic: automatic, profiles: profiles, demo: DemoSessions.isActive(env), inProgress: inProgress,
             editorConnected: { self.editorStatus[$0] == .installed },
             loggedOut: { if case .loggedOut = self.statuses[$0] { return true } else { return false } },
-            herdr: Herdr(env: env).isOn)
+            herdr: Herdr(env: env).isOn, confirmed: confirmed,
+            targetFacts: { ChatMover.TargetFacts.live($0, env: env) })
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
+        case .confirm(let warning, _):
+            // An organization account: its admins may be able to read the moved chat.
+            let alert = NSAlert()
+            alert.messageText = "Move this chat to an organization account?"
+            alert.informativeText = warning
+            alert.addButton(withTitle: "Move")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn { startMove(a, automatic: automatic, confirmed: true) }
+            return
         case .skip: return
         case .info(let text):
             show(.info, text)
@@ -115,7 +127,6 @@ extension AppModel {
         let id = request.conversationId, cwd = request.cwd, target = request.target, source = request.source
         moves[id] = ChatMove(conversationId: id, folder: cwd, toProfileId: target.id, automatic: automatic, phase: .waiting)
 
-        let env = self.env
         let profiles = self.profiles
         let pid = request.session.pid
         // A chat in a Herdr terminal is started again there by the core, which can also tell it

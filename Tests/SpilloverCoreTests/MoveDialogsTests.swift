@@ -151,4 +151,109 @@ final class MoveDialogsTests: XCTestCase {
         guard case .exec(let otherPlan, _) = LaunchPlanner(env: env).plan(other) else { return XCTFail() }
         XCTAssertNil(otherPlan.environment[MoveConsents.accountDialogKey])
     }
+
+    // MARK: Organization accounts
+
+    func testTeamAndEnterprisePlansAreOrganizations() {
+        for plan in ["team", "Team", "enterprise", "claude_team", "claude_enterprise"] {
+            XCTAssertTrue(AccountPlans.isOrganizationPlan(plan), plan)
+        }
+        for plan in ["max", "pro", "claude_max", "claude_pro", "free"] {
+            XCTAssertFalse(AccountPlans.isOrganizationPlan(plan), plan)
+        }
+    }
+
+    func testThePlanBelongsToTheLoginItWasAskedFor() throws {
+        let box = try Sandbox()
+        let env = box.env
+        let team = try ProfileStore(env: env).create(displayName: "team")
+        let stateFile = ClaudeAccountState(env: env).stateFile(for: team)
+        func login(_ user: String, type: String?) throws {
+            let type = type.map { #","organizationType":"\#($0)""# } ?? ""
+            try Data(#"{"oauthAccount":{"accountUuid":"\#(user)","organizationUuid":"o"\#(type)}}"#.utf8).write(to: stateFile)
+        }
+        let plans = AccountPlans(env: env)
+
+        // Before Accounts asked Claude: Claude's own record.
+        try login("u1", type: "claude_team")
+        XCTAssertTrue(plans.isOrganization(team))
+        try login("u1", type: nil)
+        XCTAssertFalse(plans.isOrganization(team))
+
+        plans.record(AuthStatus(loggedIn: true, subscriptionType: "team"), for: team)
+        XCTAssertTrue(plans.isOrganization(team))
+        // Another login in the same account does not inherit the plan.
+        try login("u2", type: "claude_max")
+        XCTAssertFalse(plans.isOrganization(team))
+        plans.record(AuthStatus(loggedIn: false, subscriptionType: "team"), for: team)
+        XCTAssertFalse(plans.isOrganization(team))
+    }
+
+    private func herdrChat(expected: String) -> SessionAssessment {
+        let session = RunningSession(
+            pid: 10, executable: "/usr/local/bin/claude", cwd: "/Users/example/app", configDir: nil, spilloverProfile: nil,
+            startedAt: Date(), conversationId: chatID, herdr: HerdrTerminal(id: "t1", socket: nil))
+        return SessionAssessment(session: session, actualProfileId: Profile.defaultID, state: .stale(expected: expected))
+    }
+
+    func testAMoveIntoAnOrganizationAccountIsConfirmedFirstAndAutoNeedsPermission() {
+        let team = Profile(id: "team", displayName: "Team", configDir: "/Users/example/.spillover/profiles/team")
+        let profiles = [Profile.builtInDefault(), team]
+        func check(automatic: Bool, confirmed: Bool = false, _ facts: ChatMover.TargetFacts) -> ChatMover.Check {
+            ChatMover.check(
+                herdrChat(expected: "team"), automatic: automatic, profiles: profiles, demo: false, inProgress: false,
+                editorConnected: { _ in true }, loggedOut: { _ in false }, herdr: true, confirmed: confirmed,
+                targetFacts: { _ in facts })
+        }
+        let organization = ChatMover.TargetFacts(isOrganization: true)
+        guard case .confirm(let warning, let request) = check(automatic: false, organization) else { return XCTFail() }
+        XCTAssertEqual(request.target.id, "team")
+        XCTAssertTrue(warning.contains("Team belongs to an organization; its admins may be able to read chats moved there"))
+        guard case .start = check(automatic: false, confirmed: true, organization) else { return XCTFail() }
+
+        XCTAssertEqual(check(automatic: true, organization), .skip, "Auto never moves a chat there unless allowed")
+        guard case .start = check(automatic: true, ChatMover.TargetFacts(isOrganization: true, allowsAutomaticMoves: true))
+        else { return XCTFail() }
+
+        // A personal plan: no question. An account that would stop on Claude's first-run screens:
+        // a move the user asked for goes ahead (Spillover then says Claude is waiting), Auto waits.
+        guard case .start = check(automatic: false, ChatMover.TargetFacts()) else { return XCTFail() }
+        let fresh = ChatMover.TargetFacts(completedFirstRun: false)
+        guard case .start = check(automatic: false, fresh) else { return XCTFail() }
+        XCTAssertEqual(check(automatic: true, fresh), .skip)
+    }
+
+    func testAutoNeverMovesAResumedChatIntoAnOrganizationAccountUnlessAllowed() {
+        // No config folder to check: both count as present.
+        let work = Profile(id: "work", displayName: "Work", configDir: nil)
+        let team = Profile(id: "team", displayName: "Team", configDir: nil)
+        let now = Date()
+        let full = UsageSnapshot(
+            profileId: "work", capturedAt: now,
+            windows: [UsageWindow(kind: .fiveHour, usedPercentage: 95, resetsAt: now.addingTimeInterval(3600))])
+        var policy = AutoPolicy(order: ["work", "team"])
+        let snapshots = ["work": full]
+        let profiles = [work, team]
+        // The chat lives on Work, which is full; Team has room but belongs to an organization.
+        XCTAssertEqual(policy.choose(profiles: profiles, snapshots: snapshots, now: now, preferring: "work", organizations: ["team"])?.id, "work")
+        // A new chat is not a move: Team is fine.
+        XCTAssertEqual(policy.choose(profiles: profiles, snapshots: snapshots, now: now, organizations: ["team"])?.id, "team")
+        policy.organizationMoves = ["team"]
+        XCTAssertEqual(policy.choose(profiles: profiles, snapshots: snapshots, now: now, preferring: "work", organizations: ["team"])?.id, "team")
+    }
+
+    func testThePolicyCommandAllowsAutoMovesIntoOneOrganizationAccount() throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let team = try service.profiles.create(displayName: "team")
+        let front = FrontEndCommands(service: service)
+        XCTAssertEqual(AutoPolicyStore(env: box.env).current().organizationMoves, [], "off by default")
+        XCTAssertEqual(try front.policy(["org-moves", team.id, "on"]).organizationMoves, [team.id])
+        XCTAssertEqual(try front.policy(["org-moves", team.id, "on"]).organizationMoves, [team.id])
+        XCTAssertEqual(try front.policy(["org-moves", team.id, "off"]).organizationMoves, [])
+        XCTAssertThrowsError(try front.policy(["org-moves", "nobody", "on"]))
+        XCTAssertThrowsError(try front.policy(["org-moves", team.id]))
+        let old = try JSONDecoder().decode(AutoPolicy.self, from: Data(#"{"version":1}"#.utf8))
+        XCTAssertEqual(old.organizationMoves, [])
+    }
 }

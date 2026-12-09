@@ -45,3 +45,20 @@ cannot read counts as "not answered").
   `needsYou` with what Claude waits on and in which terminal, so the apps say "Open the chat and
   answer Claude's question" and offer Continue (`chats continue`), which types the resume message
   only once Claude no longer waits. A limit resume that finds Claude waiting is tried again later.
+
+## Organization accounts
+
+Claude's question 4 exists because a conversation copied into an organization's account may be
+readable by that organization's admins. Spillover keeps that decision with the person:
+
+- An account whose login has a Team or Enterprise plan (from `claude auth status`, recorded per
+  login in `plans.json`; before that, Claude's own record in the state file) is an organization
+  account (`AccountPlans`).
+- A move the person starts into such an account shows "… belongs to an organization; its admins
+  may be able to read chats moved there" and goes ahead only once confirmed
+  (`chats move --confirmed`; the macOS app asks in a dialog).
+- Auto never moves a chat, nor resumes a conversation, into an organization account unless the
+  person allowed it for that account (`policy org-moves <id> on`, off by default; Accounts in the
+  desktop app). New chats there are not moves and are unaffected. Auto also never moves a chat into
+  an account that has not been through Claude's first-run screens, since nobody is there to answer
+  them.

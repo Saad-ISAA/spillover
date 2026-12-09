@@ -245,6 +245,16 @@
       <Dropdown title="Week: {seven?.cap !== undefined ? `${seven.cap}%` : 'no cap'}" look="link" items={() => capItems(a, "week")} />
       <Dropdown title="5 hours: {five?.cap !== undefined ? `${five.cap}%` : 'no cap'}" look="link" items={() => capItems(a, "session")} />
     </div>
+    {#if a.organization}
+      <div class="row" style="gap:12px">
+        <span class="t-body c-muted">Organization account</span>
+        <Dropdown title={a.autoMovesAllowed ? "Auto may move chats here" : "Auto never moves chats here"} look="link" items={() => [
+          action("Auto never moves chats here", () => app.setOrganizationMoves(a.id, false)),
+          action("Auto may move chats here", () => app.setOrganizationMoves(a.id, true)),
+        ]} />
+      </div>
+      <span class="t-meta c-faint">This account belongs to an organization; its admins may be able to read chats moved there. Moving a chat here yourself always asks first.</span>
+    {/if}
     {#if reached}
       <span class="t-meta c-warning">At its {reached.kind === "seven_day" ? "weekly" : "5-hour"} cap: not used until it resets ({fmt.moment(new Date(reached.resetsAt), app.now)}); its paused chats resume then.</span>
     {:else if anyCap}

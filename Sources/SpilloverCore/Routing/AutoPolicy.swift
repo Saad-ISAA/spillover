@@ -33,6 +33,10 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// What folders without an assignment use: nil for the normal login (environment untouched),
     /// `Profile.autoID` for Auto, or an account id.
     public var unassigned: String?
+    /// Organization accounts (Team, Enterprise) Auto may move chats into, with their history.
+    /// Auto never moves a chat into any other organization account (its admins may be able to read
+    /// it); new chats there are not moves.
+    public var organizationMoves: [String] = []
 
     public init(
         order: [String] = [], threshold: Double = 90, runOutMinutes: Double = 30, moveOpenChats: Bool = true,
@@ -52,6 +56,7 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps, unassigned, herdr
+        case organizationMoves
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +71,7 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         caps = try c.decodeIfPresent([String: AccountCap].self, forKey: .caps) ?? [:]
         unassigned = try c.decodeIfPresent(String.self, forKey: .unassigned)
         herdr = try c.decodeIfPresent(Bool.self, forKey: .herdr) ?? false
+        organizationMoves = try c.decodeIfPresent([String].self, forKey: .organizationMoves) ?? []
     }
 
     /// The window of the account behind `snapshot` that has reached the cap the user set, if any.
@@ -144,11 +150,16 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// The account Auto uses right now. `preferring` (the account that already holds a resumed
     /// conversation) is kept until it is full, then `current` (the folder's account so far), so
     /// neither a chat nor a window hops back and forth. Nil only when no account is usable.
+    /// A resumed conversation is never moved into one of `organizations` (organization accounts)
+    /// that `organizationMoves` does not allow.
     public func choose(
         profiles: [Profile], snapshots: [String: UsageSnapshot], now: Date = Date(), preferring: String? = nil,
-        current: String? = nil
+        current: String? = nil, organizations: Set<String> = []
     ) -> Profile? {
-        let candidates = candidates(from: profiles)
+        var candidates = candidates(from: profiles)
+        if let preferring {
+            candidates = candidates.filter { $0.id == preferring || allowsMove(into: $0.id, organizations: organizations) }
+        }
         // A resumed chat stays on the account that holds it while that account is not full, even
         // when the folder has since moved on (moving it would copy its history and switch its
         // account for nothing). The folder's own account applies to new chats.
@@ -167,6 +178,12 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         // Nobody has room: the least used account, one not at a cap the user set if there is one.
         let uncapped = candidates.filter { capReached(snapshots[$0.id], now: now) == nil }
         return uncapped.min(by: byRoom) ?? candidates.min(by: byRoom)
+    }
+
+    /// Whether Auto may move a chat (with its history) into `profileId`: any account that is not
+    /// one of `organizations`, and organization accounts the person allowed.
+    public func allowsMove(into profileId: String, organizations: Set<String>) -> Bool {
+        !organizations.contains(profileId) || organizationMoves.contains(profileId)
     }
 
 }
