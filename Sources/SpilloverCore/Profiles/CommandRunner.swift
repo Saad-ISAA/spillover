@@ -147,7 +147,7 @@ public struct SystemCommandRunner: CommandRunning {
         if ownsTerminal {
             signal(SIGTTOU, SIG_IGN)
             _ = tcsetpgrp(STDIN_FILENO, process.processIdentifier)
-            _ = kill(process.processIdentifier, SIGCONT)
+            SessionControl.wake(process.processIdentifier)
         }
         process.waitUntilExit()
         if ownsTerminal {

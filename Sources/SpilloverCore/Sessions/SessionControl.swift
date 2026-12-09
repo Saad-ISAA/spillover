@@ -37,6 +37,11 @@ public enum SessionControl {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
+    /// Lets a process that was stopped for touching the terminal before it owned it carry on.
+    static func wake(_ pid: Int32) {
+        _ = kill(pid, SIGCONT)
+    }
+
     static func isSameChat(_ a: RunningSession, _ b: RunningSession) -> Bool {
         a.pid == b.pid && a.executable == b.executable && a.cwd == b.cwd && a.conversationId == b.conversationId
             && a.startedAt == b.startedAt
