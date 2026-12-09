@@ -9,6 +9,12 @@ public struct ProfileSharing {
         "output-styles", "keybindings.json", mcpServers,
     ]
 
+    /// Items a new account links by default when it is added: everything except the ones people
+    /// usually keep per account (its settings, output styles and key bindings).
+    public static var suggested: [String] {
+        shareable.filter { !["settings.json", "output-styles", "keybindings.json"].contains($0) }
+    }
+
     /// MCP servers added with `claude mcp add` live in the account's state file (`.claude.json`),
     /// next to its sign-in details, so they cannot be linked into place like the other items.
     /// Sharing them links this name to the source account's state file, and the launcher gives

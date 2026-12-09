@@ -100,6 +100,8 @@ extension Commands {
             let state: String
             /// Present in the normal setup, so it can be linked.
             let available: Bool
+            /// Linked by default when a new account is added.
+            let suggested: Bool
         }
         guard let id = args.positional(2), let p = try service.profiles.profile(id: id) else {
             throw CLIError.usage("spillover profile sharing <id> --json")
@@ -115,7 +117,8 @@ extension Commands {
                 }
                 return Row(
                     item: item, label: ProfileSharing.label(item), state: state,
-                    available: sharing.canShare(item, from: .builtInDefault()))
+                    available: sharing.canShare(item, from: .builtInDefault()),
+                    suggested: ProfileSharing.suggested.contains(item))
             })
     }
 
