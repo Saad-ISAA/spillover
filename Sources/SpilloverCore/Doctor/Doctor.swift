@@ -195,6 +195,21 @@ public struct Doctor {
         }
 
         let contract = ExtensionContract.check(editor: .code, env: env)
+        // The extension checks are about VS Code's Claude panel following folders. While VS Code
+        // is not connected they are only facts, never a pass or a problem: someone who works in
+        // terminals is not told a panel they do not route is fine or broken.
+        guard case .installed = installer.status(of: .code) else {
+            if contract.finding != .extensionNotFound {
+                out.append(
+                    HealthCheck(
+                        id: "extension", title: "Claude Code extension \(contract.extensionVersion ?? "")",
+                        status: .info,
+                        detail: contract.finding == .wrapperSettingMissing
+                            ? "Installed in VS Code. This version has no wrapper setting, so VS Code cannot be connected."
+                            : "Installed in VS Code. Its chats follow your folders once VS Code is connected in Setup."))
+            }
+            return out
+        }
         if contract.finding != .extensionNotFound {
             out.append(
                 HealthCheck(
@@ -247,7 +262,7 @@ public struct Doctor {
             detail = "Launcher installed; terminals not connected. Run `spillover install --shell`."
         case (false, _):
             status = .info
-            detail = "Launcher not installed. Run `spillover install`."
+            detail = "Not connected. Run `spillover install --shell`."
         }
         return [HealthCheck(id: "shell", title: "Terminals", status: status, detail: detail)]
     }

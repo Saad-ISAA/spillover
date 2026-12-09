@@ -21,7 +21,7 @@
   const system: { id: Section; title: string }[] = [{ id: "setup", title: "Setup" }, { id: "health", title: "Health" }];
 
   function badge(s: Section): number {
-    if (s === "setup") return app.state && !app.vscodeConnected ? 1 : 0;
+    if (s === "setup") return app.state && (!app.routingConnected || app.editorWarning) ? 1 : 0;
     if (s === "sessions") return app.staleSessions.length;
     if (s === "health") return app.health.filter((h) => h.status === "failure").length;
     return 0;

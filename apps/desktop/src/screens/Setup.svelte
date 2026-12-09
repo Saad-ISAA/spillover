@@ -32,9 +32,15 @@
 </script>
 
 <Page title="Setup" subtitle="Connect the tools that start Claude. Every change is backed up and can be undone here.">
-  {@render settingRow("Editors", "Sets one user setting, claudeCode.claudeProcessWrapper, so every new Claude chat starts in the account assigned to its folder. Nothing else is touched, and a backup is kept.", editorsControls)}
+  {#if linux}
+    {@render settingRow("Terminals", `Connect these first. Adds a small block to ${shellFiles} that puts Spillover's claude first on your PATH, so claude in any terminal uses the account assigned to its folder.`, terminals)}
 
-  {@render settingRow("Terminals", `Adds a small block to ${shellFiles} that puts Spillover's claude first on your PATH, so claude in any terminal, including VS Code's, uses the folder's account.`, terminals)}
+    {@render settingRow("Editors", "Optional. Connect an editor only if you use its Claude panel. Sets one user setting, claudeCode.claudeProcessWrapper; nothing else is touched, and a backup is kept.", editorsControls)}
+  {:else}
+    {@render settingRow("Editors", "Sets one user setting, claudeCode.claudeProcessWrapper, so every new Claude chat starts in the account assigned to its folder. Nothing else is touched, and a backup is kept.", editorsControls)}
+
+    {@render settingRow("Terminals", `Adds a small block to ${shellFiles} that puts Spillover's claude first on your PATH, so claude in any terminal, including VS Code's, uses the folder's account.`, terminals)}
+  {/if}
 
   {@render settingRow("Auto", "Folders set to Auto stay on one account until it reaches the threshold, then switch to the account with the most room (session and week limits both count).", auto)}
 
@@ -128,7 +134,7 @@
           <Pill text="Connected" tone="positive" />
           <button class="btn-quiet" onclick={() => app.disconnect(e.id, e.name)}>Disconnect</button>
         {:else if e.status === "notConnected"}
-          <button class="btn-primary" onclick={() => app.connect(e.id, e.name)}>Connect</button>
+          <button class={linux ? "btn-quiet" : "btn-primary"} onclick={() => app.connect(e.id, e.name)}>Connect</button>
         {:else}
           <Pill text="Another wrapper set" tone="warning" title={e.otherWrapper} />
           <button class="btn-quiet" onclick={() => (replaceTarget = e)}>Replace…</button>
@@ -140,7 +146,24 @@
 {/snippet}
 
 {#snippet terminals()}
-  {@render switchLine("Route claude in new terminal windows", setup?.shellConnected ?? false, (on) => app.setShell(on))}
+  {#if linux}
+    <div class="row" style="gap:10px;padding:8px 0">
+      <Icon name="terminal" size={20} stroke={1.8} />
+      <div class="col" style="gap:1px;flex:1;min-width:0">
+        <span class="t-body">Terminals</span>
+        <span class="t-meta c-faint">{app.terminalsConnected ? "claude in new terminal windows follows your folders" : "claude in terminals uses your normal account"}</span>
+      </div>
+      {#if app.terminalsConnected}
+        <Pill text="Connected" tone="positive" />
+        <button class="btn-quiet" onclick={() => app.setShell(false)}>Disconnect</button>
+      {:else}
+        <button class="btn-primary" onclick={() => app.setShell(true)}>Connect</button>
+      {/if}
+    </div>
+    <span class="t-meta c-faint">After connecting, open a new terminal window. Chats already running keep their account.</span>
+  {:else}
+    {@render switchLine("Route claude in new terminal windows", setup?.shellConnected ?? false, (on) => app.setShell(on))}
+  {/if}
 {/snippet}
 
 {#snippet auto()}

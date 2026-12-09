@@ -24,7 +24,7 @@
   const assigned = $derived((app.state?.folders ?? []).some((f) => f.assigned));
   const done1 = $derived(app.accounts.length > 1);
   const done2 = $derived(done1 && app.accounts.filter((a) => !a.isDefault).every((a) => app.login(a.id)?.state === "loggedIn"));
-  const steps = $derived([done1, done2, assigned, app.vscodeConnected]);
+  const steps = $derived([done1, done2, assigned, app.routingConnected]);
 
   function commitRename(a: Account) {
     const name = newName.trim();
@@ -70,7 +70,11 @@
         <div class="rule"></div>
         {@render step(3, "Assign project folders to accounts", assigned, () => (app.section = "folders"), "Go to Folders")}
         <div class="rule"></div>
-        {@render step(4, "Connect VS Code so its Claude panel follows your folders", app.vscodeConnected, () => (app.section = "setup"), "Go to Setup")}
+        {#if app.linux}
+          {@render step(4, "Connect your terminals so claude follows your folders (an editor is optional)", app.routingConnected, () => (app.section = "setup"), "Go to Setup")}
+        {:else}
+          {@render step(4, "Connect VS Code so its Claude panel follows your folders", app.vscodeConnected, () => (app.section = "setup"), "Go to Setup")}
+        {/if}
       </div>
     </div>
   {/if}

@@ -99,6 +99,51 @@ class AppState {
     return this.state?.setup.editors.find((e) => e.id === "code")?.status === "connected";
   }
 
+  get linux(): boolean { return this.platform === "linux"; }
+
+  /** Terminals are connected: the launcher is in place and the shell block is in the rc file. */
+  get terminalsConnected(): boolean {
+    return !!this.state?.setup.launcherInstalled && !!this.state?.setup.shellConnected;
+  }
+
+  get anyEditorConnected(): boolean {
+    return (this.state?.setup.editors ?? []).some((e) => e.status === "connected");
+  }
+
+  /** Something routes Claude by folder. On Linux terminals are the main connection and editors
+   *  an optional extra; on macOS the VS Code panel is. */
+  get routingConnected(): boolean {
+    return this.linux ? this.terminalsConnected || this.anyEditorConnected : this.vscodeConnected;
+  }
+
+  /** Editors the person connected here (remembered until they disconnect them). Only these get a
+   *  warning when they are not connected; merely being installed is not a choice. */
+  chosenEditors = $state<string[]>([]);
+
+  /** The editor to warn about: on Linux one the person chose that is no longer connected;
+   *  on macOS VS Code when it is not connected. */
+  get editorWarning(): { id: string; name: string } | undefined {
+    const editors = this.state?.setup.editors ?? [];
+    if (!this.linux) {
+      const code = editors.find((e) => e.id === "code");
+      return this.state && !this.vscodeConnected ? { id: "code", name: code?.name ?? "VS Code" } : undefined;
+    }
+    return editors.find((e) => this.chosenEditors.includes(e.id) && e.status !== "connected" && e.status !== "notFound");
+  }
+
+  /** An editor found connected counts as chosen; the other window may have changed the list. */
+  private syncChosenEditors(s: StateReport) {
+    try { this.chosenEditors = JSON.parse(localStorage.getItem("chosenEditors") ?? "[]") as string[]; } catch { /* keep */ }
+    for (const e of s.setup.editors) if (e.status === "connected" && !this.chosenEditors.includes(e.id)) this.rememberEditor(e.id, true);
+  }
+
+  private rememberEditor(id: string, chosen: boolean) {
+    const set = new Set(this.chosenEditors);
+    if (chosen) set.add(id); else set.delete(id);
+    this.chosenEditors = [...set];
+    localStorage.setItem("chosenEditors", JSON.stringify(this.chosenEditors));
+  }
+
   get isFirstRun(): boolean {
     return this.accounts.length <= 1 && !(this.state?.folders ?? []).some((f) => f.assigned) && !this.state?.setup.launcherInstalled;
   }
@@ -215,6 +260,7 @@ class AppState {
       const s = await cliJSON<StateReport>(["state", "--json"]);
       fmt.home = s.home;
       this.state = s;
+      this.syncChosenEditors(s);
       this.now = new Date();
       this.loadError = undefined;
       for (const pid of Object.keys(this.moving).map(Number)) {
@@ -463,13 +509,15 @@ class AppState {
 
   // MARK: Setup
 
-  connect(editor: string, name: string, force = false) {
+  async connect(editor: string, name: string, force = false) {
     const args = ["install", "--editor", editor];
     if (force) args.push("--force");
+    this.rememberEditor(editor, true);
     return this.change(args, `${name} connected. Reload its windows (or start new Claude chats) to apply.`);
   }
 
   disconnect(editor: string, name: string) {
+    this.rememberEditor(editor, false);
     return this.change(["uninstall", "--editor", editor], `${name} disconnected and restored.`, "info");
   }
 
@@ -490,6 +538,7 @@ class AppState {
   }
 
   uninstallEverything() {
+    for (const id of this.chosenEditors) this.rememberEditor(id, false);
     return this.change(["uninstall"], "Everything Spillover changed has been undone. Accounts and folders are kept.", "info");
   }
 

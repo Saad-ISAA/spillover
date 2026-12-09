@@ -35,6 +35,9 @@
   }
 
   const focus = $derived(app.focus);
+  const editorWarning = $derived(app.editorWarning);
+  /** Linux: nothing routes Claude yet (terminals are the main connection there). */
+  const terminalsWarning = $derived(!!app.state && app.linux && !app.routingConnected);
   const stale = $derived(app.staleSessions.length);
   const windows = $derived(app.state?.openWindows ?? []);
   const sessionsByPid = $derived(new Map((app.state?.sessions ?? []).map((s) => [s.pid, s])));
@@ -69,7 +72,7 @@
 
   <div class="scroll">
     <div class="content">
-      {#if app.banner || (app.state && !app.vscodeConnected) || stale > 0}
+      {#if app.banner || editorWarning || terminalsWarning || stale > 0}
         <div class="col" style="gap:6px">
           <BannerView />
           {#if stale > 0}
@@ -77,8 +80,13 @@
               {#snippet action()}<button class="btn-link" onclick={() => open("sessions")}>Move</button>{/snippet}
             </Notice>
           {/if}
-          {#if app.state && !app.vscodeConnected}
-            <Notice icon="bolt" tone="warning" text="VS Code is not connected, so its Claude panel uses your normal account.">
+          {#if terminalsWarning}
+            <Notice icon="bolt" tone="warning" text="Terminals are not connected, so claude in them uses your normal account.">
+              {#snippet action()}<button class="btn-link" onclick={() => open("setup")}>Set up</button>{/snippet}
+            </Notice>
+          {/if}
+          {#if editorWarning}
+            <Notice icon="bolt" tone="warning" text="{editorWarning.name} is not connected, so its Claude panel uses your normal account.">
               {#snippet action()}<button class="btn-link" onclick={() => open("setup")}>Set up</button>{/snippet}
             </Notice>
           {/if}
@@ -139,7 +147,7 @@
           {#snippet trailing()}<AssignFolderMenu label="Assign…" />{/snippet}
         </SectionHeader>
         {#if folderRows.length === 0}
-          <span class="t-meta c-muted">Open a project in VS Code, or choose Assign to give a folder its own account.</span>
+          <span class="t-meta c-muted">{app.linux ? "Run claude in a project folder, or choose Assign to give a folder its own account." : "Open a project in VS Code, or choose Assign to give a folder its own account."}</span>
         {/if}
         <div class="col">
           {#each folderRows as f, i (f)}
