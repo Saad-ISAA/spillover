@@ -11,10 +11,10 @@
   followTheme();
 
   onMount(() => {
-    app.start();
+    app.start(view);
     const unlisten = [
       listen<Section>("spillover://section", (e) => (app.section = e.payload)),
-      listen("spillover://refresh", () => void app.refreshState()),
+      listen("spillover://refresh", () => { void app.refreshState(); app.refreshLimitsIfStale(); }),
     ];
     return () => {
       app.stop();

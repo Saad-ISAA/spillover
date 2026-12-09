@@ -84,7 +84,7 @@
           <PaceChart window={w} points={focus.history} now={app.now} height={210} />
           <span class="t-meta c-faint">Solid: used, as recorded. Dotted: an even pace to the reset. Dashed: where the current pace leads.</span>
         {:else}
-          <div class="empty t-body c-muted">No limit reading for {focus.name} yet. It appears after the next Claude reply in this account.</div>
+          <div class="empty t-body c-muted">{focus.id in app.checkingLimits ? `Checking ${focus.name}'s limits…` : app.noLimitsText(focus.id, focus.name)}</div>
         {/if}
       {/if}
     </div>

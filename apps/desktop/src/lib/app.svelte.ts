@@ -3,6 +3,7 @@
 // no file is read and no decision is made here.
 
 import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
@@ -14,6 +15,16 @@ interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string 
 export interface Banner { id: number; kind: "info" | "success" | "error"; text: string }
 
 export type Appearance = "system" | "light" | "dark";
+
+/** Which window this copy of the state drives. Only the main window (always running, often
+ *  hidden) checks limits; it tells the menu which accounts are being checked. */
+export type View = "main" | "popover";
+
+/** Limits checks, like the macOS app: a full check every 3 minutes (every 6th tick), and in
+ *  between only limits Claude saved by itself (cheap: nothing is run). */
+const LIMITS_EVERY_TICKS = 6;
+const LIMITS_EVENT = "spillover://limits";
+const LIMITS_STALE_EVENT = "spillover://limits-if-stale";
 
 async function cli(args: string[]): Promise<CliOutput> {
   try {
@@ -39,6 +50,10 @@ class AppState {
   loadError = $state<string | undefined>(undefined);
   logins = $state<Record<string, Login>>({});
   checkingLogins = $state(false);
+  /** Accounts whose limits are being checked right now. */
+  checkingLimits = $state<Record<string, true>>({});
+  private limitsCheckedAt = 0;
+  private view: View = "main";
   usage = $state<Record<string, UsageSummary>>({});
   reportDays = $state(14);
   scanning = $state(false);
@@ -96,37 +111,103 @@ class AppState {
   limitsHint(id: string): string {
     const l = this.logins[id];
     if (l?.state === "loggedOut") return "not logged in";
-    if (!l) return "checking…";
+    if (!l || id in this.checkingLimits) return "checking…";
     return "no reading";
+  }
+
+  /** The line shown where an account's limits would be. */
+  noLimitsText(id: string, name?: string): string {
+    if (this.logins[id]?.state === "loggedOut") return name ? `Log in to ${name} to see its limits.` : "Not logged in.";
+    if (id in this.checkingLimits || !this.logins[id]) return "Checking this account's limits…";
+    return "No limits reported for this account yet.";
   }
 
   // MARK: Loading
 
-  start() {
+  start(view: View = "main") {
+    this.view = view;
     fmt.home = "";
     void invoke<{ appearance?: Appearance; section?: Section; platform: string }>("launch_options").then((o) => {
       if (o.appearance) this.appearance = o.appearance;
       if (o.section) this.section = o.section;
       this.platform = o.platform;
     }).catch(() => {});
+    if (view === "main") {
+      this.unlisten.push(listen(LIMITS_STALE_EVENT, () => this.refreshLimitsIfStale()));
+    } else {
+      this.unlisten.push(listen<string[]>(LIMITS_EVENT, (e) => {
+        const finished = Object.keys(this.checkingLimits).some((id) => !e.payload.includes(id));
+        this.checkingLimits = Object.fromEntries(e.payload.map((id) => [id, true as const]));
+        if (finished) void this.refreshState();
+      }));
+    }
     void this.refreshAll();
     this.timer = setInterval(() => {
       this.now = new Date();
       this.ticks += 1;
-      void this.refreshState();
       void this.checkStoppedChats();
       if (this.ticks % 10 === 0) void this.refreshLogins();
       if (this.ticks % 20 === 0 && !this.scanning) void this.scanUsage();
+      if (this.view === "main" && this.ticks % LIMITS_EVERY_TICKS === 0) {
+        void this.refreshState();
+        void this.refreshLimits();
+      } else if (this.view === "main") {
+        void this.followSavedLimits().then(() => this.refreshState());
+      } else {
+        void this.refreshState();
+      }
     }, 30_000);
   }
 
-  stop() { if (this.timer) clearInterval(this.timer); }
+  private unlisten: Promise<() => void>[] = [];
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    for (const u of this.unlisten) void u.then((f) => f());
+    this.unlisten = [];
+  }
 
   async refreshAll() {
     await this.refreshState();
     void this.checkStoppedChats();
     void this.refreshLogins();
     void this.scanUsage();
+    if (this.view === "main") void this.refreshLimits();
+  }
+
+  /** Asks Claude for every logged-in account's limits, one account at a time, in the
+   *  background (each takes a few seconds). No message is sent; the program records the
+   *  reading and the next state load shows it. */
+  async refreshLimits() {
+    if (this.view !== "main" || Object.keys(this.checkingLimits).length) return;
+    const targets = this.accounts.filter((a) => this.logins[a.id]?.state !== "loggedOut").map((a) => a.id);
+    if (!targets.length) return;
+    this.limitsCheckedAt = Date.now();
+    this.checkingLimits = Object.fromEntries(targets.map((id) => [id, true as const]));
+    void this.announceLimits();
+    for (const id of targets) {
+      await cli(["usage", "--refresh", "--profile", id, "--json"]);
+      delete this.checkingLimits[id];
+      void this.announceLimits();
+      await this.refreshState();
+    }
+  }
+
+  /** For the menu opening: checks again when the last check is more than a minute old. */
+  refreshLimitsIfStale() {
+    if (this.view !== "main") { void emit(LIMITS_STALE_EVENT).catch(() => {}); return; }
+    if (Date.now() - this.limitsCheckedAt < 60_000) return;
+    void this.refreshLimits();
+  }
+
+  /** Between checks: records limits Claude saved by itself (a chat, the editor's usage panel). */
+  async followSavedLimits() {
+    if (Object.keys(this.checkingLimits).length) return;
+    await cli(["usage", "--follow", "--json"]);
+  }
+
+  private announceLimits() {
+    return emit(LIMITS_EVENT, Object.keys(this.checkingLimits)).catch(() => {});
   }
 
   async refreshState() {
@@ -152,7 +233,11 @@ class AppState {
     this.checkingLogins = true;
     try {
       const rows = await cliJSON<Login[]>(["profile", "logins", "--json"]);
+      const before = this.logins;
       this.logins = Object.fromEntries(rows.map((r) => [r.profileId, r]));
+      // A login that changed (logged in, out, or to another login): check its limits again.
+      const changed = rows.some((r) => before[r.profileId] && (before[r.profileId].state !== r.state || before[r.profileId].email !== r.email));
+      if (changed) { this.limitsCheckedAt = 0; void this.refreshLimits(); }
     } catch {
       // Leave the last known logins.
     } finally {
@@ -257,6 +342,7 @@ class AppState {
         const [row] = await cliJSON<Login[]>(["profile", "logins", id, "--json"]);
         if (row?.state === "loggedIn") {
           this.logins[id] = row;
+          void this.refreshLimits();
           this.show("success", `“${a?.name ?? id}” is logged in as ${row.email ?? "your account"}.`);
           return;
         }

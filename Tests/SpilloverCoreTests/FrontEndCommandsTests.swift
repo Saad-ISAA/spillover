@@ -122,6 +122,58 @@ final class FrontEndCommandsTests: XCTestCase {
         XCTAssertEqual(total["messages"] as? Int, 0)
     }
 
+    // MARK: Limits
+
+    private let usageCache = """
+        {"cachedUsageUtilization": {"fetchedAtMs": 1793000000000, "utilization": {
+           "five_hour": {"utilization": 10, "resets_at": "2026-10-27T17:19:59+00:00"},
+           "seven_day": {"utilization": 13, "resets_at": "2026-10-27T22:59:59+00:00"}}}}
+        """
+
+    func testRefreshLimitsChecksAccountsOneAtATimeAndSkipsThoseWithoutALogin() throws {
+        let box = try Sandbox()
+        let claude = try box.fakeExecutable("bin/claude")
+        var env = box.env
+        env.processEnv = ["PATH": claude.deletingLastPathComponent().path]
+        let runner = FakeRunner()
+        let service = AppService(env: env, runner: runner)
+        let commands = FrontEndCommands(service: service)
+        let work = try service.profiles.create(displayName: "Work")
+        // A placeholder where the login would be: only its existence is checked.
+        try box.write(
+            String(CredentialFile.url(for: work, paths: env.paths).path.dropFirst(box.home.path.count + 1)), "placeholder")
+        try box.write(".spillover/profiles/\(work.id)/.claude.json", usageCache)
+
+        let rows = try commands.refreshLimits()
+        XCTAssertEqual(rows.map(\.profileId), ["default", work.id])
+        #if os(Linux)
+        XCTAssertEqual(rows.first?.outcome, "noLogin")
+        XCTAssertEqual(runner.calls.count, 1, "an account without a login is not checked")
+        #endif
+        XCTAssertEqual(rows.last?.outcome, "checked")
+        XCTAssertEqual(rows.last?.capturedAt, Date(timeIntervalSince1970: 1_793_000_000))
+        XCTAssertEqual(runner.calls.last?.env?["CLAUDE_CONFIG_DIR"], work.configDir)
+        XCTAssertEqual(UsageStore(env: env).load(profileId: work.id)?.window(.sevenDay)?.usedPercentage, 13)
+
+        let one = try commands.refreshLimits(profileId: work.id)
+        XCTAssertEqual(one.map(\.profileId), [work.id])
+        XCTAssertThrowsError(try commands.refreshLimits(profileId: "nope"))
+
+        let row = try XCTUnwrap((json(one) as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(row.keys), ["profileId", "outcome", "capturedAt"])
+    }
+
+    func testFollowLimitsRecordsOnlyNewerReadingsAndRunsNothing() throws {
+        let box = try Sandbox()
+        let runner = FakeRunner()
+        let (commands, _) = make(box, runner: runner)
+        XCTAssertEqual(try commands.followLimits(), [])
+        try box.write(".claude.json", usageCache)
+        XCTAssertEqual(try commands.followLimits(), ["default"])
+        XCTAssertEqual(try commands.followLimits(), [], "the same reading is not new twice")
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
     func testUsageDaysMustBeANumber() throws {
         XCTAssertNil(try FrontEndCommands.days(nil))
         XCTAssertEqual(try FrontEndCommands.days("30"), 30)

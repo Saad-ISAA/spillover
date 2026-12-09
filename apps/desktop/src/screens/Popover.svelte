@@ -26,7 +26,7 @@
     if (login?.state === "error") return "Login check failed";
     const five = windowOf(a, "five_hour");
     if (five && five.used > 0 && new Date(five.resetsAt) > app.now) return `frees in ${fmt.countdown(new Date(five.resetsAt), app.now)}`;
-    if (!login) return "checking…";
+    if (!login || a.id in app.checkingLimits) return "checking…";
     return login.plan ?? (a.isDefault ? "Your normal login" : "");
   }
 
@@ -52,11 +52,7 @@
   const pw = $derived(windowOf(focus, chartKind));
   const pf = $derived(pw?.forecast);
   const chartColor = $derived(pf ? `var(--${loadTone(pf.outlook === "runsOut" ? Math.max(pf.used, 85) : pf.used)})` : "var(--data)");
-  const emptyText = $derived(
-    focus && app.login(focus.id)?.state === "loggedOut"
-      ? `Log in to ${focus.name} to see its limits.`
-      : "No limits reported for this account yet.",
-  );
+  const emptyText = $derived(focus ? app.noLimitsText(focus.id, focus.name) : "No limits reported for this account yet.");
 </script>
 
 <div class="pop">

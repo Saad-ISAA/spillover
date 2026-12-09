@@ -61,6 +61,44 @@ public struct FrontEndCommands {
         return n
     }
 
+    // MARK: limits
+
+    /// One account's limits check: whether it ran, and the reading it now has.
+    public struct LimitsRow: Encodable, Equatable {
+        public let profileId: String
+        /// checked (Claude was asked), noLogin (nothing to check with) or noReading (asked, but no
+        /// limits came back: an API key account, or the Claude CLI is missing).
+        public let outcome: String
+        /// When the reading now on record was taken, if there is one.
+        public let capturedAt: Date?
+    }
+
+    /// Asks Claude for the limits of every account with a login, or only `profileId`, one account
+    /// at a time, the way the macOS app does. No message is sent and no login data is read.
+    public func refreshLimits(profileId: String? = nil) throws -> [LimitsRow] {
+        try selected(profileId).map { p in
+            guard service.hasSavedLogin(p) else {
+                return LimitsRow(profileId: p.id, outcome: "noLogin", capturedAt: UsageStore(env: env).load(profileId: p.id)?.capturedAt)
+            }
+            let reading = service.refreshLimits(p)
+            return LimitsRow(profileId: p.id, outcome: reading == nil ? "noReading" : "checked", capturedAt: reading?.capturedAt)
+        }
+    }
+
+    /// Picks up limits Claude saved since the last look (a chat, the editor's usage panel)
+    /// without running anything. Returns the ids of the accounts with a newer reading.
+    public func followLimits() throws -> [String] {
+        try service.allProfiles().filter { service.followLimits($0) }.map(\.id)
+    }
+
+    private func selected(_ profileId: String?) throws -> [Profile] {
+        let all = try service.allProfiles()
+        guard let only = profileId else { return all }
+        let one = all.filter { $0.id == only }
+        if one.isEmpty { throw ProfileError.notFound(only) }
+        return one
+    }
+
     // MARK: health
 
     public struct HealthRow: Encodable, Equatable {

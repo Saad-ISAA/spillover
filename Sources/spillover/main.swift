@@ -40,6 +40,9 @@ let help = """
       spillover uninstall --editor <name> | --shell | --statusline [--profile <id>]
                                               Undo one connection only
       spillover usage [--days N] [--json]     Limits and local token totals per profile
+      spillover usage --refresh --json [--profile <id>]
+                                              Check limits now (one account at a time); --follow
+                                              only records limits Claude saved since the last look
       spillover sessions                      Running Claude sessions and their accounts
       spillover stopped                       Chats stopped by a usage limit, and their resume state
       spillover sync-history                  Bring VS Code's copy of chat histories up to date

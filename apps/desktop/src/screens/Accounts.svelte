@@ -173,7 +173,7 @@
         {#if a.usage}
           <span class="t-meta c-faint">Reported {fmt.relative(new Date(a.usage.capturedAt), app.now)}</span>
         {:else}
-          <span class="t-meta c-faint">No limits reported yet.</span>
+          <span class="t-meta c-faint">{app.noLimitsText(a.id)}</span>
         {/if}
       </div>
       <div class="col" style="gap:8px;min-width:0;flex:1">

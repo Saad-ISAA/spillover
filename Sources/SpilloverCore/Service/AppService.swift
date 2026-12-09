@@ -107,12 +107,34 @@ public final class AppService {
     /// menu-bar app does on macOS. Returns the ids of the accounts that reported usage.
     @discardableResult
     public func refreshUsage() -> [String] {
-        let fetcher = AccountUsageFetcher(env: env, runner: runner)
-        return ((try? profiles.all()) ?? [])
-            .filter { CredentialFile.loginExists(at: CredentialFile.url(for: $0, paths: env.paths)) }
-            .compactMap { fetcher.refresh($0) == nil ? nil : $0.id }
+        ((try? profiles.all()) ?? [])
+            .filter(hasSavedLogin)
+            .compactMap { refreshLimits($0) == nil ? nil : $0.id }
     }
     #endif
+
+    /// Whether the account has a login to check limits with. On Linux the login is a file whose
+    /// existence is enough (it is never read); elsewhere the check itself finds out.
+    public func hasSavedLogin(_ profile: Profile) -> Bool {
+        #if os(Linux)
+        return CredentialFile.loginExists(at: CredentialFile.url(for: profile, paths: env.paths))
+        #else
+        return true
+        #endif
+    }
+
+    /// Asks Claude for one account's limits (no message is sent) and records the reading.
+    @discardableResult
+    public func refreshLimits(_ profile: Profile) -> UsageSnapshot? {
+        AccountUsageFetcher(env: env, runner: runner).refresh(profile)
+    }
+
+    /// Records limits Claude saved for the account since the last look, without running
+    /// anything. True when a newer reading was recorded.
+    @discardableResult
+    public func followLimits(_ profile: Profile) -> Bool {
+        AccountUsageFetcher(env: env, runner: runner).follow(profile)
+    }
 
     public func usageSnapshots() -> [String: UsageSnapshot] {
         let store = UsageStore(env: env)
