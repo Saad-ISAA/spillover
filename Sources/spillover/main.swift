@@ -101,6 +101,9 @@ do {
 } catch let CLIError.usage(text) {
     Out.err(text)
     exit(2)
+} catch let error as FrontEndCommands.UsageError {
+    Out.err(error.text)
+    exit(2)
 } catch {
     Out.err("error: \(Redaction.scrub(error.localizedDescription))")
     exit(1)

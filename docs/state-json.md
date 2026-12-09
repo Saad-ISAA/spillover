@@ -21,6 +21,8 @@ This page lists the read commands, their output, and the commands that change th
   them as `~/...`.
 - Emails are always masked (`m***@example.com`). No command prints a credential.
 - A command that fails exits non-zero and prints a one-line reason on standard error.
+  Wrong or missing arguments exit with status 2 and print how to call the command; an unknown
+  account id exits with status 1.
 - Action commands print a short sentence for people on success. Front ends ignore it and read
   the state again.
 
