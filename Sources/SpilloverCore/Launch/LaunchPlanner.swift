@@ -133,6 +133,12 @@ public struct LaunchPlanner {
         }
         if let conversation {
             outcome += handOff(conversation, cwd: request.cwd, to: target, among: profiles)
+            // A chat Spillover was asked to move here: the person already chose the account, so
+            // Claude does not ask again whether to continue it on this login.
+            if MoveConsents(env: env).allows(conversation, on: target.id) {
+                environment[MoveConsents.accountDialogKey] = "1"
+                outcome += "+moved"
+            }
         }
         // An account that shares MCP servers gets them for chats (not for commands such as
         // `claude auth status` or `claude edit-chrome-settings`), unless the launch already chooses

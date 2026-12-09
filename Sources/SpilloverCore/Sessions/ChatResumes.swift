@@ -116,6 +116,9 @@ public struct ChatResumes {
                 continue  // it ended by itself meanwhile
             }
         }
+        // Its next message continues it on `target`, which the person's Auto folder (or their
+        // Continue) chose: Claude does not ask again whether to continue on that login.
+        try MoveConsents(env: env).grant(stop.conversationId, to: target)
     }
 
     /// After the resume message went out: whether the chat's newest transcript shows it took,

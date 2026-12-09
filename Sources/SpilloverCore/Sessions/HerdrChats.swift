@@ -81,6 +81,7 @@ public struct HerdrChats {
                 } catch SessionControl.EndError.notTheSameSession {
                     // It ended by itself meanwhile.
                 }
+                try MoveConsents(env: env).grant(stop.conversationId, to: target.id)
                 try herdr.restart(conversationId: stop.conversationId, cwd: session.cwd ?? stop.cwd, in: terminal)
                 guard let started = await waitForChat(stop.conversationId, on: target.id) else {
                     return .failed("it did not start again on \(target.displayName); check its Herdr terminal")

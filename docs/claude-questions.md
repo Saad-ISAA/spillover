@@ -20,3 +20,22 @@ The account state file is `<config folder>/.claude.json` for an account Spillove
 `~/.claude.json` for the Default login. Its keys are Claude's own and undocumented; Spillover
 only relies on them where nothing else exists, and fails safe when they change (an answer it
 cannot read counts as "not answered").
+
+## What Spillover does
+
+- **Folder trust (2).** Trust is a per-account record. When a conversation is handed to another
+  account (a move, a resume after a limit, or the launcher continuing it on the folder's account),
+  `ClaudeAccountState.carryTrust` records on the new account the trust the person already gave
+  that folder on the account the chat comes from: only when the old account trusted the folder
+  (or a folder above it), only for the chat's exact folder, only in an account Spillover made
+  (the Default login's file is left to Claude), only in an existing state file that parses as
+  JSON, never through a link, and every other key is kept. A folder the person never trusted is
+  never trusted for them. This writes an undocumented key; there is no supported alternative.
+- **First run (1).** Not skipped: the security notes are for the person to read once per
+  account.
+- **The account question (3, 4).** The person decided the move in Spillover, so the launcher
+  sets Claude's documented `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` for that one conversation on
+  that one account, for 30 minutes after the decision (`MoveConsents`, `moved-chats.json`, written
+  when a move ends the chat, when a Herdr chat is restarted on another account after a limit, and
+  when Continue gets a stopped chat ready for its account). Every other resume keeps Claude's
+  question.

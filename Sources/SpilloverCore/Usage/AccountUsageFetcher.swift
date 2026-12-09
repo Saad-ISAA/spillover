@@ -75,10 +75,7 @@ public struct AccountUsageFetcher {
 
     /// The account's state file: `<config dir>/.claude.json`, or `~/.claude.json` for Default.
     public func stateFile(for profile: Profile) -> URL {
-        if let dir = profile.configDir {
-            return URL(fileURLWithPath: dir).appendingPathComponent(".claude.json")
-        }
-        return env.home.appendingPathComponent(".claude.json")
+        ClaudeAccountState(env: env).stateFile(for: profile)
     }
 
     /// The usage the CLI last cached for this account, without running anything.

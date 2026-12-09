@@ -262,6 +262,7 @@ public struct ChatMover {
             if Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks) {
                 try conversations.ensure(id: id, cwd: cwd, target: request.target, among: profiles)
                 if Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks) {
+                    try MoveConsents(env: env).grant(id, to: request.target.id)
                     hadBackgroundWork = !ConversationActivity.pendingBackgroundTasks(
                         transcript: transcript, since: session.startedAt
                     ).isEmpty

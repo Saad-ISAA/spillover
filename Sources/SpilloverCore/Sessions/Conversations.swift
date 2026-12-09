@@ -100,6 +100,9 @@ public struct ConversationStore {
         guard ConversationID.valid(id) != nil else { return .current }
         let all = holders(id: id, cwd: cwd, among: profiles)
         guard let source = all.first(where: { $0.profile.id != target.id }) else { return .current }
+        // The conversation continues on `target` in the folder the person already trusted on the
+        // account it comes from: that trust goes with it, so Claude does not stop the chat to ask.
+        if let cwd { _ = try? ClaudeAccountState(env: env).carryTrust(folder: cwd, from: source.profile, to: target) }
         let existing = all.first { $0.profile.id == target.id }
         if let existing {
             // Copies keep their modification date but file systems round it: an equal-sized
