@@ -1,0 +1,31 @@
+[package]
+name = "spillover-desktop"
+version = "0.1.12"
+description = "Spillover: one Claude subscription per folder, window and terminal"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[lib]
+name = "spillover_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[features]
+# Serve the built frontend from the binary (release and packaged builds) instead of the dev server.
+custom-protocol = ["tauri/custom-protocol"]

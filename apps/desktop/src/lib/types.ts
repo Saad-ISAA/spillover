@@ -1,0 +1,204 @@
+// The JSON the `spillover` program prints for the desktop app (docs/state-json.md). Keys whose
+// value is null are left out by the program, so every optional field may be missing.
+
+export type WindowKind = "five_hour" | "seven_day" | "spend_limit";
+export type Outlook = "tooEarly" | "idle" | "full" | "lastsUntilReset" | "runsOut";
+
+export interface Forecast {
+  windowStart: string;
+  resetsAt: string;
+  used: number;
+  elapsedFraction: number;
+  paceDelta: number;
+  outlook: Outlook;
+  runsOutAt?: string;
+  early?: number;
+  projected?: number;
+  urgency: number;
+}
+
+export interface UsageWindow {
+  kind: WindowKind;
+  used: number;
+  reported: number;
+  resetsAt: string;
+  forecast?: Forecast;
+  cap?: number;
+  capReached: boolean;
+}
+
+export interface AccountUsage {
+  capturedAt: string;
+  model?: string;
+  peak: number;
+  windows: UsageWindow[];
+  outOfRoom: boolean;
+}
+
+export interface UsagePoint {
+  at: string;
+  fiveHour?: number;
+  fiveHourResetsAt?: string;
+  sevenDay?: number;
+  sevenDayResetsAt?: string;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  configDir?: string;
+  folders: string[];
+  usage?: AccountUsage;
+  history: UsagePoint[];
+  statusline: boolean;
+  running: number;
+  sameLoginAs: string[];
+  autoUnavailable: boolean;
+}
+
+export interface Resolved {
+  kind: "unrouted" | "routed" | "refused";
+  profileId?: string;
+  via?: string;
+  auto: boolean;
+  fromUnassignedChoice: boolean;
+  message?: string;
+}
+
+export interface Folder {
+  path: string;
+  exact?: string;
+  resolution: Resolved;
+  assigned: boolean;
+  recent: boolean;
+  openIn: string[];
+}
+
+export type SessionStateName = "matches" | "stale" | "refusedNow" | "unknownAccount" | "background";
+
+export interface Session {
+  pid: number;
+  cwd?: string;
+  editor?: string;
+  startedAt?: string;
+  conversationId?: string;
+  actualProfileId?: string;
+  state: SessionStateName;
+  expected?: string;
+}
+
+export interface OpenWindow {
+  folder: string;
+  pids: number[];
+}
+
+export interface EditorState {
+  id: string;
+  name: string;
+  status: "connected" | "notConnected" | "otherWrapper" | "notFound";
+  otherWrapper?: string;
+  extensionVersion?: string;
+  contract?: "ok" | "extensionNotFound" | "wrapperSettingMissing" | "wrapperScopeChanged";
+}
+
+export interface SetupState {
+  editors: EditorState[];
+  launcherInstalled: boolean;
+  shellConnected: boolean;
+  shellFiles: string[];
+  usageTimer?: boolean;
+}
+
+export interface Policy {
+  unassigned?: string;
+  threshold: number;
+  runOutMinutes: number;
+  moveOpenChats: boolean;
+  resumeChats: boolean;
+  order: string[];
+  unavailable: string[];
+}
+
+export interface StoppedChat {
+  conversationId: string;
+  title?: string;
+  cwd: string;
+  stoppedAt: string;
+  profileId: string;
+  targetProfileId?: string;
+  pausedAtCap: boolean;
+  expected?: string;
+  roomSince?: string;
+  attemptedAt?: string;
+  outcome?: string;
+  tries?: number;
+  retrying: boolean;
+  missed: boolean;
+}
+
+export interface StateReport {
+  schema: number;
+  generatedAt: string;
+  platform: "linux" | "macos" | "windows";
+  home: string;
+  accounts: Account[];
+  routesProblem?: string;
+  folders: Folder[];
+  sessions: Session[];
+  openWindows: OpenWindow[];
+  headroom: { profileId: string; peak?: number }[];
+  focusProfileId?: string;
+  finding?: { profileId: string; kind: WindowKind; key: string };
+  lastCapture?: string;
+  setup: SetupState;
+  policy: Policy;
+  stoppedChats: StoppedChat[];
+  launches: string[];
+}
+
+export interface Login {
+  profileId: string;
+  state: "loggedIn" | "loggedOut" | "error";
+  email?: string;
+  plan?: string;
+  org?: string;
+  error?: string;
+}
+
+export interface UsageSummary {
+  profileId: string;
+  days: number;
+  total: { total: number; input: number; output: number; cacheCreation: number; cacheRead: number; messages: number };
+  byDay: { date: string; tokens: number }[];
+  week: { date: string; tokens: number }[];
+  byModel: { name: string; tokens: number }[];
+  byFolder: { name: string; tokens: number }[];
+  costUSD?: number;
+  unpricedModels: string[];
+}
+
+export interface HealthCheck {
+  id: string;
+  title: string;
+  status: "ok" | "warning" | "failure" | "info";
+  detail: string;
+}
+
+export interface SharingItem {
+  item: string;
+  label: string;
+  state: "absent" | "local" | "linked";
+  available: boolean;
+  /** Linked by default when a new account is added. */
+  suggested: boolean;
+}
+
+export interface Resolution {
+  folder: string;
+  resolution: Resolved;
+}
+
+export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";
+
+export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "setup" | "health";

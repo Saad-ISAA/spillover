@@ -1,0 +1,245 @@
+//! The Spillover desktop shell. It owns windows, the tray icon and a few operating-system
+//! actions (open a terminal, show a folder, find an app's icon). Everything Spillover knows or
+//! decides comes from the `spillover` command-line program, which the windows call through
+//! `run_cli` and whose JSON they render. No account, folder or limit logic lives here.
+
+mod platform;
+
+use serde::Serialize;
+use std::path::PathBuf;
+use std::process::Command;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
+
+/// Where the `spillover` program is: `SPILLOVER_CLI`, next to this executable (installed
+/// packages put both in one folder), or on PATH.
+fn cli_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("SPILLOVER_CLI") {
+        return PathBuf::from(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(platform::CLI_NAME);
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from(platform::CLI_NAME)
+}
+
+#[derive(Serialize)]
+struct CliOutput {
+    ok: bool,
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs `spillover <args>` and returns what it printed. Never through a shell.
+#[tauri::command]
+async fn run_cli(args: Vec<String>) -> Result<CliOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = Command::new(cli_path())
+            .args(&args)
+            .output()
+            .map_err(|e| format!("could not run {}: {e}", cli_path().display()))?;
+        Ok(CliOutput {
+            ok: out.status.success(),
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens a terminal window running `spillover <args>` (a login, or a shell on an account).
+#[tauri::command]
+fn open_terminal(args: Vec<String>) -> Result<(), String> {
+    let mut argv = vec![cli_path().to_string_lossy().into_owned()];
+    argv.extend(args);
+    platform::open_terminal(&argv)
+}
+
+/// Shows a folder in the file manager.
+#[tauri::command]
+fn reveal(path: String) -> Result<(), String> {
+    platform::reveal(&path)
+}
+
+/// The icon of an installed editor (`code`, `cursor`, ...), as a data URL, or of the terminal
+/// when `editor` is empty. None when the app is not installed.
+#[tauri::command]
+fn app_icon(editor: String) -> Option<String> {
+    platform::app_icon(&editor)
+}
+
+#[derive(Serialize)]
+struct LaunchOptions {
+    /// system, light or dark: a forced appearance (screenshots), else the saved preference.
+    appearance: Option<String>,
+    /// The section the main window opens on.
+    section: Option<String>,
+    platform: &'static str,
+}
+
+#[tauri::command]
+fn launch_options() -> LaunchOptions {
+    LaunchOptions {
+        appearance: std::env::var("SPILLOVER_APPEARANCE").ok(),
+        section: std::env::var("SPILLOVER_SECTION").ok(),
+        platform: platform::NAME,
+    }
+}
+
+/// Opens the main window on a section (overview, accounts, ...).
+#[tauri::command]
+fn show_main(app: AppHandle, section: Option<String>) {
+    open_main(&app, section);
+}
+
+#[tauri::command]
+fn hide_popover(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("popover") {
+        let _ = w.hide();
+    }
+}
+
+/// Sets the text next to the tray icon (the fullest limit), where the desktop shows one.
+#[tauri::command]
+fn set_tray_title(app: AppHandle, title: Option<String>) {
+    if let Some(tray) = app.tray_by_id("spillover") {
+        let _ = tray.set_title(title.as_deref());
+    }
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+fn open_main(app: &AppHandle, section: Option<String>) {
+    if let Some(p) = app.get_webview_window("popover") {
+        let _ = p.hide();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        if let Some(s) = section {
+            let _ = w.emit("spillover://section", s);
+        }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Shows the panel near the tray: under the icon when the click position is known, else in the
+/// top-right corner of the screen (where most Linux panels keep their tray).
+fn toggle_popover(app: &AppHandle, at: Option<PhysicalPosition<f64>>) {
+    let Some(w) = app.get_webview_window("popover") else { return };
+    if w.is_visible().unwrap_or(false) {
+        let _ = w.hide();
+        return;
+    }
+    // A hidden window can report a zero size on Linux; fall back to the configured panel size.
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let size = w
+        .outer_size()
+        .ok()
+        .filter(|s| s.width > 1 && s.height > 1)
+        .unwrap_or_else(|| tauri::PhysicalSize::new((392.0 * scale) as u32, (640.0 * scale) as u32));
+    if let Ok(Some(monitor)) = w.primary_monitor() {
+        let m = monitor.size();
+        let origin = monitor.position();
+        let (x, y) = match at {
+            Some(p) => (
+                (p.x as i32 - size.width as i32 / 2)
+                    .clamp(origin.x, origin.x + m.width as i32 - size.width as i32),
+                (p.y as i32 + 12).min(origin.y + m.height as i32 - size.height as i32),
+            ),
+            None => (origin.x + m.width as i32 - size.width as i32 - 12, origin.y + 40),
+        };
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = w.emit("spillover://refresh", ());
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            run_cli,
+            open_terminal,
+            reveal,
+            app_icon,
+            launch_options,
+            show_main,
+            hide_popover,
+            set_tray_title,
+            quit
+        ])
+        .setup(|app| {
+            let handle = app.handle();
+            // Linux trays (StatusNotifier / AppIndicator) open a menu and report no clicks, so
+            // the panel is one of its entries; elsewhere a click opens it directly.
+            let panel = MenuItem::with_id(handle, "panel", "Show Spillover panel", true, None::<&str>)?;
+            let open = MenuItem::with_id(handle, "open", "Open Spillover", true, None::<&str>)?;
+            let quit = MenuItem::with_id(handle, "quit", "Quit Spillover", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(handle)?;
+            let menu = Menu::with_items(handle, &[&panel, &open, &sep, &quit])?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+            TrayIconBuilder::with_id("spillover")
+                .icon(icon)
+                .tooltip("Spillover")
+                .menu(&menu)
+                .show_menu_on_left_click(platform::TRAY_MENU_ON_LEFT_CLICK)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "panel" => toggle_popover(app, None),
+                    "open" => open_main(app, None),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        position,
+                        ..
+                    } = event
+                    {
+                        toggle_popover(tray.app_handle(), Some(position));
+                    }
+                })
+                .build(handle)?;
+
+            // A forced view (screenshots, or `spillover-app --panel`) opens at once.
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|a| a == "--panel") || std::env::var("SPILLOVER_VIEW").as_deref() == Ok("popover") {
+                toggle_popover(handle, None);
+            } else if !args.iter().any(|a| a == "--hidden") {
+                open_main(handle, None);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // Closing the window keeps Spillover in the tray, as the menu bar app does.
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            // The panel closes when it loses focus, like a menu.
+            WindowEvent::Focused(false) if window.label() == "popover" => {
+                if std::env::var("SPILLOVER_VIEW").as_deref() != Ok("popover") {
+                    let _ = window.hide();
+                }
+            }
+            _ => {}
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Spillover");
+}

@@ -1,0 +1,195 @@
+/* Visual language, mirrored from the macOS app's Theme.swift (Ink, Identity, TypeScale): each
+   account is read like a training watch reads a body. Matte, flat colour (no gradients, no glow),
+   one data hue (teal) on the main data element, amber and red only when a limit is at risk,
+   rounded tabular figures. Chrome is a quiet stone frame; work sits on a sheet one tone step away,
+   separated by a 1px edge and never a shadow. Keep the values in step with Theme.swift. */
+
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/inter/700.css";
+@import "@fontsource-variable/nunito/wght.css";
+
+:root {
+  --frame: #f3f3f0;
+  --sheet: #ffffff;
+  --raised: #f4f4f1;
+  --active: #ebebe7;
+  --border: #e4e4e0;
+  --rule: #eeeeea;
+  --track: #e8e8e4;
+
+  --text: #141516;
+  --muted: #55585c;
+  --faint: #686b70;
+
+  --data: #18697d;
+  --positive: #1e7b4f;
+  --warning: #9a5b0a;
+  --negative: #c4242a;
+
+  --warning-wash: #fdf5e6;
+  --negative-wash: #fdedec;
+  --positive-wash: #e6f5ec;
+
+  /* Identity hues: pale tint behind a monogram, and its ink. Index 6 is the Default account. */
+  --id0-tint: #dce8f8; --id0-ink: #24508f;
+  --id1-tint: #f6dfea; --id1-ink: #8e2f5c;
+  --id2-tint: #efe6d2; --id2-ink: #6b5320;
+  --id3-tint: #ddefe3; --id3-ink: #2c6b45;
+  --id4-tint: #e9e2f7; --id4-ink: #5b3e96;
+  --id5-tint: #f8e3d9; --id5-ink: #9a4524;
+  --id6-tint: #e4e7ec; --id6-ink: #3f4a57;
+
+  /* SF Pro's nearest free match for text; SF Rounded's for figures. */
+  --font-text: "Inter", system-ui, sans-serif;
+  --font-figure: "Nunito Variable", "Inter", system-ui, sans-serif;
+  --font-mono: "DejaVu Sans Mono", "Liberation Mono", ui-monospace, monospace;
+
+  --t-title: 22px;
+  --t-section: 15px;
+  --t-body: 13px;
+  --t-meta: 11px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --frame: #0c0d0f;
+  --sheet: #151619;
+  --raised: #1d1f22;
+  --active: #25272b;
+  --border: #2a2c30;
+  --rule: #212327;
+  --track: #2a2c31;
+
+  --text: #f3f2ee;
+  --muted: #b3b5b9;
+  --faint: #8f9297;
+
+  --data: #4db6cc;
+  --positive: #3fc07a;
+  --warning: #e9a23b;
+  --negative: #f0646a;
+
+  --warning-wash: #2a2114;
+  --negative-wash: #2c1a1c;
+  --positive-wash: #15261c;
+
+  --id0-tint: #1c2a3d; --id0-ink: #9cc0f0;
+  --id1-tint: #3a1f2c; --id1-ink: #f0a6c8;
+  --id2-tint: #332b1c; --id2-ink: #ddc48e;
+  --id3-tint: #1b3125; --id3-ink: #98d6ae;
+  --id4-tint: #2a2240; --id4-ink: #c9b4f2;
+  --id5-tint: #3a241c; --id5-ink: #f2b293;
+  --id6-tint: #24282e; --id6-ink: #c2cad4;
+
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  font-family: var(--font-text);
+  font-size: var(--t-body);
+  color: var(--text);
+  background: var(--frame);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  overflow: hidden;
+}
+
+#app { height: 100%; }
+
+button { font: inherit; color: inherit; }
+
+.selectable { user-select: text; -webkit-user-select: text; cursor: text; }
+
+/* Rounded tabular figures for every number. */
+.fig {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  letter-spacing: 0;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+
+.t-title { font-size: var(--t-title); font-weight: 600; letter-spacing: -0.01em; }
+.t-section { font-size: var(--t-section); font-weight: 600; }
+.t-body { font-size: var(--t-body); }
+.t-strong { font-size: var(--t-body); font-weight: 600; }
+.t-meta { font-size: var(--t-meta); }
+.t-meta-strong { font-size: var(--t-meta); font-weight: 600; }
+
+.c-text { color: var(--text); }
+.c-muted { color: var(--muted); }
+.c-faint { color: var(--faint); }
+.c-data { color: var(--data); }
+.c-positive { color: var(--positive); }
+.c-warning { color: var(--warning); }
+.c-negative { color: var(--negative); }
+
+.mono { font-family: var(--font-mono); font-size: 11px; }
+
+.row { display: flex; align-items: center; }
+.col { display: flex; flex-direction: column; }
+.spacer { flex: 1; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* Buttons: one filled primary per screen, quiet secondaries, text links in the data hue. */
+.btn-primary {
+  font-size: var(--t-body); font-weight: 600;
+  color: var(--sheet); background: var(--text);
+  border: 0; border-radius: 7px; height: 28px; padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.btn-primary:active { opacity: 0.8; }
+.btn-primary:disabled { opacity: 0.4; }
+
+.btn-quiet {
+  font-size: var(--t-body); font-weight: 500;
+  color: var(--text); background: var(--sheet);
+  border: 1px solid var(--border); border-radius: 7px; height: 26px; padding: 0 10px;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.btn-quiet:active { background: var(--active); }
+.btn-quiet:disabled { opacity: 0.45; }
+.btn-quiet.tone-warning { color: var(--warning); }
+.btn-quiet.tone-negative { color: var(--negative); }
+
+.btn-link {
+  font-size: var(--t-meta); font-weight: 500; color: var(--data);
+  background: none; border: 0; padding: 0; white-space: nowrap;
+}
+.btn-link:active { opacity: 0.6; }
+
+.icon-btn {
+  width: 26px; height: 26px; border-radius: 7px; border: 0; background: transparent;
+  color: var(--muted); display: inline-flex; align-items: center; justify-content: center;
+}
+.icon-btn:hover { background: var(--active); color: var(--text); }
+.icon-btn:disabled { opacity: 0.35; background: transparent; }
+
+.panel {
+  background: var(--sheet); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0;
+}
+
+.rule { height: 1px; background: var(--rule); flex: none; }
+
+.field {
+  font: inherit; font-size: var(--t-body); color: var(--text); background: var(--sheet);
+  border: 1px solid var(--border); border-radius: 7px; height: 28px; padding: 0 9px; outline: none;
+  user-select: text; -webkit-user-select: text; min-width: 0;
+}
+.field:focus { border: 1.5px solid var(--data); padding: 0 8.5px; }
+.field::placeholder { color: var(--faint); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
