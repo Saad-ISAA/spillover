@@ -21,6 +21,8 @@ let help = """
     Usage:
       spillover status [--json] [--offline]   Profiles, logins, usage, assigned folders, setup
       spillover profile list
+      spillover profile logins [id] --json    Login state of every account (runs claude auth status)
+      spillover profile sharing <id> --json   What an account links from your normal setup
       spillover profile create <name>         New isolated profile (then log in)
       spillover profile adopt <name> <dir>    Register an existing Claude config dir
       spillover profile login <id> [--terminal]
@@ -32,16 +34,22 @@ let help = """
       spillover route list
       spillover route set <folder> <profile>  Folder (and below) uses that profile
       spillover route unset <folder>
-      spillover route which [folder]          What would Claude use here?
+      spillover route which [folder] [--json] What would Claude use here?
       spillover install [--editor <name>] [--shell] [--statusline] [--all] [--force]
       spillover uninstall                     Undo every change to editors and shells
-      spillover usage [--days N]              Limits and local token totals per profile
+      spillover uninstall --editor <name> | --shell | --statusline [--profile <id>]
+                                              Undo one connection only
+      spillover usage [--days N] [--json]     Limits and local token totals per profile
       spillover sessions                      Running Claude sessions and their accounts
       spillover stopped                       Chats stopped by a usage limit, and their resume state
       spillover sync-history                  Bring VS Code's copy of chat histories up to date
-      spillover doctor [--no-keychain]        Health checks (read-only)
+      spillover doctor [--no-keychain] [--json]  Health checks (read-only)
       spillover log [N]                       Recent launch decisions
       spillover open <folder> [--editor code] Open a folder in an editor
+      spillover shell <id> [folder]           A login shell on that account (in this terminal)
+      spillover state --json                  Everything the desktop app shows, as JSON
+      spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
+                     | move-chats on|off | resume-chats on|off | cap <id> week|session <pct|none>
 
     Emergency: SPILLOVER_BYPASS=1 runs Claude without routing.
     """ + platformHelp
@@ -58,6 +66,12 @@ do {
         print(version)
     case "status":
         try commands.status(args)
+    case "state":
+        try commands.state(args)
+    case "policy":
+        try commands.policy(args)
+    case "shell":
+        try commands.shell(args)
     case "profile", "profiles":
         try commands.profile(args)
     case "route", "routes":
@@ -67,7 +81,7 @@ do {
     case "uninstall":
         try commands.uninstall(args)
     case "usage":
-        try commands.usage(args)
+        if args.flag("json") { try commands.usageJSON(args) } else { try commands.usage(args) }
     case "sessions":
         commands.sessions(args)
     case "stopped":
@@ -77,7 +91,7 @@ do {
     case "statusline":
         commands.statusline()
     case "doctor":
-        commands.doctor(args)
+        if args.flag("json") { try commands.doctorJSON(args) } else { commands.doctor(args) }
     case "log":
         commands.log(args)
     case "open":

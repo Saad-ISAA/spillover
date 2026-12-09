@@ -1,0 +1,460 @@
+import Foundation
+
+/// Everything a Spillover window shows, read from files in one pass and computed by the same
+/// code the command line uses: accounts with their limits and forecasts, folder assignments and
+/// what each folder resolves to, running sessions, setup state, the Auto policy and chats stopped
+/// by a limit. Desktop front ends render this (as `spillover state --json`) and keep no logic of
+/// their own. Reading it changes nothing: no file is written and no process is started.
+///
+/// The contract is documented in docs/state-json.md; bump `schema` when a field changes meaning.
+public struct StateReport: Encodable, Sendable {
+    public static let schema = 1
+
+    public struct Forecast: Encodable, Sendable {
+        public let windowStart: Date
+        public let resetsAt: Date
+        public let used: Double
+        public let elapsedFraction: Double
+        public let paceDelta: Double
+        /// tooEarly, idle, full, lastsUntilReset or runsOut.
+        public let outlook: String
+        public let runsOutAt: Date?
+        /// Seconds between running out and the reset.
+        public let early: Double?
+        public let projected: Double?
+        /// 0 when calm; 2...3 when heading to the limit early; 3 when full. Orders findings.
+        public let urgency: Double
+
+        init(_ f: PaceForecast) {
+            windowStart = f.windowStart
+            resetsAt = f.resetsAt
+            used = f.used
+            elapsedFraction = f.elapsedFraction
+            paceDelta = f.paceDelta
+            switch f.outlook {
+            case .tooEarly: (outlook, runsOutAt, early, projected, urgency) = ("tooEarly", nil, nil, nil, 0)
+            case .idle: (outlook, runsOutAt, early, projected, urgency) = ("idle", nil, nil, nil, 0)
+            case .full: (outlook, runsOutAt, early, projected, urgency) = ("full", nil, nil, nil, 3)
+            case .lastsUntilReset(let p): (outlook, runsOutAt, early, projected, urgency) = ("lastsUntilReset", nil, nil, p, 0)
+            case .runsOut(let at, let e):
+                (outlook, runsOutAt, early, projected) = ("runsOut", at, e, nil)
+                urgency = 2 + min(e, 86400 * 7) / (86400 * 7)
+            }
+        }
+    }
+
+    public struct Window: Encodable, Sendable {
+        /// five_hour, seven_day or spend_limit.
+        public let kind: String
+        /// Used now: 0 once the window has reset, whatever the last reading said.
+        public let used: Double
+        /// As last reported.
+        public let reported: Double
+        public let resetsAt: Date
+        public let forecast: Forecast?
+        /// The cap the user set for this window, if any, and whether it is reached.
+        public let cap: Double?
+        public let capReached: Bool
+    }
+
+    public struct Usage: Encodable, Sendable {
+        public let capturedAt: Date
+        public let model: String?
+        /// The fullest window now.
+        public let peak: Double
+        public let windows: [Window]
+        /// Auto treats the account as out of room (over its threshold or forecast to run out soon).
+        public let outOfRoom: Bool
+    }
+
+    public struct Account: Encodable, Sendable {
+        public let id: String
+        public let name: String
+        public let isDefault: Bool
+        public let configDir: String?
+        /// Folders assigned to this account directly.
+        public let folders: [String]
+        /// Nil when no limits were reported, or when the reading belongs to another login.
+        public let usage: Usage?
+        /// Limit readings over the last days (for the pace and history charts).
+        public let history: [UsagePoint]
+        /// Limit tracking through the Claude statusline is on for this account.
+        public let statusline: Bool
+        /// Running Claude sessions on this account.
+        public let running: Int
+        /// Other accounts holding the same Claude login (they share one set of limits).
+        public let sameLoginAs: [String]
+        /// Auto skips this account (not logged in).
+        public let autoUnavailable: Bool
+    }
+
+    public struct Resolved: Encodable, Sendable {
+        /// unrouted, routed or refused.
+        public let kind: String
+        public let profileId: String?
+        /// The assigned folder the account comes from (the folder itself or one above it).
+        public let via: String?
+        /// The route is Auto's (the account was picked by the Auto policy).
+        public let auto: Bool
+        /// The route comes from the choice for unassigned folders rather than an assigned folder.
+        public let fromUnassignedChoice: Bool
+        public let message: String?
+    }
+
+    public struct Folder: Encodable, Sendable {
+        public let path: String
+        /// The account set on exactly this folder (an id, `auto` or `default`), nil when inherited.
+        public let exact: String?
+        public let resolution: Resolved
+        public let assigned: Bool
+        public let recent: Bool
+        /// Editors whose Claude chats run in this folder or below it now (code, cursor, ...).
+        public let openIn: [String]
+    }
+
+    public struct Session: Encodable, Sendable {
+        public let pid: Int32
+        public let cwd: String?
+        public let editor: String?
+        public let startedAt: Date?
+        public let conversationId: String?
+        public let actualProfileId: String?
+        /// matches, stale, refusedNow, unknownAccount or background.
+        public let state: String
+        /// For stale: the account the folder uses now.
+        public let expected: String?
+    }
+
+    /// Chats grouped by the folder that decides their account (an editor window, roughly).
+    public struct OpenWindow: Encodable, Sendable {
+        public let folder: String
+        public let pids: [Int32]
+    }
+
+    public struct Headroom: Encodable, Sendable {
+        public let profileId: String
+        public let peak: Double?
+    }
+
+    /// The most urgent limit across accounts: used up, or heading there before it resets.
+    public struct Finding: Encodable, Sendable {
+        public let profileId: String
+        public let kind: String
+        /// Identifies this finding until its window resets (for dismissing it).
+        public let key: String
+    }
+
+    public struct EditorState: Encodable, Sendable {
+        public let id: String
+        public let name: String
+        /// connected, notConnected, otherWrapper or notFound.
+        public let status: String
+        public let otherWrapper: String?
+        public let extensionVersion: String?
+        /// ok, extensionNotFound, wrapperSettingMissing or wrapperScopeChanged.
+        public let contract: String?
+    }
+
+    public struct SetupState: Encodable, Sendable {
+        public let editors: [EditorState]
+        public let launcherInstalled: Bool
+        public let shellConnected: Bool
+        /// The shell startup files the terminal hook goes into, shortened against home.
+        public let shellFiles: [String]
+        /// Linux: the systemd user timer that refreshes limits is installed (nil elsewhere).
+        public let usageTimer: Bool?
+    }
+
+    public struct Policy: Encodable, Sendable {
+        public let unassigned: String?
+        public let threshold: Double
+        public let runOutMinutes: Double
+        public let moveOpenChats: Bool
+        public let resumeChats: Bool
+        /// Account ids in the order Auto breaks ties.
+        public let order: [String]
+        public let unavailable: [String]
+    }
+
+    public struct StoppedChat: Encodable, Sendable {
+        public let conversationId: String
+        public let title: String?
+        public let cwd: String
+        public let stoppedAt: Date
+        public let profileId: String
+        /// The account it continues on; nil when its folder is refused.
+        public let targetProfileId: String?
+        public let pausedAtCap: Bool
+        /// When it is expected to have room again (plus the grace minute).
+        public let expected: Date?
+        public let roomSince: Date?
+        public let attemptedAt: Date?
+        public let outcome: String?
+        public let tries: Int?
+        public let retrying: Bool
+        public let missed: Bool
+    }
+
+    public let schema: Int
+    public let generatedAt: Date
+    /// linux or macos.
+    public let platform: String
+    public let home: String
+    public let accounts: [Account]
+    public let routesProblem: String?
+    public let folders: [Folder]
+    public let sessions: [Session]
+    public let openWindows: [OpenWindow]
+    public let headroom: [Headroom]
+    /// The account to lead with when the user has picked none: the one closest to a limit.
+    public let focusProfileId: String?
+    public let finding: Finding?
+    public let lastCapture: Date?
+    public let setup: SetupState
+    public let policy: Policy
+    public let stoppedChats: [StoppedChat]
+    /// Recent launch decisions, newest first.
+    public let launches: [String]
+}
+
+extension StateReport {
+    /// Reads the current state. `sessions` replaces the process table (demo homes).
+    public static func build(env: SBEnvironment, now: Date = Date(), sessions demo: [RunningSession]? = nil) -> StateReport {
+        let service = AppService(env: env)
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        var routesProblem: String?
+        let routes: [Route]
+        do { routes = try service.routes.routes() } catch {
+            routes = []
+            routesProblem = error.localizedDescription
+        }
+        let policy = AutoPolicyStore(env: env).current()
+
+        // A reading taken while an account held another login is not its usage.
+        var logins: [String: String?] = [:]
+        for p in profiles { logins[p.id] = AccountIdentity.current(p, env: env) }
+        let snapshots = service.usageSnapshots().filter { id, s in !s.isFromAnotherLogin(than: logins[id] ?? nil) }
+        let history = service.usageHistory()
+
+        let scanner = SessionScanner(env: env)
+        let assessed = scanner.assess(demo ?? scanner.scan())
+        let statusline = StatuslineInstaller(env: env)
+
+        let accounts = profiles.map { p -> Account in
+            let login = logins[p.id] ?? nil
+            let twins = login == nil ? [] : profiles.filter { $0.id != p.id && (logins[$0.id] ?? nil) == login }.map(\.id)
+            return Account(
+                id: p.id, name: p.displayName, isDefault: p.isDefault, configDir: p.configDir,
+                folders: routes.filter { $0.profileId == p.id }.map(\.folder),
+                usage: snapshots[p.id].map { usage($0, cap: policy.caps[p.id], policy: policy, now: now) },
+                history: (history[p.id] ?? []).filter { now.timeIntervalSince($0.at) <= UsageHistory.retention },
+                statusline: statusline.isInstalled(for: p),
+                running: assessed.filter { $0.actualProfileId == p.id }.count,
+                sameLoginAs: twins,
+                autoUnavailable: policy.unavailable.contains(p.id))
+        }
+
+        // Folders the windows show: assigned ones, recently opened ones, and ones with open chats.
+        let resolver = Resolver(env: env)
+        let windows = openWindows(assessed, resolver: resolver)
+        let recent = RecentWorkspaces(env: env).folders(limit: 30).map(\.path)
+        var paths: [String] = []
+        for p in routes.map(\.folder) + windows.map(\.folder) + recent where !paths.contains(p) { paths.append(p) }
+        let folders = paths.map { path -> Folder in
+            let key = PathNormalizer.normalize(path, caseInsensitive: env.caseInsensitivePaths)?.key
+            let exact = routes.first { PathNormalizer.normalize($0.folder, caseInsensitive: env.caseInsensitivePaths)?.key == key }
+            return Folder(
+                path: path, exact: exact?.profileId,
+                resolution: resolved(resolver.resolve(cwd: path, record: false), routes: routes),
+                assigned: exact != nil, recent: recent.contains(path),
+                openIn: editors(openIn: path, assessed))
+        }
+
+        let ranked = HeadroomAdvisor.rank(profiles: profiles, snapshots: snapshots, now: now)
+        let focus = ranked.last(where: { $0.peakPercentage != nil })?.profile ?? profiles.first { !$0.isDefault } ?? profiles.first
+
+        // The finding: the most urgent forecast across accounts.
+        var best: (Profile, PaceForecast, Double)?
+        for p in profiles {
+            for kind in [UsageWindow.Kind.fiveHour, .sevenDay] {
+                guard let w = snapshots[p.id]?.window(kind), let f = PaceForecast.forecast(w, now: now) else { continue }
+                let u = Forecast(f).urgency
+                if u > 0, u > (best?.2 ?? 0) { best = (p, f, u) }
+            }
+        }
+        let finding = best.map { p, f, _ in
+            Finding(profileId: p.id, kind: f.kind.rawValue, key: "\(p.id)|\(f.kind.rawValue)|\(Int(f.resetsAt.timeIntervalSince1970))")
+        }
+
+        return StateReport(
+            schema: schema, generatedAt: now, platform: platformName, home: env.home.path,
+            accounts: accounts, routesProblem: routesProblem, folders: folders,
+            sessions: assessed.map(session),
+            openWindows: windows,
+            headroom: ranked.map { Headroom(profileId: $0.profile.id, peak: $0.peakPercentage) },
+            focusProfileId: focus?.id, finding: finding,
+            lastCapture: snapshots.values.map(\.capturedAt).max(),
+            setup: setup(env: env),
+            policy: Policy(
+                unassigned: policy.unassigned, threshold: policy.threshold, runOutMinutes: policy.runOutMinutes,
+                moveOpenChats: policy.moveOpenChats, resumeChats: policy.resumeChats,
+                order: policy.ordered(profiles).map(\.id), unavailable: policy.unavailable),
+            stoppedChats: stoppedChats(env: env, profiles: profiles, snapshots: snapshots, policy: policy, now: now),
+            launches: LaunchLog(env: env).tail(50).reversed())
+    }
+
+    static var platformName: String {
+        #if os(Linux)
+        return "linux"
+        #else
+        return "macos"
+        #endif
+    }
+
+    static func usage(_ s: UsageSnapshot, cap: AccountCap?, policy: AutoPolicy, now: Date) -> Usage {
+        let reached = cap?.reached(in: s, now: now)
+        let windows = s.windows.map { w in
+            Window(
+                kind: w.kind.rawValue, used: w.effectivePercentage(at: now), reported: w.usedPercentage,
+                resetsAt: w.resetsAt, forecast: PaceForecast.forecast(w, now: now).map(Forecast.init),
+                cap: cap?.limit(for: w.kind), capReached: reached?.kind == w.kind)
+        }
+        return Usage(
+            capturedAt: s.capturedAt, model: s.model, peak: s.peakPercentage(at: now), windows: windows,
+            outOfRoom: policy.isOutOfRoom(s, now: now))
+    }
+
+    public static func resolved(_ r: Resolution, routes: [Route]) -> Resolved {
+        switch r {
+        case .unrouted:
+            return Resolved(kind: "unrouted", profileId: nil, via: nil, auto: false, fromUnassignedChoice: false, message: nil)
+        case .refused(let refusal):
+            return Resolved(kind: "refused", profileId: nil, via: nil, auto: false, fromUnassignedChoice: false, message: refusal.message)
+        case .routed(let p, let route):
+            return Resolved(
+                kind: "routed", profileId: p.id, via: route.folder, auto: route.profileId == Profile.autoID,
+                fromUnassignedChoice: !routes.contains { $0.folder == route.folder }, message: nil)
+        }
+    }
+
+    static func session(_ a: SessionAssessment) -> Session {
+        let state: String
+        var expected: String?
+        switch a.state {
+        case .matches: state = "matches"
+        case .stale(let e):
+            state = "stale"
+            expected = e
+        case .refusedNow: state = "refusedNow"
+        case .unknownAccount: state = "unknownAccount"
+        case .background: state = "background"
+        }
+        return Session(
+            pid: a.session.pid, cwd: a.session.cwd, editor: a.session.editor?.rawValue, startedAt: a.session.startedAt,
+            conversationId: a.session.conversationId, actualProfileId: a.actualProfileId, state: state, expected: expected)
+    }
+
+    /// Chats grouped by the folder that decides their account (the assigned folder, or the chat's
+    /// own folder when nothing is assigned). Background helpers are not windows.
+    static func openWindows(_ sessions: [SessionAssessment], resolver: Resolver) -> [OpenWindow] {
+        var order: [String] = []
+        var groups: [String: [Int32]] = [:]
+        for a in sessions {
+            guard let cwd = a.session.cwd, a.state != .background else { continue }
+            var folder = cwd
+            if case .routed(_, let route) = resolver.resolve(cwd: cwd, record: false) { folder = route.folder }
+            if groups[folder] == nil { order.append(folder) }
+            groups[folder, default: []].append(a.session.pid)
+        }
+        return order.map { OpenWindow(folder: $0, pids: groups[$0] ?? []) }
+    }
+
+    static func editors(openIn folder: String, _ sessions: [SessionAssessment]) -> [String] {
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+        let found = sessions.compactMap { a -> Editor? in
+            guard let cwd = a.session.cwd, cwd == folder || cwd.hasPrefix(prefix) else { return nil }
+            return a.session.editor
+        }
+        return Editor.allCases.filter(found.contains).map(\.rawValue)
+    }
+
+    static func setup(env: SBEnvironment) -> SetupState {
+        let installer = VSCodeInstaller(env: env)
+        let editors = Editor.allCases.map { e -> EditorState in
+            let status = installer.status(of: e)
+            var contract: ExtensionContract?
+            if status != .editorNotFound { contract = ExtensionContract.check(editor: e, env: env) }
+            let name: String
+            var other: String?
+            switch status {
+            case .installed: name = "connected"
+            case .notInstalled: name = "notConnected"
+            case .otherWrapper(let v):
+                name = "otherWrapper"
+                other = v
+            case .editorNotFound: name = "notFound"
+            }
+            var finding: String?
+            switch contract?.finding {
+            case .ok?: finding = "ok"
+            case .extensionNotFound?: finding = "extensionNotFound"
+            case .wrapperSettingMissing?: finding = "wrapperSettingMissing"
+            case .wrapperScopeChanged?: finding = "wrapperScopeChanged"
+            case nil: finding = nil
+            }
+            return EditorState(
+                id: e.rawValue, name: e.displayName, status: name, otherWrapper: other,
+                extensionVersion: contract?.extensionVersion, contract: finding)
+        }
+        let shim = ShellShim(env: env)
+        let rc = shim.defaultRCFiles()
+        let home = env.home.path
+        #if os(Linux)
+        let timer: Bool? = UsageTimer(env: env).isInstalled
+        #else
+        let timer: Bool? = nil
+        #endif
+        return SetupState(
+            editors: editors, launcherInstalled: shim.isLauncherInstalled,
+            shellConnected: rc.contains(where: RCFile.hasBlock(at:)),
+            shellFiles: rc.map { $0.path.hasPrefix(home + "/") ? "~" + $0.path.dropFirst(home.count) : $0.path },
+            usageTimer: timer)
+    }
+
+    /// Read-only: what the resume log knows about each chat stopped by a limit or paused at a cap.
+    static func stoppedChats(
+        env: SBEnvironment, profiles: [Profile], snapshots: [String: UsageSnapshot], policy: AutoPolicy, now: Date
+    ) -> [StoppedChat] {
+        let resolver = Resolver(env: env)
+        let history = UsageHistory(env: env)
+        let log = LimitResumeLog(env: env).entries()
+        var byChat: [String: (LimitStop, Bool)] = [:]
+        for stop in LimitStops(env: env).scan(profiles: profiles, now: now) { byChat[stop.conversationId] = (stop, false) }
+        for stop in CapPauses(env: env).stops(profiles: profiles, now: now)
+        where (byChat[stop.conversationId]?.0.stoppedAt ?? .distantPast) < stop.stoppedAt {
+            byChat[stop.conversationId] = (stop, true)
+        }
+        return byChat.values.sorted { $0.0.stoppedAt < $1.0.stoppedAt }.map { stop, paused in
+            var target: String?
+            switch resolver.resolve(cwd: stop.cwd, preferring: stop.profileId, record: false) {
+            case .routed(let p, _): target = p.id
+            case .unrouted: target = Profile.defaultID
+            case .refused: target = nil
+            }
+            let snapshot = target.flatMap { snapshots[$0] }
+            let cap = target.flatMap { policy.caps[$0] }
+            let room = target.flatMap {
+                LimitStops.roomSince(snapshot, history: history.load(profileId: $0), after: stop.stoppedAt, cap: cap)
+            }
+            var entry = log[stop.conversationId] ?? LimitResumeLog.Entry(stoppedAt: stop.stoppedAt, roomSince: room)
+            if entry.roomSince == nil { entry.roomSince = room }
+            return StoppedChat(
+                conversationId: stop.conversationId, title: stop.title, cwd: stop.cwd, stoppedAt: stop.stoppedAt,
+                profileId: stop.profileId, targetProfileId: target, pausedAtCap: paused,
+                expected: entry.roomSince.map { $0.addingTimeInterval(LimitStops.grace) }
+                    ?? LimitStops.expectedResume(snapshot, now: now, cap: cap),
+                roomSince: entry.roomSince, attemptedAt: entry.attemptedAt, outcome: entry.outcome, tries: entry.tries,
+                retrying: entry.isRetrying, missed: LimitResumeLog.isMissed(entry, now: now))
+        }
+    }
+}

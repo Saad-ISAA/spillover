@@ -72,11 +72,16 @@ run(["route", "set", home.appendingPathComponent("Code/blog").path, "personal"])
 run(["route", "set", home.appendingPathComponent("Code/infra").path, "auto"])
 
 // VS Code: recently opened folders, and connect it so the setup notice is not shown.
+#if os(Linux)
+let editorSupport = ".config/Code/User"
+#else
+let editorSupport = "Library/Application Support/Code/User"
+#endif
 let storage = """
     {"backupWorkspaces":{"folders":[\(folders.map { "{\"folderUri\":\"file://\(home.path)/Code/\($0)\"}" }.joined(separator: ","))]}}
     """
-write(storage, to: home.appendingPathComponent("Library/Application Support/Code/User/globalStorage/storage.json"), mode: 0o644)
-write("{}\n", to: home.appendingPathComponent("Library/Application Support/Code/User/settings.json"), mode: 0o644)
+write(storage, to: home.appendingPathComponent("\(editorSupport)/globalStorage/storage.json"), mode: 0o644)
+write("{}\n", to: home.appendingPathComponent("\(editorSupport)/settings.json"), mode: 0o644)
 run(["install", "--editor"])
 
 // Limits now, and how they moved. Work is busy but on pace; Client runs out before its weekly

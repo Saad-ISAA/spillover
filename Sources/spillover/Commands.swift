@@ -99,9 +99,18 @@ struct Commands {
             Out.table(
                 [["ID", "NAME", "DIRECTORY"]]
                     + profiles.map { [$0.id, $0.displayName, $0.configDir ?? "~/.claude (Claude's default)"] })
+        case "logins":
+            try logins(args)
+        case "sharing":
+            try sharing(args)
         case "create":
             guard let name = args.positional(2) else { throw CLIError.usage("spillover profile create <name>") }
             let p = try service.profiles.create(displayName: name)
+            if args.flag("json") {
+                struct Created: Encodable { let id: String; let name: String; let configDir: String? }
+                try Out.json(Created(id: p.id, name: p.displayName, configDir: p.configDir))
+                return
+            }
             Out.line("Created profile '\(p.id)' at \(p.configDir ?? "")")
             Out.line("Next: spillover profile login \(p.id)")
         case "adopt":
@@ -189,6 +198,7 @@ struct Commands {
             Out.line("Unassigned. The folder now uses the Default account (or a parent folder's route).")
         case "which":
             let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
+            if args.flag("json") { return try whichJSON(folder: folder) }
             switch service.resolve(folder: folder) {
             case .unrouted:
                 Out.line("\(folder): no route — Claude runs with your normal (Default) account.")
@@ -237,7 +247,12 @@ struct Commands {
         if args.flag("usage-timer") || wantsAll { steps += setup.connectUsageTimer() }
         #endif
         if args.flag("statusline") || wantsAll {
-            for p in try service.allProfiles() { steps.append(setup.connectStatusline(for: p)) }
+            var profiles = try service.allProfiles()
+            if let only = args.option("profile") {
+                profiles = profiles.filter { $0.id == only }
+                if profiles.isEmpty { throw ProfileError.notFound(only) }
+            }
+            for p in profiles { steps.append(setup.connectStatusline(for: p)) }
         }
         report(steps)
         Out.line()
@@ -245,7 +260,29 @@ struct Commands {
     }
 
     func uninstall(_ args: Args) throws {
-        report(Setup(env: env).uninstallAll())
+        let setup = Setup(env: env)
+        var steps: [Setup.Step] = []
+        if let name = args.option("editor") {
+            guard let e = Editor(rawValue: name) else {
+                throw CLIError.usage("Unknown editor '\(name)'. One of: \(Editor.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            steps.append(setup.disconnectEditor(e))
+        }
+        if args.flag("shell") { steps += setup.disconnectShell() }
+        if args.flag("statusline") {
+            var profiles = try service.allProfiles()
+            if let only = args.option("profile") { profiles = profiles.filter { $0.id == only } }
+            for p in profiles { steps.append(setup.disconnectStatusline(for: p)) }
+        }
+        #if os(Linux)
+        if args.flag("usage-timer") { steps += setup.disconnectUsageTimer() }
+        #endif
+        if !steps.isEmpty {
+            report(steps)
+            if steps.contains(where: { !$0.ok }) { exit(1) }
+            return
+        }
+        report(setup.uninstallAll())
         Out.line("Profiles, logins and folder assignments were kept. Delete ~/.spillover to remove them too.")
     }
 
