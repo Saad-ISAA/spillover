@@ -10,10 +10,13 @@ final class UsageTimerTests: XCTestCase {
     private func makeEnv(_ box: Sandbox, extra: [String: String] = [:], withSystemctl: Bool = true) throws -> SBEnvironment {
         let bin = box.root.appendingPathComponent("fakebin", isDirectory: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let tool = bin.appendingPathComponent("systemctl")
         if withSystemctl {
-            let tool = bin.appendingPathComponent("systemctl")
             try Data("#!/bin/sh\nexit 0\n".utf8).write(to: tool)
             try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: tool.path)
+        } else if FileManager.default.fileExists(atPath: tool.path) {
+            // The sandbox may already hold one from an earlier step of the same test.
+            try FileManager.default.removeItem(at: tool)
         }
         var processEnv = ["PATH": bin.path]
         processEnv.merge(extra) { _, new in new }

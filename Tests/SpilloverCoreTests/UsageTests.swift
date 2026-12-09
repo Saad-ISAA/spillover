@@ -226,7 +226,10 @@ final class AccountUsageFetcherTests: XCTestCase {
         let snapshot = AccountUsageFetcher(env: env, runner: runner).refresh(work)
         XCTAssertEqual(snapshot?.window(.sevenDay)?.usedPercentage, 13)
         let call = try XCTUnwrap(runner.calls.first)
-        XCTAssertEqual(call.args, ["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
+        XCTAssertEqual(call.args, [
+            "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+            "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+        ])
         XCTAssertEqual(call.env?["CLAUDE_CONFIG_DIR"], work.configDir)
         XCTAssertEqual(call.directory?.lastPathComponent, "usage-check")
         XCTAssertEqual(UsageStore(env: env).load(profileId: "work")?.window(.fiveHour)?.usedPercentage, 10)
