@@ -267,12 +267,36 @@ public struct SessionScanner {
         readLink("/proc/\(pid)/exe")
     }
 
+    /// Reads a /proc file to its end. procfs files report a size of 0 and can change while being
+    /// read, which Foundation's file readers do not handle (they can crash), so this reads in
+    /// fixed chunks until end of file.
+    static func procFile(_ path: String) -> Data? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if n == 0 { return data }
+            data.append(contentsOf: buffer[0..<n])
+        }
+    }
+
+    private static func procText(_ path: String) -> String? {
+        procFile(path).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     private static func basicInfo(_ pid: Int32) -> (uid: uid_t, started: Date?)? {
         var st = stat()
         guard stat("/proc/\(pid)", &st) == 0 else { return nil }
         var started: Date?
-        if let statLine = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
-           let procStat = try? String(contentsOfFile: "/proc/stat", encoding: .utf8),
+        if let statLine = procText("/proc/\(pid)/stat"),
+           let procStat = procText("/proc/stat"),
            let boot = linuxBootTime(procStat: procStat) {
             started = linuxStartTime(stat: statLine, bootTime: boot, ticksPerSecond: Double(sysconf(Int32(_SC_CLK_TCK))))
         }
@@ -282,8 +306,8 @@ public struct SessionScanner {
     /// Arguments and the kept environment variables of `pid`. `environ` is readable only for
     /// this user's own processes, which `session(pid:)` has already checked.
     private static func procFiles(_ pid: Int32) -> (argv: [String], env: [String: String])? {
-        guard let cmdline = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline"), !cmdline.isEmpty,
-              let environ = FileManager.default.contents(atPath: "/proc/\(pid)/environ")
+        guard let cmdline = procFile("/proc/\(pid)/cmdline"), !cmdline.isEmpty,
+              let environ = procFile("/proc/\(pid)/environ")
         else { return nil }
         return parseProcFiles(cmdline: [UInt8](cmdline), environ: [UInt8](environ))
     }
