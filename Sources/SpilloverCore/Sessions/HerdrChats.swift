@@ -10,6 +10,8 @@ public struct HerdrChats {
         /// The chat does not run in a Herdr terminal: the front end's other ways apply.
         case notReachable
         case resumed
+        /// Claude waits for an answer in the chat (why, and where): nothing was typed.
+        case needsYou(String)
         case failed(String)
     }
 
@@ -43,24 +45,51 @@ public struct HerdrChats {
 
     /// After a move ended a chat that runs in a Herdr terminal: starts it again there on the
     /// target account and, with `resumeWork` (its background work stopped with the old process),
-    /// tells it to resume.
+    /// tells it to resume. A restarted chat that waits on one of Claude's questions (first-run
+    /// screens, folder trust, which login to use) is never typed into: `needsYou` says so.
     public func continueMoved(_ request: MoveRequest, resumeWork: Bool) async -> ChatMove.Phase {
         guard let terminal = request.session.herdr else { return .failed("it does not run in a Herdr terminal") }
         do {
             try herdr.restart(conversationId: request.conversationId, cwd: request.cwd, in: terminal)
+        } catch Herdr.Failure.blocked {
+            return .needsYou(question(on: request.target, in: terminal, kind: nil), resumesWork: resumeWork)
         } catch {
             return .failed(error.localizedDescription)
         }
         guard let started = await waitForChat(request.conversationId, on: request.target.id) else {
             return .failed("it did not start again on \(request.target.displayName); check its Herdr terminal")
         }
+        let chatTerminal = started.herdr ?? terminal
+        try? await pause(settle)
+        if let waiting = await waitingOnAQuestion(chatTerminal) {
+            return .needsYou(question(on: request.target, in: chatTerminal, kind: waiting.kind), resumesWork: resumeWork)
+        }
         guard resumeWork else { return .done }
         do {
-            try await pause(settle)
-            try herdr.send(ChatMover.movedMessage, to: started.herdr ?? terminal)
+            try herdr.send(ChatMover.movedMessage, to: chatTerminal)
             return .resumed
+        } catch Herdr.Failure.blocked {
+            return .needsYou(question(on: request.target, in: chatTerminal, kind: nil), resumesWork: true)
         } catch {
             return .workStopped(error.localizedDescription)
+        }
+    }
+
+    /// Continue: after the person answered Claude's question, types `message` into the chat's
+    /// Herdr terminal (unless it still waits on a question).
+    public func continueWaiting(conversationId: String, message: String, profiles: [Profile]) async -> ResumeOutcome {
+        guard let session = sessions().first(where: { $0.conversationId == conversationId && $0.herdr != nil && $0.editor == nil }),
+            let terminal = session.herdr
+        else { return .notReachable }
+        let on = SessionScanner.profileId(for: session, profiles: profiles, caseInsensitive: env.caseInsensitivePaths)
+        let account = profiles.first { $0.id == on } ?? Profile.builtInDefault()
+        do {
+            try herdr.send(message, to: terminal)
+            return .resumed
+        } catch Herdr.Failure.blocked {
+            return .needsYou(question(on: account, in: terminal, kind: herdr.status(of: terminal)?.kind))
+        } catch {
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -88,15 +117,46 @@ public struct HerdrChats {
                 }
                 chatTerminal = started.herdr ?? terminal
                 try await pause(settle)
+                if let waiting = await waitingOnAQuestion(chatTerminal) {
+                    return .needsYou(question(on: target, in: chatTerminal, kind: waiting.kind))
+                }
             }
             try herdr.send(LimitStops.message, to: chatTerminal)
             return .resumed
+        } catch Herdr.Failure.blocked {
+            return .needsYou(question(on: target, in: chatTerminal, kind: herdr.status(of: chatTerminal)?.kind))
         } catch {
             return .failed(error.localizedDescription)
         }
     }
 
     // MARK: Helpers
+
+    /// The terminal's status once its program says what it is doing: a status when it waits on a
+    /// question, nil when it does not (or has not said after five looks, `interval` apart).
+    func waitingOnAQuestion(_ terminal: HerdrTerminal) async -> Herdr.Status? {
+        let looks = max(min(attempts, 5), 1)
+        for look in 0..<looks {
+            if let status = herdr.status(of: terminal) { return status.isWaitingOnAQuestion ? status : nil }
+            if look < looks - 1 { try? await pause(interval) }
+        }
+        return nil
+    }
+
+    /// What the chat waits on, and where, in words for the person.
+    func question(on account: Profile, in terminal: HerdrTerminal, kind: String?) -> String {
+        let what: String
+        if !ClaudeAccountState(env: env).hasCompletedFirstRun(account) {
+            what = "Claude's first-run screens for \(account.displayName), which every account shows once"
+        } else if kind == "permission" {
+            what = "a permission request"
+        } else if kind == "auth" {
+            what = "a sign-in"
+        } else {
+            what = "a question before it continues (such as trusting the folder or which login to use)"
+        }
+        return "\(what), in Herdr terminal \(terminal.id)"
+    }
 
     /// The chat's process once it runs on `profileId`, or nil after `attempts` looks.
     func waitForChat(_ conversationId: String, on profileId: String) async -> RunningSession? {

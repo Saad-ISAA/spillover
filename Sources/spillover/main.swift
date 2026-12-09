@@ -55,6 +55,8 @@ let help = """
       spillover chats check --json            Note chats stopped by a limit; list the ones due now
       spillover chats prepare <id> --json     Ready a due chat to continue on its account
       spillover chats resume <id> --json      Resume a due chat in its Herdr terminal
+      spillover chats continue <id> [--moved] --json
+                                              After you answered Claude in a Herdr chat, continue it
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
                      | move-chats on|off | resume-chats on|off | herdr on|off
                      | cap <id> week|session <pct|none>

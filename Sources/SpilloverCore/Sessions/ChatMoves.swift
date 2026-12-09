@@ -16,6 +16,10 @@ public struct ChatMove: Equatable, Sendable {
         /// The chat was closed before it could be ended; it continues on the new account the
         /// next time it is opened.
         case closed
+        /// Restarted on the new account, but Claude waits for an answer in the chat (what, and
+        /// where) before it continues: nothing was typed into it. `resumesWork`: its background
+        /// work stopped with the move, so Continue should tell it to resume once answered.
+        case needsYou(String, resumesWork: Bool)
         case failed(String)
     }
 
@@ -336,6 +340,11 @@ public struct ChatMover {
             return (.info, "\(name) chat moved to \(target.displayName); its background work stopped with the move\(why.map { " and it could not be resumed (\($0))" } ?? ""). Send it a message (for example \"resume all work\") to continue on \(target.displayName).")
         case .closed:
             return (.info, "The \(name) chat was closed. It continues on \(target.displayName), with its history, when you reopen it.")
+        case .needsYou(let what, let resumesWork):
+            let then = resumesWork
+                ? "then press Continue under Sessions (or send it \"resume all work\") so it resumes its work there"
+                : "then it continues there with your next message"
+            return (.info, "\(name) chat moved to \(target.displayName), but Claude is waiting for your answer: \(what). Open the chat and answer Claude's question; \(then).")
         case .failed(let why):
             return (.error, "Could not move the \(name) chat: \(why)")
         case .waiting, .switching:

@@ -114,11 +114,15 @@ their account ran low).
 `Integrations/Herdr.swift` is the only code that talks to Herdr (herdr-core), through its `hc`
 command: `hc send <terminal> <text>` and, when a chat's terminal ended with it (or its folder's
 path holds a quote, a backslash or a control character, which are never typed into a shell),
-`hc run --bg --cwd <folder> -- <claude> --resume <id>`. It is used only when `hc` is found and the
-person turned it on (`policy herdr on`). `Sessions/HerdrChats.swift` builds on it: a chat moved to
+`hc run --bg --cwd <folder> -- <claude> --resume <id>`, plus `hc get --json <terminal>`, of which
+only the program's own status word is read (whether it waits on a question). It never types into a
+program waiting on a question (`hc send` refuses one, and Spillover never forces it). It is used
+only when `hc` is found and the person turned it on (`policy herdr on`). `Sessions/HerdrChats.swift` builds on it: a chat moved to
 another account, or stopped by a limit on an account that is now full, is ended at a turn
 boundary and started again in its terminal through Spillover's own `claude` (the shim), so the
-launcher routes it and hands its history over; then the resume message is typed in. With Herdr
+launcher routes it and hands its history over; then the resume message is typed in. A restarted
+chat that waits on one of Claude's questions (see `docs/claude-questions.md`) is reported as
+`needsYou` instead, and `chats continue` types the message once the person answered. With Herdr
 on, the launcher starts new chats in Herdr terminals with `--session-id <uuid>`, so they can be
 found later. Chats in editor panels keep their own ways (macOS: Accessibility), and chats in
 neither get the Continue button.

@@ -93,18 +93,20 @@ export interface Session {
 /** `spillover chats resume <conversation-id> --json`. */
 export interface ResumeReport {
   conversationId: string;
-  outcome: "resumed" | "notReachable" | "off" | "notDue" | "failed";
+  outcome: "resumed" | "notReachable" | "off" | "notDue" | "needsYou" | "failed";
   message?: string;
 }
 
 /** `spillover chats move <pid> --json`. */
 export interface MoveReport {
-  outcome: "done" | "resumed" | "workStopped" | "closed" | "failed" | "dropped" | "skipped";
+  outcome: "done" | "resumed" | "workStopped" | "closed" | "needsYou" | "failed" | "dropped" | "skipped";
   notice?: "success" | "info" | "error";
   message?: string;
   conversationId?: string;
   folder?: string;
   targetProfileId?: string;
+  /** needsYou: once answered, Continue (`chats continue <id> --moved`) tells it to resume its work. */
+  continueResumesWork?: boolean;
 }
 
 /** `spillover chats check --json`. */

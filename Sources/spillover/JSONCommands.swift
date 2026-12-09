@@ -34,7 +34,8 @@ extension Commands {
     }
 
     /// Chat moves and resuming after limits: `chats move <pid> [--auto]`, `chats check`,
-    /// `chats prepare <conversation-id>`, `chats resume <conversation-id>`.
+    /// `chats prepare <conversation-id>`, `chats resume <conversation-id>`,
+    /// `chats continue <conversation-id> [--moved]`.
     func chats(_ args: Args) async throws {
         let rest = Array(args.positionals.dropFirst(2))
         switch args.positional(1) {
@@ -42,7 +43,8 @@ extension Commands {
         case "check": try print(frontEnd.resumeCheck())
         case "prepare": try print(frontEnd.prepareResume(rest))
         case "resume": try print(await frontEnd.resumeInHerdr(rest))
-        default: throw FrontEndCommands.UsageError("usage: spillover chats move <pid> [--auto] | check | prepare <conversation-id> | resume <conversation-id> --json")
+        case "continue": try print(await frontEnd.continueInHerdr(rest + (args.flag("moved") ? ["--moved"] : [])))
+        default: throw FrontEndCommands.UsageError("usage: spillover chats move <pid> [--auto] | check | prepare <conversation-id> | resume <conversation-id> | continue <conversation-id> [--moved] --json")
         }
     }
 

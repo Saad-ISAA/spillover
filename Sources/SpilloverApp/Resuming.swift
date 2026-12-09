@@ -73,6 +73,14 @@ extension AppModel {
                 case .resumed:
                     log.recordAttempt(stop, outcome: "resumed")
                     await MainActor.run { self.show(.success, "Resumed the \(name) chat in its Herdr terminal: its limit has reset.") }
+                case .needsYou(let what):
+                    // Tried again later (Claude may be answered by then); the person hears once.
+                    let first = (log.entries()[stop.conversationId]?.tries ?? 0) == 0
+                    _ = log.recordFailedTry(stop, reason: "waiting for an answer in the chat")
+                    if first {
+                        let text = FrontEndCommands.waitingMessage("the \(name) chat", on: profile, what: what)
+                        await MainActor.run { self.show(.info, text) }
+                    }
                 case .failed(let why):
                     if log.recordFailedTry(stop, reason: why) {
                         await MainActor.run { self.show(.error, "Could not resume the \(name) chat in its Herdr terminal: \(why)") }

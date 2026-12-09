@@ -99,7 +99,14 @@
     </div>
     <span class="t-meta c-muted tnum" style="width:90px;text-align:right">{s.startedAt ? fmt.relative(new Date(s.startedAt), app.now) : "–"}</span>
     <div class="row" style="width:170px;justify-content:flex-end">
-      {#if s.state === "matches"}
+      {#if s.conversationId && app.waitingChats[s.conversationId]}
+        {@const waiting = app.waitingChats[s.conversationId]}
+        {#if waiting.resumesWork}
+          <button class="btn-quiet tone-warning" title="Claude is waiting for your answer in this chat's terminal. Open the chat and answer Claude's question, then press Continue: it is told to resume the work the move stopped." onclick={() => app.continueWaiting(s.conversationId!)}>Continue</button>
+        {:else}
+          <Pill text="Answer Claude in the chat" tone="warning" title="Claude is waiting for your answer in this chat's terminal. Open the chat and answer Claude's question; it then continues with your next message." />
+        {/if}
+      {:else if s.state === "matches"}
         <Pill text="As assigned" tone="positive" />
       {:else if s.state === "stale"}
         {@const name = app.account(s.expected)?.name ?? s.expected}

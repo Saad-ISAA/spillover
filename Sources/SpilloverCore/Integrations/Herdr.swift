@@ -17,9 +17,12 @@ public struct HerdrTerminal: Equatable, Sendable, Codable {
 /// alive and can type into them, so a chat running in one can be restarted on another account
 /// and told to resume, the way an editor chat is through its panel.
 ///
-/// Only three commands are used: `hc send <terminal> <text>` (paste and press Enter; hc waits for
-/// a draft the person is typing), and `hc run --bg --cwd <folder> <program> <args>` when the
-/// chat's terminal ended with it (`--` keeps claude's own options away from hc). Nothing is read from a terminal.
+/// Only these commands are used: `hc send <terminal> <text>` (paste and press Enter; hc waits for
+/// a draft the person is typing, and refuses a program that waits on a question: Spillover never
+/// forces it), `hc run --bg --cwd <folder> <program> <args>` when the chat's terminal ended with it
+/// (`--` keeps claude's own options away from hc), and `hc get --json <terminal>`, of which only the
+/// program's own status word is read (whether it waits on a question). Nothing on a terminal's
+/// screen is read.
 public struct Herdr {
     public static let terminalKey = "HC_TERMINAL_ID"
     public static let socketKey = "HC_TERMINAL_SOCKET"
@@ -29,12 +32,16 @@ public struct Herdr {
     public enum Failure: Error, Equatable, LocalizedError {
         case notFound
         case launcherMissing
+        /// The program in the terminal waits on a question (Claude's first-run screens, folder
+        /// trust, which account to use, a permission): hc did not type into it.
+        case blocked
         case failed(String)
 
         public var errorDescription: String? {
             switch self {
             case .notFound: return "Herdr's hc command was not found."
             case .launcherMissing: return "Connect terminals under Setup first: a restarted chat needs Spillover's claude."
+            case .blocked: return "Claude is waiting for an answer in the chat."
             case .failed(let why): return "hc: \(why)"
             }
         }
@@ -85,6 +92,39 @@ public struct Herdr {
         case newTerminal
     }
 
+    /// What the program in a terminal says it is doing (its own OSC 7501 status), as hc reports it.
+    public struct Status: Equatable, Sendable {
+        /// idle, working, done, blocked or error.
+        public let state: String
+        /// For blocked: permission, question or auth, when the program said.
+        public let kind: String?
+
+        public var isWaitingOnAQuestion: Bool { state == "blocked" }
+    }
+
+    /// The program's status in `terminal`, or nil when it has not said (or hc could not tell).
+    public func status(of terminal: HerdrTerminal) -> Status? {
+        guard let out = try? run(["get", "--json", terminal.id], socket: terminal.socket) else { return nil }
+        return Self.parseStatus(out)
+    }
+
+    /// Pure rule (tested): `status.state` and `status.kind` of `hc get --json`; nothing else.
+    static func parseStatus(_ json: String) -> Status? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let status = obj["status"] as? [String: Any], let state = status["state"] as? String, !state.isEmpty
+        else { return nil }
+        return Status(state: state, kind: (status["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// The `kind` of hc's error (`{"error":{"kind":"blocked",…}}` on stderr), when it printed one.
+    static func errorKind(_ stderr: String) -> String? {
+        guard let start = stderr.firstIndex(of: "{"),
+            let obj = (try? JSONSerialization.jsonObject(with: Data(stderr[start...].utf8))) as? [String: Any],
+            let error = obj["error"] as? [String: Any]
+        else { return nil }
+        return error["kind"] as? String
+    }
+
     /// Starts the conversation again, through Spillover's claude so it runs on the folder's
     /// account with its history: typed into `terminal` when its shell is back, else in a new
     /// Herdr terminal in `cwd`.
@@ -123,7 +163,8 @@ public struct Herdr {
         }
     }
 
-    private func run(_ args: [String], socket: String?) throws {
+    @discardableResult
+    private func run(_ args: [String], socket: String?) throws -> String {
         guard let hc = executable() else { throw Failure.notFound }
         var environment = env.processEnv
         // Talk to the core the chat's terminal belongs to, as an outside caller (never as that
@@ -132,8 +173,10 @@ public struct Herdr {
         if let socket { environment[Self.socketKey] = socket } else { environment.removeValue(forKey: Self.socketKey) }
         let result = runner.run(hc, args, env: environment, timeout: 30)
         guard result.succeeded else {
+            if Self.errorKind(result.stderr) == "blocked" { throw Failure.blocked }
             let why = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
             throw Failure.failed(result.timedOut ? "timed out" : Redaction.scrub(why.isEmpty ? "exit \(result.status)" : why))
         }
+        return result.stdout
     }
 }

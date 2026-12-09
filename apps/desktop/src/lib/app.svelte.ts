@@ -71,6 +71,9 @@ class AppState {
   moving = $state<Record<number, string>>({});
   /** Stopped chats whose account has had room long enough to continue now, by conversation id. */
   dueChats = $state<Record<string, true>>({});
+  /** Moved chats that wait on one of Claude's questions in their terminal (conversation id →
+   *  whether Continue should tell them to resume their work once answered). */
+  waitingChats = $state<Record<string, { resumesWork: boolean }>>({});
   /** When each chat (by conversation id) was last tried for a move. */
   private lastMoveTry: Record<string, number> = {};
 
@@ -276,6 +279,10 @@ class AppState {
         const sess = s.sessions.find((x) => x.pid === pid);
         if (!sess || sess.state !== "stale") delete this.moving[pid];
       }
+      // A waiting chat that no longer runs has nothing left to continue.
+      for (const id of Object.keys(this.waitingChats)) {
+        if (!s.sessions.some((x) => x.conversationId === id)) delete this.waitingChats[id];
+      }
       this.updateTray();
       this.autoMoveChats();
     } catch (e) {
@@ -464,7 +471,24 @@ class AppState {
     } else {
       const report = JSON.parse(out.stdout) as MoveReport;
       if (report.notice && report.message) this.show(report.notice, report.message);
+      if (report.outcome === "needsYou" && report.conversationId) {
+        this.waitingChats[report.conversationId] = { resumesWork: report.continueResumesWork ?? false };
+      }
     }
+    await this.refreshState();
+  }
+
+  /** A moved chat whose question the person answered: tells it to resume its work (the core
+   *  types nothing while Claude still waits). */
+  async continueWaiting(conversationId: string) {
+    const waiting = this.waitingChats[conversationId];
+    const args = ["chats", "continue", conversationId, "--json"];
+    if (waiting?.resumesWork) args.splice(3, 0, "--moved");
+    const out = await cli(args);
+    if (!out.ok) return this.show("error", failure(out));
+    const report = JSON.parse(out.stdout) as ResumeReport;
+    if (report.outcome !== "needsYou") delete this.waitingChats[conversationId];
+    if (report.message) this.show(report.outcome === "resumed" ? "success" : report.outcome === "needsYou" ? "info" : "error", report.message);
     await this.refreshState();
   }
 
@@ -493,7 +517,8 @@ class AppState {
         if (!out.ok) continue;
         const report = JSON.parse(out.stdout) as ResumeReport;
         if (report.outcome === "resumed") delete this.dueChats[id];
-        if (report.message) this.show(report.outcome === "resumed" ? "success" : "error", report.message);
+        const tone = report.outcome === "resumed" ? "success" : report.outcome === "needsYou" ? "info" : "error";
+        if (report.message) this.show(tone, report.message);
       }
     } finally {
       this.resuming = false;

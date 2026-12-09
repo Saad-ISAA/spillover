@@ -8,7 +8,9 @@ import XCTest
 final class HerdrTests: XCTestCase {
     /// A sandbox with a fake `hc` that writes each call as one line (arguments separated by
     /// U+001F, then the socket it was given and whether it was told a terminal id), and fails
-    /// `send` to the terminal named in `HC_FAIL_TERMINAL`, as hc does for a finished terminal.
+    /// `send` to the terminal named in `HC_FAIL_TERMINAL`, as hc does for a finished terminal,
+    /// refuses `send` to `HC_BLOCKED_TERMINAL` as hc does for a program waiting on a question, and
+    /// answers `get` with the status in `HC_STATUS` (`state` or `state:kind`), if any.
     /// Kept for the whole test: a sandbox deletes its home when it goes away.
     private var boxes: [Sandbox] = []
 
@@ -19,6 +21,11 @@ final class HerdrTests: XCTestCase {
         try box.write("tools/hc", """
             #!/bin/sh
             if [ "$1" = send ] && [ "$2" = "$HC_FAIL_TERMINAL" ]; then echo "terminal t9 has finished" >&2; exit 3; fi
+            if [ "$1" = send ] && [ "$2" = "$HC_BLOCKED_TERMINAL" ]; then
+              printf '%s\n' '{"error":{"kind":"blocked","message":"blocked"}}' >&2; exit 3; fi
+            if [ "$1" = get ] && [ -n "$HC_STATUS" ]; then
+              state="${HC_STATUS%%:*}"; kind=""; case "$HC_STATUS" in *:*) kind="${HC_STATUS#*:}";; esac
+              printf '{"address":"%s","status":{"state":"%s","kind":"%s"}}\n' "$3" "$state" "$kind"; fi
             { for a in "$@"; do printf '%s\\037' "$a"; done; printf 'socket=%s id=%s\\n' "${HC_TERMINAL_SOCKET:-}" "${HC_TERMINAL_ID:+set}"; } >> "$HC_LOG"
             """, mode: 0o755)
         var env = box.env
@@ -34,13 +41,14 @@ final class HerdrTests: XCTestCase {
         return (box, env, log)
     }
 
-    /// Each recorded call: its arguments, and the socket/id it ran with.
-    private func calls(_ log: URL) -> [(args: [String], tail: String)] {
+    /// Each recorded call: its arguments, and the socket/id it ran with. Status reads
+    /// (`get --json`, which change nothing) are left out unless asked for.
+    private func calls(_ log: URL, includingStatus: Bool = false) -> [(args: [String], tail: String)] {
         ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map { line in
             var parts = line.split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
             let tail = parts.removeLast()
             return (parts, tail)
-        }
+        }.filter { includingStatus || $0.args.first != "get" }
     }
 
     private func session(
@@ -255,6 +263,101 @@ final class HerdrTests: XCTestCase {
             ["send", "t1", Herdr.restartLine(claude: shim, cwd: "/Users/example/app", conversationId: chatID)!],
             ["send", "t1", LimitStops.message],
         ])
+    }
+
+    // MARK: Chats waiting on one of Claude's questions
+
+    func testHcStatusAndRefusalsAreReadFromItsJSONOnly() {
+        XCTAssertEqual(
+            Herdr.parseStatus(#"{"address":"t1","screen":"secret text","status":{"state":"blocked","kind":"question","msg":"x"}}"#),
+            Herdr.Status(state: "blocked", kind: "question"))
+        XCTAssertEqual(Herdr.parseStatus(#"{"status":{"state":"idle"}}"#), Herdr.Status(state: "idle", kind: nil))
+        XCTAssertNil(Herdr.parseStatus(#"{"status":null}"#))
+        XCTAssertNil(Herdr.parseStatus("not json"))
+        XCTAssertEqual(Herdr.errorKind(#"{"error":{"kind":"blocked","message":"blocked"}}"#), "blocked")
+        XCTAssertNil(Herdr.errorKind("terminal t9 has finished"))
+    }
+
+    func testAMovedChatWaitingOnAQuestionIsNotTypedIntoAndNeedsThePerson() async throws {
+        var (_, env, log) = try sandbox()
+        env.processEnv["HC_STATUS"] = "blocked:question"
+        let work = try ProfileStore(env: env).create(displayName: "Work")
+        try Data(#"{"hasCompletedOnboarding":true}"#.utf8).write(to: ClaudeAccountState(env: env).stateFile(for: work))
+        let restarted = session(20, id: chatID, configDir: work.configDir, terminal: "t1")
+        let chats = HerdrChats(env: env, sessions: { [restarted] }, attempts: 1, interval: 0, settle: 0)
+        let request = MoveRequest(session: session(10, id: chatID), conversationId: chatID, cwd: "/Users/example/app",
+                                  source: .builtInDefault(), target: work)
+
+        let phase = await chats.continueMoved(request, resumeWork: true)
+        guard case .needsYou(let what, let resumesWork) = phase else { return XCTFail("\(phase)") }
+        XCTAssertTrue(resumesWork)
+        XCTAssertTrue(what.contains("Herdr terminal t1"), what)
+        XCTAssertTrue(what.contains("trusting the folder"), what)
+        XCTAssertEqual(calls(log).map(\.args.first), ["send"], "only the restart line; nothing typed into the question")
+        XCTAssertEqual(calls(log, includingStatus: true).last?.args, ["get", "--json", "t1"])
+
+        guard case .needsYou(_, false) = await chats.continueMoved(request, resumeWork: false) else {
+            return XCTFail("a move without work to resume is not reported done while Claude waits")
+        }
+        let text = ChatMover.outcomeMessage(phase, target: work, folder: "/Users/example/app")
+        XCTAssertEqual(text?.notice, .info)
+        XCTAssertTrue(text?.text.contains("Open the chat and answer Claude's question") ?? false)
+        XCTAssertTrue(text?.text.contains("Continue") ?? false)
+    }
+
+    func testAnAccountThatNeverRanClaudeIsNamedAsShowingItsFirstRunScreens() async throws {
+        var (_, env, _) = try sandbox()
+        env.processEnv["HC_STATUS"] = "blocked"
+        let team = try ProfileStore(env: env).create(displayName: "Team")
+        let restarted = session(20, id: chatID, configDir: team.configDir, terminal: "t1")
+        let chats = HerdrChats(env: env, sessions: { [restarted] }, attempts: 1, interval: 0, settle: 0)
+        let request = MoveRequest(session: session(10, id: chatID), conversationId: chatID, cwd: "/Users/example/app",
+                                  source: .builtInDefault(), target: team)
+        guard case .needsYou(let what, _) = await chats.continueMoved(request, resumeWork: false) else { return XCTFail() }
+        XCTAssertTrue(what.contains("first-run screens for Team"), what)
+    }
+
+    func testARefusedResumeMessageMeansTheChatNeedsThePerson() async throws {
+        var (_, env, log) = try sandbox()
+        env.processEnv["HC_BLOCKED_TERMINAL"] = "t1"
+        env.processEnv["HC_STATUS"] = "idle"
+        let waiting = session(10, id: chatID)
+        let chats = HerdrChats(env: env, sessions: { [waiting] }, attempts: 1, interval: 0, settle: 0)
+        guard case .needsYou(let what) = await chats.resume(stop(Profile.defaultID), target: .builtInDefault(), profiles: [.builtInDefault()])
+        else { return XCTFail() }
+        XCTAssertTrue(what.contains("t1"))
+
+        // A restart line refused by a waiting program is not retried in a new terminal.
+        let work = try ProfileStore(env: env).create(displayName: "Work")
+        let request = MoveRequest(session: session(10, id: chatID), conversationId: chatID, cwd: "/Users/example/app",
+                                  source: .builtInDefault(), target: work)
+        guard case .needsYou = await chats.continueMoved(request, resumeWork: true) else { return XCTFail() }
+        XCTAssertFalse(calls(log).contains { $0.args.first == "run" })
+    }
+
+    func testContinueTypesOnlyOnceClaudeNoLongerWaits() async throws {
+        var (_, env, log) = try sandbox()
+        env.processEnv["HC_BLOCKED_TERMINAL"] = "t1"
+        let waiting = session(10, id: chatID)
+        let chats = HerdrChats(env: env, sessions: { [waiting] }, attempts: 1, interval: 0, settle: 0)
+        let front = FrontEndCommands(service: AppService(env: env))
+        let still = try await front.continueInHerdr([chatID, "--moved"], herdrChats: chats)
+        XCTAssertEqual(still.outcome, "needsYou")
+        XCTAssertTrue(calls(log).isEmpty)
+
+        env.processEnv["HC_BLOCKED_TERMINAL"] = ""
+        let answered = HerdrChats(env: env, sessions: { [waiting] }, attempts: 1, interval: 0, settle: 0)
+        let done = try await FrontEndCommands(service: AppService(env: env)).continueInHerdr([chatID, "--moved"], herdrChats: answered)
+        XCTAssertEqual(done.outcome, "resumed")
+        XCTAssertEqual(calls(log).map(\.args), [["send", "t1", ChatMover.movedMessage]])
+
+        let gone = HerdrChats(env: env, sessions: { [] }, attempts: 1, interval: 0, settle: 0)
+        let notThere = try await FrontEndCommands(service: AppService(env: env)).continueInHerdr([chatID], herdrChats: gone)
+        XCTAssertEqual(notThere.outcome, "notReachable")
+        do {
+            _ = try await FrontEndCommands(service: AppService(env: env)).continueInHerdr(["../x"], herdrChats: gone)
+            XCTFail("not a conversation id")
+        } catch {}
     }
 
     func testChatsOutsideHerdrAreLeftToTheOtherWays() async throws {

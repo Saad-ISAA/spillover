@@ -6,8 +6,9 @@ import Foundation
 extension FrontEndCommands {
     /// How one move went.
     public struct MoveReport: Encodable, Equatable, Sendable {
-        /// done, resumed, workStopped, closed, failed, dropped (an automatic move whose account has
-        /// room again) or skipped (nothing to do, or the move cannot go ahead: see message).
+        /// done, resumed, workStopped, closed, needsYou (restarted, but Claude waits for an answer
+        /// in the chat: see message), failed, dropped (an automatic move whose account has room
+        /// again) or skipped (nothing to do, or the move cannot go ahead: see message).
         public let outcome: String
         /// success, info or error; nil when there is nothing to show.
         public let notice: String?
@@ -15,6 +16,9 @@ extension FrontEndCommands {
         public let conversationId: String?
         public let folder: String?
         public let targetProfileId: String?
+        /// needsYou only: once the person answered, Continue (`chats continue <id> --moved`) tells
+        /// the chat to resume the background work the move stopped.
+        public var continueResumesWork: Bool? = nil
     }
 
     /// What the resume check found: every stopped chat, and the ones due to continue now.
@@ -138,9 +142,11 @@ extension FrontEndCommands {
             phase = .failed(error.localizedDescription)
         }
         let message = ChatMover.outcomeMessage(phase, target: request.target, folder: request.cwd)
-        return MoveReport(
+        var report = MoveReport(
             outcome: Self.name(phase), notice: message?.notice.rawValue, message: message?.text,
             conversationId: request.conversationId, folder: request.cwd, targetProfileId: request.target.id)
+        if case .needsYou(_, let resumesWork) = phase { report.continueResumesWork = resumesWork }
+        return report
     }
 
     static func name(_ phase: ChatMove.Phase) -> String {
@@ -151,6 +157,7 @@ extension FrontEndCommands {
         case .resumed: return "resumed"
         case .workStopped: return "workStopped"
         case .closed: return "closed"
+        case .needsYou: return "needsYou"
         case .failed: return "failed"
         }
     }
@@ -160,7 +167,8 @@ extension FrontEndCommands {
     public struct ResumeReport: Encodable, Equatable, Sendable {
         public let conversationId: String
         /// resumed, notReachable (not in a Herdr terminal: use Continue), off (resuming chats or
-        /// Herdr is off), notDue or failed.
+        /// Herdr is off), notDue, needsYou (Claude waits for an answer in the chat: see message;
+        /// it is tried again later) or failed.
         public let outcome: String
         public let message: String?
     }
@@ -194,11 +202,53 @@ extension FrontEndCommands {
             log.recordAttempt(due.stop, outcome: "resumed", at: now)
             return ResumeReport(
                 conversationId: id, outcome: "resumed", message: "Resumed \(chat) in its Herdr terminal on \(target.displayName).")
+        case .needsYou(let what):
+            // Counts as a try, so it is tried again (and Continue stays offered) without asking
+            // twice; the person hears about it the first time.
+            let first = (log.entries()[id]?.tries ?? 0) == 0
+            _ = log.recordFailedTry(due.stop, reason: "waiting for an answer in the chat", at: now)
+            return ResumeReport(
+                conversationId: id, outcome: "needsYou",
+                message: first ? Self.waitingMessage(chat, on: target, what: what) : nil)
         case .failed(let why):
             let report = log.recordFailedTry(due.stop, reason: why, at: now)
             return ResumeReport(
                 conversationId: id, outcome: "failed",
                 message: report ? "Could not resume \(chat) after its limit reset: \(why)" : nil)
+        }
+    }
+
+    public static func waitingMessage(_ chat: String, on target: Profile, what: String) -> String {
+        "\(chat.prefix(1).uppercased() + chat.dropFirst()) is on \(target.displayName), but Claude is waiting for your answer: \(what). Open the chat and answer Claude's question, then press Continue."
+    }
+
+    // MARK: chats continue
+
+    /// `chats continue <conversation-id> [--moved]`: after the person answered Claude's question
+    /// in a Herdr terminal, types the resume message there (`--moved`: the one for work a move
+    /// stopped). Never types into a chat that still waits on a question.
+    public func continueInHerdr(_ args: [String], herdrChats: HerdrChats? = nil) async throws -> ResumeReport {
+        let moved = args.contains("--moved")
+        let rest = args.filter { $0 != "--moved" }
+        guard rest.count == 1, let id = ConversationID.valid(rest[0]) else {
+            throw UsageError("usage: spillover chats continue <conversation-id> [--moved] --json")
+        }
+        guard Herdr(env: env).isOn else { return ResumeReport(conversationId: id, outcome: "off", message: nil) }
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let text = moved ? ChatMover.movedMessage : LimitStops.message
+        switch await (herdrChats ?? HerdrChats(env: env)).continueWaiting(conversationId: id, message: text, profiles: profiles) {
+        case .notReachable:
+            return ResumeReport(
+                conversationId: id, outcome: "notReachable",
+                message: "That chat no longer runs in a Herdr terminal. Send it a message to continue.")
+        case .resumed:
+            return ResumeReport(conversationId: id, outcome: "resumed", message: "Told the chat to continue (\"\(text)\").")
+        case .needsYou(let what):
+            return ResumeReport(
+                conversationId: id, outcome: "needsYou",
+                message: "Claude is still waiting for your answer: \(what). Answer it in the chat, then press Continue again.")
+        case .failed(let why):
+            return ResumeReport(conversationId: id, outcome: "failed", message: "Could not continue the chat: \(why)")
         }
     }
 

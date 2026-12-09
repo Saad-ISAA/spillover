@@ -39,3 +39,9 @@ cannot read counts as "not answered").
   when a move ends the chat, when a Herdr chat is restarted on another account after a limit, and
   when Continue gets a stopped chat ready for its account). Every other resume keeps Claude's
   question.
+- **Anything still asked.** A chat in a Herdr terminal that waits on a question is never typed
+  into (`hc send` refuses a waiting program, and Spillover never forces it). After the restart,
+  Spillover reads the terminal's status word (`hc get --json`, nothing on its screen) and reports
+  `needsYou` with what Claude waits on and in which terminal, so the apps say "Open the chat and
+  answer Claude's question" and offer Continue (`chats continue`), which types the resume message
+  only once Claude no longer waits. A limit resume that finds Claude waiting is tried again later.
