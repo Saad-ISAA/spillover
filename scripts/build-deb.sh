@@ -49,7 +49,8 @@ install -m 0755 "$BIN/spillover-launch" "$PKG/usr/bin/spillover-launch"
 install -m 0755 "$APP" "$PKG/usr/bin/spillover-desktop"
 # Release binaries are already stripped by their build profiles; strip again in case a
 # toolchain left symbols behind.
-strip --strip-unneeded --remove-section=.comment --remove-section=.note \
+# Keep the .note sections: they carry the build id and the control-flow protection markings.
+strip --strip-unneeded --remove-section=.comment \
     "$PKG/usr/bin/spillover" "$PKG/usr/bin/spillover-launch" "$PKG/usr/bin/spillover-desktop"
 
 # Icons in the sizes desktop environments ask for, from the one master image.
@@ -73,6 +74,7 @@ Keywords=Claude;account;usage;limits;
 StartupWMClass=spillover-desktop
 EOF
 
+RELEASE_DAY=$(date -u -d "@$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)" +%F)
 cat > "$PKG/usr/share/metainfo/io.github.spillover.metainfo.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
@@ -88,7 +90,7 @@ cat > "$PKG/usr/share/metainfo/io.github.spillover.metainfo.xml" <<EOF
   </description>
   <url type="homepage">https://github.com/Saad-ISAA/spillover</url>
   <releases>
-    <release version="$VERSION"/>
+    <release version="$VERSION" date="$RELEASE_DAY"/>
   </releases>
 </component>
 EOF
@@ -134,7 +136,7 @@ Copyright: 2026 Spillover contributors
  The Inter Project Authors (Inter typeface, embedded)
  The Nunito Project Authors (Nunito typeface, embedded)
  Lucide Contributors (icons, embedded)
-License: MIT and OFL-1.1 and ISC
+License: MIT and OFL-1.1 and ISC and Apache-2.0
 Comment: The Rust crates and npm packages compiled into this program are listed in
  apps/desktop/src-tauri/Cargo.lock and apps/desktop/package-lock.json in the source.
  They are under MIT, Apache-2.0 or compatible permissive licences.
@@ -148,6 +150,11 @@ License: OFL-1.1
  This Font Software is licensed under the SIL Open Font License, Version 1.1.
  The full licence is at https://openfontlicense.org and, on Debian systems, in
  the fonts-inter and fonts-nunito packages' copyright files.
+
+License: Apache-2.0
+ Some Rust crates compiled into spillover-desktop are under the Apache License,
+ Version 2.0. On Debian systems the full text is in
+ /usr/share/common-licenses/Apache-2.0.
 
 License: ISC
  Permission to use, copy, modify, and/or distribute this software for any

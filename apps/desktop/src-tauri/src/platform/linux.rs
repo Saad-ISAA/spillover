@@ -59,7 +59,11 @@ pub fn open_terminal(argv: &[String]) -> Result<(), String> {
 /// Opens the folder (or the folder holding a file) in the file manager.
 pub fn reveal(path: &str) -> Result<(), String> {
     let p = Path::new(path);
-    let folder = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+    let folder = match p.parent() {
+        _ if p.is_dir() => p,
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => p,
+    };
     Command::new("xdg-open")
         .arg(folder)
         .stdout(Stdio::null())

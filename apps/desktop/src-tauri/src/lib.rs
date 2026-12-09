@@ -150,16 +150,22 @@ fn toggle_popover(app: &AppHandle, at: Option<PhysicalPosition<f64>>) {
         .ok()
         .filter(|s| s.width > 1 && s.height > 1)
         .unwrap_or_else(|| tauri::PhysicalSize::new((392.0 * scale) as u32, (640.0 * scale) as u32));
-    if let Ok(Some(monitor)) = w.primary_monitor() {
+    // The monitor that was clicked on (the tray can sit on any screen), else the primary one.
+    let monitor = at
+        .and_then(|p| w.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| w.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         let m = monitor.size();
         let origin = monitor.position();
+        // Keep the panel on that screen; `max` guards a panel larger than the screen.
+        let max_x = (origin.x + m.width as i32 - size.width as i32).max(origin.x);
+        let max_y = (origin.y + m.height as i32 - size.height as i32).max(origin.y);
         let (x, y) = match at {
             Some(p) => (
-                (p.x as i32 - size.width as i32 / 2)
-                    .clamp(origin.x, origin.x + m.width as i32 - size.width as i32),
-                (p.y as i32 + 12).min(origin.y + m.height as i32 - size.height as i32),
+                (p.x as i32 - size.width as i32 / 2).clamp(origin.x, max_x),
+                (p.y as i32 + 12).clamp(origin.y, max_y),
             ),
-            None => (origin.x + m.width as i32 - size.width as i32 - 12, origin.y + 40),
+            None => ((max_x - 12).max(origin.x), origin.y + 40),
         };
         let _ = w.set_position(PhysicalPosition::new(x, y));
     }
