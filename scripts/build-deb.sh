@@ -30,9 +30,10 @@ done
 
 cd "$ROOT"
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
-    # A static Swift standard library, so the binaries do not need a Swift toolchain installed.
+    # Both Swift programs link the Swift runtime dynamically and share one copy of it, installed
+    # privately in /usr/lib/spillover (see below), so no Swift toolchain is needed.
     for product in spillover spillover-launch; do
-        swift build -c release --static-swift-stdlib --product "$product"
+        swift build -c release --product "$product"
     done
     (cd "$DESKTOP" && npm ci && npm run build)
     (cd "$DESKTOP/src-tauri" && cargo build --release --locked --features custom-protocol)
@@ -41,8 +42,8 @@ BIN=$(swift build -c release --show-bin-path)
 APP="$DESKTOP/src-tauri/target/release/spillover-desktop"
 
 rm -rf "$PKG" "$DEB"
-mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/doc/spillover" \
-    "$PKG/usr/share/metainfo"
+mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/lib/spillover" "$PKG/usr/share/applications" \
+    "$PKG/usr/share/doc/spillover" "$PKG/usr/share/metainfo"
 
 install -m 0755 "$BIN/spillover" "$PKG/usr/bin/spillover"
 install -m 0755 "$BIN/spillover-launch" "$PKG/usr/bin/spillover-launch"
@@ -52,6 +53,20 @@ install -m 0755 "$APP" "$PKG/usr/bin/spillover-desktop"
 # Keep the .note sections: they carry the build id and the control-flow protection markings.
 strip --strip-unneeded --remove-section=.comment \
     "$PKG/usr/bin/spillover" "$PKG/usr/bin/spillover-launch" "$PKG/usr/bin/spillover-desktop"
+
+# The Swift runtime both Swift programs share: every library they load from the toolchain, found
+# through the dynamic linker (so indirect ones such as the ICU data come along). The libraries
+# find each other through their own $ORIGIN; the programs look only in /usr/lib/spillover.
+SWIFT_LIBS=$(swift -print-target-info | tr -d '\n' | sed -n 's/.*"runtimeLibraryPaths": *\[ *"\([^"]*\)".*/\1/p')
+[ -n "$SWIFT_LIBS" ] || SWIFT_LIBS=$(dirname "$(command -v swift)")/../lib/swift/linux
+SWIFT_LIBS=$(cd "$SWIFT_LIBS" && pwd -P)
+ldd "$BIN/spillover" "$BIN/spillover-launch" | awk '$3 ~ /^\// {print $3}' | sort -u | while read -r lib; do
+    [ "$(cd "$(dirname "$lib")" && pwd -P)" = "$SWIFT_LIBS" ] || continue
+    install -m 0644 "$lib" "$PKG/usr/lib/spillover/"
+done
+ls "$PKG/usr/lib/spillover"/libswiftCore.so >/dev/null || { echo "The Swift runtime was not found" >&2; exit 1; }
+strip --strip-unneeded --remove-section=.comment "$PKG/usr/lib/spillover"/*.so
+patchelf --set-rpath /usr/lib/spillover "$PKG/usr/bin/spillover" "$PKG/usr/bin/spillover-launch"
 
 # Icons in the sizes desktop environments ask for, from the one master image.
 for size in 16 24 32 48 64 128 256; do
@@ -141,6 +156,22 @@ Comment: The Rust crates and npm packages compiled into this program are listed 
  apps/desktop/src-tauri/Cargo.lock and apps/desktop/package-lock.json in the source.
  They are under MIT, Apache-2.0 or compatible permissive licences.
 
+Files: usr/lib/spillover/*
+Copyright: Apple Inc. and the Swift project authors
+License: Apache-2.0 with Swift Runtime Library Exception
+Comment: The Swift runtime, Foundation and libdispatch, from the Swift toolchain the
+ programs were built with. lib_FoundationICU.so contains ICU, Copyright Unicode, Inc.
+ and others, under the Unicode License v3 (https://www.unicode.org/license.txt).
+
+License: Apache-2.0 with Swift Runtime Library Exception
+ Licensed under the Apache License, Version 2.0, with the Runtime Library
+ Exception: as an exception, if you use this Software to compile your source
+ code and portions of this Software are embedded into the binary product as a
+ result, you may redistribute such product without providing attribution as
+ would otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.
+ On Debian systems the full text of the Apache License is in
+ /usr/share/common-licenses/Apache-2.0.
+
 License: MIT
 EOF
     sed -n '/^Permission/,$p' "$ROOT/LICENSE" | sed 's/^$/./; s/^/ /'
@@ -186,8 +217,10 @@ install -m 0644 "$ROOT/README.md" "$PKG/usr/share/doc/spillover/README.md"
 SHLIBS=$(mktemp -d)
 mkdir -p "$SHLIBS/debian"
 printf 'Source: spillover\n\nPackage: spillover\nArchitecture: any\n' > "$SHLIBS/debian/control"
-DEPENDS=$(cd "$SHLIBS" && dpkg-shlibdeps -O "$PKG/usr/bin/spillover" "$PKG/usr/bin/spillover-launch" \
-    "$PKG/usr/bin/spillover-desktop" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+DEPENDS=$(cd "$SHLIBS" && dpkg-shlibdeps -O -l"$PKG/usr/lib/spillover" "$PKG/usr/bin/spillover" \
+    "$PKG/usr/bin/spillover-launch" "$PKG/usr/bin/spillover-desktop" "$PKG/usr/lib/spillover"/*.so \
+    2>"$SHLIBS/errors" | sed -n 's/^shlibs:Depends=//p')
+[ -n "$DEPENDS" ] || cat "$SHLIBS/errors" >&2
 rm -rf "$SHLIBS"
 [ -n "$DEPENDS" ] || { echo "dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 # The tray icon library is loaded at run time, so it does not show up as a link dependency.

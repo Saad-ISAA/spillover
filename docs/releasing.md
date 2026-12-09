@@ -61,12 +61,13 @@ What it installs:
 
 | Path | What |
 | --- | --- |
-| `/usr/bin/spillover`, `/usr/bin/spillover-launch` | The CLI and launcher, with the Swift standard library linked in statically. |
+| `/usr/bin/spillover`, `/usr/bin/spillover-launch` | The CLI and launcher. They load the Swift runtime only from `/usr/lib/spillover`. |
+| `/usr/lib/spillover/` | One private copy of the Swift runtime and Foundation (with its ICU data) that both share, taken from the toolchain that built them; nothing else uses it. |
 | `/usr/bin/spillover-desktop` | The desktop app (tray icon and main window). |
 | `/usr/share/applications/spillover.desktop` | The menu entry. |
 | `/usr/share/icons/hicolor/*/apps/spillover.png` | Icons from 16 to 256 pixels. |
 | `/usr/share/metainfo/io.github.spillover.metainfo.xml` | Software-centre metadata. |
-| `/usr/share/doc/spillover/` | Copyright (MIT, plus the fonts' and icons' licences), changelogs, README. |
+| `/usr/share/doc/spillover/` | Copyright (MIT, plus the licences of the fonts, icons and Swift runtime), changelogs, README. |
 
 The package has no maintainer scripts. Installing or removing it never touches a home folder, a
 shell file, an editor setting or a Claude configuration: people connect those from the app, and
