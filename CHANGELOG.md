@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.13 (2026-12-09)
+
+- Linux: a desktop app and a `.deb` package. `spillover_0.1.13_amd64.deb` installs the
+  `spillover` command, its launcher and Spillover Desktop: a tray icon with the same panel as the
+  macOS menu bar, and a window with Overview, Accounts, Folders, Sessions, Usage and Setup. It
+  needs Ubuntu 24.04 or Debian 13 or later on x86-64. Install it with
+  `sudo apt install ./spillover_0.1.13_amd64.deb`. The package has no install scripts and never
+  touches your home folder: connect VS Code, your shell or the usage timer from the app's Setup.
+- Moving an open chat to another account and readying chats stopped by a limit now work the same
+  on macOS and Linux. On Linux, a stopped chat shows a Continue button; you then send it a message
+  yourself.
+- New commands for front ends and scripts: `spillover state --json` (everything the app shows in
+  one read), `--json` on `usage`, `doctor`, `route which` and the account commands, and
+  `spillover chats move`, `chats check` and `chats prepare`.
+- macOS: no visible changes. The app now uses the same chat-moving code as the command line. A chat
+  that ignores the first request to stop now gets 5 seconds instead of 1 before the move counts as
+  failed.
+
 ## 0.1.12 (2026-12-09)
 
 - Fixed: MCP servers that need `node`, `npx` or `bun` (for example plugin servers) could stay
