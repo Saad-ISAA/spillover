@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.14"
+let version = "0.1.15"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15 (2026-12-09)
+
+- Linux: logging in to an account from the desktop app (or `spillover profile login`) did nothing:
+  the terminal showed "Your browser will open" and stopped there. The login now runs in the
+  terminal as it should, so its link appears and the browser opens. Logging out had the same
+  problem and is fixed too. macOS is unchanged.
+
 ## 0.1.14 (2026-12-09)
 
 - Herdr: Spillover can now reach chats that run in Herdr terminals, on macOS and Linux. Turn it on
