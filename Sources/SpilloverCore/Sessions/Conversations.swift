@@ -14,6 +14,20 @@ public enum ConversationID {
         return nil
     }
 
+    /// The conversation a running chat holds: the one it resumes, else the id it was started
+    /// with (`--session-id`, which the launcher gives new chats in Herdr terminals).
+    public static func of(args: [String]) -> String? {
+        if let resumed = from(args: args) { return resumed }
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a.hasPrefix("--session-id=") { return valid(String(a.dropFirst("--session-id=".count))) }
+            if a == "--session-id", i + 1 < args.count { return valid(args[i + 1]) }
+            i += 1
+        }
+        return nil
+    }
+
     /// Ids name files, so only plain UUID-like strings are accepted (no separators, no dots).
     public static func valid(_ id: String) -> String? {
         guard (8...64).contains(id.count),

@@ -17,6 +17,8 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
     public let startedAt: Date?
     /// The conversation this process continues (`--resume`), when it says.
     public let conversationId: String?
+    /// The Herdr terminal the process runs in, when it runs in one.
+    public let herdr: HerdrTerminal?
     public var id: Int32 { pid }
 
     /// The editor whose Claude extension started this process (nil for terminal sessions).
@@ -24,7 +26,7 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
 
     public init(
         pid: Int32, executable: String, cwd: String?, configDir: String?, spilloverProfile: String?,
-        startedAt: Date?, conversationId: String? = nil
+        startedAt: Date?, conversationId: String? = nil, herdr: HerdrTerminal? = nil
     ) {
         self.pid = pid
         self.executable = executable
@@ -33,6 +35,7 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
         self.spilloverProfile = spilloverProfile
         self.startedAt = startedAt
         self.conversationId = conversationId
+        self.herdr = herdr
     }
 }
 
@@ -60,12 +63,14 @@ public struct SessionAssessment: Equatable, Sendable, Identifiable {
     public var id: Int32 { session.pid }
 }
 
-/// Lists running Claude processes of the current user and reads exactly two environment
-/// variables from each (`CLAUDE_CONFIG_DIR`, `SPILLOVER_PROFILE`), its working directory, the
+/// Lists running Claude processes of the current user and reads exactly four environment
+/// variables from each (`CLAUDE_CONFIG_DIR`, `SPILLOVER_PROFILE`, and the Herdr terminal's
+/// `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`), its working directory, the
 /// conversation id in its arguments and the few flags in `RunningSession.resumeFlagNames`. Every
 /// other environment variable and argument is discarded while parsing and never stored.
 public struct SessionScanner {
-    static let keptVariables: Set<String> = [ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey]
+    static let keptVariables: Set<String> = Set([ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey])
+        .union(Herdr.keptVariables)
 
     private let env: SBEnvironment
 
@@ -93,7 +98,8 @@ public struct SessionScanner {
             pid: pid, executable: path, cwd: workingDirectory(pid),
             configDir: parsed.env[ProfileEnvironment.configDirKey],
             spilloverProfile: parsed.env[ProfileEnvironment.profileKey],
-            startedAt: info.started, conversationId: ConversationID.from(args: Array(parsed.argv.dropFirst())))
+            startedAt: info.started, conversationId: ConversationID.of(args: Array(parsed.argv.dropFirst())),
+            herdr: Herdr.terminal(in: parsed.env))
     }
 
     /// Compare each running session with today's assignments.

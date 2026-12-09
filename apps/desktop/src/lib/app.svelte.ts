@@ -7,7 +7,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
-  Account, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, Section, SharingItem, StateReport, UsageSummary,
+  Account, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -100,6 +100,15 @@ class AppState {
   }
 
   get linux(): boolean { return this.platform === "linux"; }
+
+  /** Herdr terminals are used: `hc` is found and the person turned it on in Setup. */
+  get herdrOn(): boolean { return !!this.state?.setup.herdr?.found && !!this.state?.setup.herdr?.on; }
+
+  /** Chats stopped by a limit are resumed without a click: on macOS by typing into their editor
+   *  panel, elsewhere in their Herdr terminal. */
+  get resumesAutomatically(): boolean {
+    return !!this.state?.policy.resumeChats && (!this.linux || this.herdrOn);
+  }
 
   /** Terminals are connected: the launcher is in place and the shell block is in the rc file. */
   get terminalsConnected(): boolean {
@@ -466,6 +475,30 @@ class AppState {
     if (!out.ok) return;
     const check = JSON.parse(out.stdout) as ResumeCheck;
     this.dueChats = Object.fromEntries(check.due.map((d) => [d.conversationId, true as const]));
+    if (this.view === "main" && this.state?.policy.resumeChats && this.herdrOn && check.due.length) {
+      await this.resumeInHerdr(check.due.map((d) => d.conversationId));
+    }
+  }
+
+  private resuming = false;
+
+  /** Due chats that run in Herdr terminals are resumed there, one at a time. The others keep
+   *  their Continue button. */
+  private async resumeInHerdr(ids: string[]) {
+    if (this.resuming) return;
+    this.resuming = true;
+    try {
+      for (const id of ids) {
+        const out = await cli(["chats", "resume", id, "--json"]);
+        if (!out.ok) continue;
+        const report = JSON.parse(out.stdout) as ResumeReport;
+        if (report.outcome === "resumed") delete this.dueChats[id];
+        if (report.message) this.show(report.outcome === "resumed" ? "success" : "error", report.message);
+      }
+    } finally {
+      this.resuming = false;
+    }
+    await this.refreshState();
   }
 
   /** Gets a due chat onto its account; its next message then continues it there. */
@@ -481,10 +514,12 @@ class AppState {
   /** Auto folders: moves open chats off an account that ran low. The core picks which chats
    *  qualify; a chat is not tried again for ten minutes. */
   private autoMoveChats() {
-    if (!this.state?.policy.moveOpenChats) return;
+    // Only the main window acts, so the menu's copy never starts the same move twice.
+    if (this.view !== "main" || !this.state?.policy.moveOpenChats) return;
     const now = Date.now();
     for (const s of this.staleSessions) {
-      if (!s.editor || !s.conversationId || s.pid in this.moving) continue;
+      const reachable = !!s.editor || (this.herdrOn && !!s.herdrTerminal);
+      if (!reachable || !s.conversationId || s.pid in this.moving) continue;
       if (now - (this.lastMoveTry[s.conversationId] ?? 0) < 10 * 60_000) continue;
       void this.restartOnAssignedAccount(s.pid, true);
     }
@@ -525,6 +560,10 @@ class AppState {
     return on
       ? this.change(["install", "--shell"], "Terminals connected. Open a new terminal window to apply.")
       : this.change(["uninstall", "--shell"]);
+  }
+
+  setHerdr(on: boolean) {
+    return this.change(["policy", "herdr", on ? "on" : "off"]);
   }
 
   setStatusline(id: string, on: boolean) {

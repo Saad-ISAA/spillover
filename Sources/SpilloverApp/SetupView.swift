@@ -38,6 +38,20 @@ struct SetupView: View {
                 switchLine("Route claude in new terminal windows", isOn: Binding(get: { model.shellConnected }, set: { model.setShell(connected: $0) }))
             }
 
+            if Herdr(env: model.env).isFound {
+                settingRow(
+                    "Herdr",
+                    "Herdr keeps terminals alive and can type into them. With this on, Spillover reaches chats in Herdr terminals through its hc command: it starts them again there on another account, with their history, and types the resume message. No Accessibility permission is needed for these."
+                ) {
+                    switchLine("Move and resume chats in Herdr terminals", isOn: Binding(
+                        get: { model.autoPolicy.herdr },
+                        set: { v in model.updateAutoPolicy { $0.herdr = v } }))
+                    Text("New chats in Herdr terminals get an id when they start, so Spillover can find them later. Chats started before this was on keep their account until you start them again.")
+                        .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             settingRow(
                 "Auto",
                 "Folders set to Auto stay on one account until it reaches the threshold, then switch to the account with the most room (session and week limits both count). Open chats move after their current reply, with their history; one that had background work running is resumed on the new account to pick that work up again."
@@ -275,7 +289,7 @@ private struct AutoSettings: View {
                 set: { model.setResumeChats($0) }))
             .toggleStyle(.switch).controlSize(.small).labelsHidden()
         }
-        Text("In every folder: a minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), and right after Auto moves a chat with background work, Spillover types \"please resume all work\" into that chat in its VS Code window. The chat restarts its own subagents and background tasks. It only types into an idle chat with an empty message box, and waits until you have left the keyboard for a moment.")
+        Text("In every folder: a minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), and right after Auto moves a chat with background work, Spillover types \"please resume all work\" into that chat in its VS Code window (or in its Herdr terminal, with Herdr on). The chat restarts its own subagents and background tasks. It only types into an idle chat with an empty message box, and waits until you have left the keyboard for a moment.")
             .font(TypeScale.meta).foregroundStyle(Ink.faint)
             .fixedSize(horizontal: false, vertical: true)
         if model.autoPolicy.resumeChats && !model.accessibilityAllowed {

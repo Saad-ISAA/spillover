@@ -246,6 +246,8 @@ public struct FrontEndCommands {
             policy.moveOpenChats = try onOff(value)
         case "resume-chats":
             policy.resumeChats = try onOff(value)
+        case "herdr":
+            policy.herdr = try onOff(value)
         case "cap":
             guard arguments.count == 4 else { throw UsageError(capUsage) }
             let id = arguments[1], which = arguments[2], amount = arguments[3]

@@ -47,7 +47,8 @@ extension AppModel {
     /// Auto folders: move open chats off an account that ran low, at their next idle moment.
     func autoMoveChatsIfNeeded() {
         let candidates = ChatMover.automaticCandidates(
-            sessions, policy: autoPolicy, moves: moves, snapshots: snapshots, now: now, resolution: resolution(for:))
+            sessions, policy: autoPolicy, moves: moves, snapshots: snapshots, now: now, resolution: resolution(for:),
+            herdr: Herdr(env: env).isOn)
         for a in candidates { startMove(a, automatic: true) }
     }
 
@@ -98,7 +99,8 @@ extension AppModel {
         let check = ChatMover.check(
             a, automatic: automatic, profiles: profiles, demo: DemoSessions.isActive(env), inProgress: inProgress,
             editorConnected: { self.editorStatus[$0] == .installed },
-            loggedOut: { if case .loggedOut = self.statuses[$0] { return true } else { return false } })
+            loggedOut: { if case .loggedOut = self.statuses[$0] { return true } else { return false } },
+            herdr: Herdr(env: env).isOn)
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
@@ -116,6 +118,9 @@ extension AppModel {
         let env = self.env
         let profiles = self.profiles
         let pid = request.session.pid
+        // A chat in a Herdr terminal is started again there by the core, which can also tell it
+        // to resume its work (no Accessibility needed).
+        let inHerdr = request.session.editor == nil && request.session.herdr != nil
         Task.detached(priority: .userInitiated) {
             do {
                 // With resuming on, no move waits for background work (one asked for in Folders or
@@ -127,7 +132,7 @@ extension AppModel {
                     stillBehind: { await MainActor.run { self.isStillBehind(pid) } },
                     stopsWork: {
                         await MainActor.run {
-                            (self.autoPolicy.resumeChats && ChatSender.isAllowed)
+                            (self.autoPolicy.resumeChats && (inHerdr || ChatSender.isAllowed))
                                 || (automatic && self.autoPolicy.isNearlyOut(self.snapshots[source.id], now: Date()))
                         }
                     },
@@ -137,6 +142,11 @@ extension AppModel {
                     await MainActor.run { self.moves[id] = nil }
                 case .closed:
                     await MainActor.run { self.finishMove(id, .closed, target: target, folder: cwd) }
+                case .ended(let hadBackgroundWork) where inHerdr:
+                    let resumes = await MainActor.run { self.autoPolicy.resumeChats }
+                    var outcome = await HerdrChats(env: env).continueMoved(request, resumeWork: hadBackgroundWork && resumes)
+                    if case .done = outcome, hadBackgroundWork { outcome = .workStopped("resuming chats is off") }
+                    await MainActor.run { self.finishMove(id, outcome, target: target, folder: cwd) }
                 case .ended(let hadBackgroundWork) where hadBackgroundWork:
                     let resumes = await MainActor.run { self.autoPolicy.resumeChats && ChatSender.isAllowed }
                     var why: String? = "resuming chats is off"

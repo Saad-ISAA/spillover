@@ -42,7 +42,53 @@ extension AppModel {
 
     private func resumeStoppedChats(_ due: [(stop: LimitStop, target: String)]) {
         // Demo homes are only looked at, never typed into.
-        guard !due.isEmpty, ChatSender.isAllowed, !DemoSessions.isActive(env) else { return }
+        guard !due.isEmpty, !DemoSessions.isActive(env) else { return }
+        // Chats in Herdr terminals are resumed there by the core; the rest go to their panels.
+        if Herdr(env: env).isOn {
+            resumeInHerdr(due)
+            return
+        }
+        resumeInPanels(due)
+    }
+
+    /// Tries each due chat in its Herdr terminal (in the background); the ones that do not run in
+    /// one are then resumed in their editor panels as before.
+    /// Set while chats are being resumed in Herdr, so the next check does not start them twice.
+    @MainActor private static var resumingInHerdr = false
+
+    private func resumeInHerdr(_ due: [(stop: LimitStop, target: String)]) {
+        guard !Self.resumingInHerdr else { return }
+        Self.resumingInHerdr = true
+        let env = self.env
+        let profiles = self.profiles
+        Task.detached(priority: .utility) {
+            var elsewhere: [(stop: LimitStop, target: String)] = []
+            let log = LimitResumeLog(env: env)
+            for (stop, target) in due {
+                guard let profile = profiles.first(where: { $0.id == target }) else { continue }
+                let name = (stop.cwd as NSString).lastPathComponent
+                switch await HerdrChats(env: env).resume(stop, target: profile, profiles: profiles) {
+                case .notReachable:
+                    elsewhere.append((stop, target))
+                case .resumed:
+                    log.recordAttempt(stop, outcome: "resumed")
+                    await MainActor.run { self.show(.success, "Resumed the \(name) chat in its Herdr terminal: its limit has reset.") }
+                case .failed(let why):
+                    if log.recordFailedTry(stop, reason: why) {
+                        await MainActor.run { self.show(.error, "Could not resume the \(name) chat in its Herdr terminal: \(why)") }
+                    }
+                }
+            }
+            let rest = elsewhere
+            await MainActor.run {
+                Self.resumingInHerdr = false
+                if rest.isEmpty { self.checkStoppedChats() } else { self.resumeInPanels(rest) }
+            }
+        }
+    }
+
+    private func resumeInPanels(_ due: [(stop: LimitStop, target: String)]) {
+        guard !due.isEmpty, ChatSender.isAllowed else { return }
         // Never type while the user is typing: due chats wait for the next quiet refresh.
         guard ChatSender.secondsSinceUserInput >= Self.resumeAfterIdleSeconds else { return }
         let log = LimitResumeLog(env: env)

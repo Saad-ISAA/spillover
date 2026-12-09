@@ -102,10 +102,26 @@ by message id.
 
 `Sessions/SessionScanner.swift` lists the user's own `claude` processes with `proc_listallpids`,
 `proc_pidpath`, `sysctl(KERN_PROCARGS2)` and `proc_pidinfo(PROC_PIDVNODEPATHINFO)`. While parsing a
-process's arguments it keeps exactly two environment variables (`CLAUDE_CONFIG_DIR`,
-`SPILLOVER_PROFILE`) and the conversation id (`--resume`), and discards the rest. Each session is
-compared with today's resolution of its folder to flag sessions that need moving after a
-reassignment (in Auto folders, only when their account ran low).
+process's arguments it keeps exactly four environment variables (`CLAUDE_CONFIG_DIR`,
+`SPILLOVER_PROFILE`, and Herdr's `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`) and the conversation id
+(`--resume`, or `--session-id`), and discards the rest. On Linux the same comes from
+`/proc/<pid>/cmdline` and `/proc/<pid>/environ`. Each session is compared with today's resolution
+of its folder to flag sessions that need moving after a reassignment (in Auto folders, only when
+their account ran low).
+
+## Herdr terminals
+
+`Integrations/Herdr.swift` is the only code that talks to Herdr (herdr-core), through its `hc`
+command: `hc send <terminal> <text>` and, when a chat's terminal ended with it (or its folder's
+path holds a quote, a backslash or a control character, which are never typed into a shell),
+`hc run --bg --cwd <folder> -- <claude> --resume <id>`. It is used only when `hc` is found and the
+person turned it on (`policy herdr on`). `Sessions/HerdrChats.swift` builds on it: a chat moved to
+another account, or stopped by a limit on an account that is now full, is ended at a turn
+boundary and started again in its terminal through Spillover's own `claude` (the shim), so the
+launcher routes it and hands its history over; then the resume message is typed in. With Herdr
+on, the launcher starts new chats in Herdr terminals with `--session-id <uuid>`, so they can be
+found later. Chats in editor panels keep their own ways (macOS: Accessibility), and chats in
+neither get the Continue button.
 
 ## Files written
 

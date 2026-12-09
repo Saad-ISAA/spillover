@@ -146,6 +146,15 @@ public struct LaunchPlanner {
             extraArgs = ["--mcp-config=\(mcp.path)"]
             outcome += "+mcp"
         }
+        // A new chat in a Herdr terminal gets its id from the start, so Spillover can find it later
+        // to resume it after a limit or move it (only with Herdr turned on in Setup).
+        if !bypass, conversation == nil, request.mode == .shellShim,
+            Herdr.terminal(in: request.environment) != nil, Self.startsNewChat(claudeArgs),
+            AutoPolicyStore(env: env).current().herdr
+        {
+            extraArgs.append("--session-id=\(UUID().uuidString.lowercased())")
+            outcome += "+herdr"
+        }
         log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: outcome)
         return .exec(
             LaunchPlan(
@@ -176,6 +185,21 @@ public struct LaunchPlanner {
     /// A chat, as opposed to a command. Editors start chats with options only; any leading word
     /// is a command (`edit-chrome-settings`, `auth`, …). In a terminal a leading word can also be
     /// a prompt, so only the known commands count there.
+    /// An interactive chat started fresh: only options, none that picks or continues a
+    /// conversation, prints and exits, or asks for help or the version. A first word that is not
+    /// an option (a prompt or a command such as `mcp`) is left alone.
+    static func startsNewChat(_ args: [String]) -> Bool {
+        let blocked: Set<String> = ["-c", "--continue", "-r", "--resume", "--session-id", "-p", "--print",
+                                    "-h", "--help", "-v", "--version", "--fork-session", "--from-pr"]
+        for a in args {
+            if a == "--" { break }
+            guard a.hasPrefix("-") else { return false }
+            let name = a.split(separator: "=", maxSplits: 1).first.map(String.init) ?? a
+            if blocked.contains(name) { return false }
+        }
+        return isChat(args, mode: .shellShim)
+    }
+
     static func isChat(_ args: [String], mode: LaunchMode) -> Bool {
         if mode == .editorWrapper, let first = args.first, !first.hasPrefix("-") { return false }
         return SessionScanner.isChat(argv: args)

@@ -59,7 +59,11 @@
         </div>
         <div class="rule"></div>
       {/each}
-      <span class="t-meta c-faint" style="padding-top:8px">{app.platform === "macos" && app.state?.policy.resumeChats ? "Spillover sends each chat a resume message in its own panel a minute after its account has room again." : "Once a stopped chat's account has room again, Continue gets it onto that account; then send it a message to continue."}</span>
+      <span class="t-meta c-faint" style="padding-top:8px">{app.platform === "macos" && app.state?.policy.resumeChats
+            ? "Spillover sends each chat a resume message in its own panel a minute after its account has room again."
+            : app.resumesAutomatically
+              ? "Chats in Herdr terminals are resumed there a minute after their account has room again. For other chats, Continue gets them onto that account; then send a message."
+              : "Once a stopped chat's account has room again, Continue gets it onto that account; then send it a message to continue."}</span>
     </div>
   {/if}
 
@@ -103,6 +107,8 @@
           <Pill text="Moving after this reply" tone="data" />
         {:else if s.editor && s.conversationId}
           <button class="btn-quiet tone-warning" title="Waits for the current reply and any background tasks to finish, then this chat continues on {name} with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
+        {:else if s.herdrTerminal && s.conversationId && app.herdrOn}
+          <button class="btn-quiet tone-warning" title="Waits for the current reply, then starts this chat again in its Herdr terminal on {name}, with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
         {:else}
           <Pill text="Restart for {name}" tone="warning" title="A terminal chat: start it again (claude -r) to switch." />
         {/if}

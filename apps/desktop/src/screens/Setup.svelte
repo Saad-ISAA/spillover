@@ -44,6 +44,10 @@
 
   {@render settingRow("Auto", "Folders set to Auto stay on one account until it reaches the threshold, then switch to the account with the most room (session and week limits both count).", auto)}
 
+  {#if setup?.herdr?.found}
+    {@render settingRow("Herdr", "Herdr keeps terminals alive and can type into them. With this on, Spillover reaches chats in Herdr terminals through its hc command: it starts them again there on another account, with their history, and types the resume message.", herdr)}
+  {/if}
+
   {#if setup?.usageTimer !== undefined}
     {@render settingRow("Background refresh", "Keeps every account's limits fresh while this window is closed, the way /usage does. No message is sent.", timer)}
   {/if}
@@ -194,12 +198,22 @@
     <Segmented options={[{ value: 80, title: "80%" }, { value: 90, title: "90%" }, { value: 95, title: "95%" }]} value={Math.round(policy?.threshold ?? 90)} onchange={(v) => app.setPolicy("threshold", String(v))} />
   </div>
   <span class="t-meta c-faint">When picking the next account, Auto also skips one forecast to run out within {Math.round(policy?.runOutMinutes ?? 30)} minutes.</span>
-  {#if !linux}
-    {@render switchLine("Move open chats automatically", policy?.moveOpenChats ?? false, (on) => app.setPolicy("move-chats", on ? "on" : "off"))}
-    <span class="t-meta c-faint">A moved chat stays in its panel; its next message runs on the new account.</span>
-  {:else}
-    <span class="t-meta c-faint">Moving open chats and resuming chats stopped by a limit need the macOS app for now. On Linux, new chats in an Auto folder start on the account with the most room.</span>
-  {/if}
+  {@render switchLine("Move open chats automatically", policy?.moveOpenChats ?? false, (on) => app.setPolicy("move-chats", on ? "on" : "off"))}
+  <span class="t-meta c-faint">{linux
+    ? "A chat in a Herdr terminal is started again there on the new account, with its history. A chat in an editor panel stays in its panel; its next message runs on the new account."
+    : "A moved chat stays in its panel; its next message runs on the new account."}</span>
+  <div class="rule"></div>
+  {@render switchLine("Resume chats automatically", policy?.resumeChats ?? false, (on) => app.setPolicy("resume-chats", on ? "on" : "off"))}
+  <span class="t-meta c-faint">{linux
+    ? "A minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), Spillover types \"please resume all work\" into the chat, if it runs in a Herdr terminal (turn on Herdr below). Other chats get a Continue button under Sessions."
+    : "A minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), Spillover types \"please resume all work\" into that chat in its VS Code window, or in its Herdr terminal."}</span>
+{/snippet}
+
+{#snippet herdr()}
+  {@render switchLine("Move and resume chats in Herdr terminals", setup?.herdr?.on ?? false, (on) => app.setHerdr(on))}
+  <span class="t-meta c-faint">{app.terminalsConnected
+    ? "New chats in Herdr terminals get an id when they start, so Spillover can find them later. Chats started before this was on keep their account until you start them again."
+    : "Connect terminals above too: a chat started again on another account runs through Spillover's claude."}</span>
 {/snippet}
 
 {#snippet timer()}

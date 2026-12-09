@@ -122,6 +122,7 @@ was removed).
 | `startedAt` | When it started. |
 | `conversationId` | The chat it belongs to, when known. |
 | `actualProfileId` | The account it is running on. |
+| `herdrTerminal` | The Herdr terminal it runs in (`t7`), when it runs in one. |
 | `state` | `matches` (on the assigned account), `stale` (the folder now uses another account: `expected` names it), `refusedNow` (the folder would now be refused), `unknownAccount` (started with a configuration folder that is not a Spillover account), or `background` (a short helper run in a temporary folder). |
 
 ### Setup
@@ -130,8 +131,9 @@ was removed).
 `otherWrapper` with `otherWrapper` naming it, or `notFound`), and when the Claude extension was
 checked, `extensionVersion` and `contract` (`ok`, `extensionNotFound`, `wrapperSettingMissing`,
 `wrapperScopeChanged`). Also `launcherInstalled`, `shellConnected`, `shellFiles` (the shell files
-the terminal block goes in, shortened with `~`) and, on Linux only, `usageTimer` (whether the
-background limits refresh is installed).
+the terminal block goes in, shortened with `~`), `herdr` (`found`: Herdr's `hc` command is on
+the PATH or in `~/.local/bin`; `on`: Spillover's use of it is turned on) and, on Linux only,
+`usageTimer` (whether the background limits refresh is installed).
 
 ### Policy
 
@@ -174,7 +176,7 @@ changes this list.
 | Remove an assignment | `spillover route unset <folder>` |
 | Folders without an assignment | `spillover policy unassigned default`, `auto` or an account id |
 | Auto threshold, order | `spillover policy threshold <50-100>`, `spillover policy order <id,id,...>` |
-| Moving and resuming chats | `spillover policy move-chats on/off`, `spillover policy resume-chats on/off` |
+| Moving and resuming chats | `spillover policy move-chats on/off`, `spillover policy resume-chats on/off`, `spillover policy herdr on/off` |
 | Caps | `spillover policy cap <id> week/session <percent or none>` |
 | Connect or disconnect an editor | `spillover install --editor <id> [--force]` (`--force` replaces another tool's wrapper, restored on disconnect), `spillover uninstall --editor <id>` |
 | Terminals | `spillover install --shell`, `spillover uninstall --shell` |
@@ -195,6 +197,7 @@ stopped, or whose limit reset, continues with the next message the user sends.
 
 | Command | What it does and prints |
 | --- | --- |
-| `spillover chats move <pid> [--auto] --json` | Moves the chat with this pid to the account its folder now uses. It waits for the chat's current reply (and any background task it started) to end, up to six hours, copies the conversation to the new account and ends the chat's process; its next message starts it on the new account with its history. `--auto` is for Auto folders: it does nothing unless moving open chats is on, the folder is set to Auto and the new account has room, and it is dropped if the old account gets room again meanwhile. Prints `outcome` (`done`, `workStopped`, `closed`, `failed`, `dropped` or `skipped`), and when there is something to show `notice` (`success`, `info`, `error`) and `message`, plus `conversationId`, `folder` and `targetProfileId` when known. |
+| `spillover chats move <pid> [--auto] --json` | Moves the chat with this pid to the account its folder now uses. It waits for the chat's current reply (and any background task it started) to end, up to six hours, copies the conversation to the new account and ends the chat's process; its next message starts it on the new account with its history. `--auto` is for Auto folders: it does nothing unless moving open chats is on, the folder is set to Auto and the new account has room, and it is dropped if the old account gets room again meanwhile. Prints `outcome` (`done`, `workStopped`, `closed`, `failed`, `dropped` or `skipped`), and when there is something to show `notice` (`success`, `info`, `error`) and `message`, plus `conversationId`, `folder` and `targetProfileId` when known. A chat in a Herdr terminal (with Herdr on) is started again in its terminal on the new account, and, when its background work stopped and resuming chats is on, told to resume it. |
 | `spillover chats check --json` | Notes since when each stopped chat's account has room (in the resume log, so each stop is acted on once) and prints `stoppedChats` (as in `state`) and `due`: `conversationId`, `title`, `cwd` and `targetProfileId` of each chat to continue now. |
 | `spillover chats prepare <conversation-id> --json` | For a stopped chat: ends its process if it still runs on another account than the one it continues on, and records the attempt. Prints `conversationId`, `targetProfileId`, `outcome` (`ready`: send the chat a message to continue; or `failed`) and `message`. |
+| `spillover chats resume <conversation-id> --json` | For a due stopped chat that runs in a Herdr terminal, with resuming chats and Herdr both on: types the resume message into its terminal. When it runs on another account than the one it continues on, it is ended first and started again in its terminal (or a new Herdr terminal, if its own ended with it) through Spillover's claude, with its history. Prints `conversationId`, `outcome` (`resumed`, `notReachable` when it does not run in a Herdr terminal, `off`, `notDue` or `failed`) and `message`. The attempt is recorded, so a stop is resumed once. |

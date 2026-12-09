@@ -54,8 +54,10 @@ let help = """
                                               Move a chat to its folder's account after its turn
       spillover chats check --json            Note chats stopped by a limit; list the ones due now
       spillover chats prepare <id> --json     Ready a due chat to continue on its account
+      spillover chats resume <id> --json      Resume a due chat in its Herdr terminal
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
-                     | move-chats on|off | resume-chats on|off | cap <id> week|session <pct|none>
+                     | move-chats on|off | resume-chats on|off | herdr on|off
+                     | cap <id> week|session <pct|none>
 
     Emergency: SPILLOVER_BYPASS=1 runs Claude without routing.
     """ + platformHelp

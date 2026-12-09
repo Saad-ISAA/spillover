@@ -123,6 +123,8 @@ public struct StateReport: Encodable, Sendable {
         public let state: String
         /// For stale: the account the folder uses now.
         public let expected: String?
+        /// The Herdr terminal the chat runs in (`t7`), when it runs in one.
+        public let herdrTerminal: String?
     }
 
     /// Chats grouped by the folder that decides their account (an editor window, roughly).
@@ -163,6 +165,14 @@ public struct StateReport: Encodable, Sendable {
         public let shellFiles: [String]
         /// Linux: the systemd user timer that refreshes limits is installed (nil elsewhere).
         public let usageTimer: Bool?
+        /// Herdr terminals: whether its `hc` command is found, and whether the person turned
+        /// Spillover's use of it on.
+        public let herdr: HerdrState
+    }
+
+    public struct HerdrState: Encodable, Sendable {
+        public let found: Bool
+        public let on: Bool
     }
 
     public struct Policy: Encodable, Sendable {
@@ -351,7 +361,8 @@ extension StateReport {
         }
         return Session(
             pid: a.session.pid, cwd: a.session.cwd, editor: a.session.editor?.rawValue, startedAt: a.session.startedAt,
-            conversationId: a.session.conversationId, actualProfileId: a.actualProfileId, state: state, expected: expected)
+            conversationId: a.session.conversationId, actualProfileId: a.actualProfileId, state: state, expected: expected,
+            herdrTerminal: a.session.herdr?.id)
     }
 
     /// Chats grouped by the folder that decides their account (the assigned folder, or the chat's
@@ -418,7 +429,8 @@ extension StateReport {
             editors: editors, launcherInstalled: shim.isLauncherInstalled,
             shellConnected: rc.contains(where: RCFile.hasBlock(at:)),
             shellFiles: rc.map { $0.path.hasPrefix(home + "/") ? "~" + $0.path.dropFirst(home.count) : $0.path },
-            usageTimer: timer)
+            usageTimer: timer,
+            herdr: HerdrState(found: Herdr(env: env).isFound, on: AutoPolicyStore(env: env).current().herdr))
     }
 
     /// Read-only: what the resume log knows about each chat stopped by a limit or paused at a cap.

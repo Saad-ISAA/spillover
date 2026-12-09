@@ -111,13 +111,25 @@ public struct ChatMover {
     /// silent when they cannot go ahead; a move the user asked for says why.
     public static func check(
         _ assessment: SessionAssessment, automatic: Bool, profiles: [Profile], demo: Bool, inProgress: Bool,
-        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool
+        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool = false
     ) -> Check {
         guard !demo else { return .skip }
         guard case .stale(let expectedID) = assessment.state,
             let target = profiles.first(where: { $0.id == expectedID })
         else { return .skip }
         let session = assessment.session
+        // A chat in a Herdr terminal (with Herdr on) is restarted in its terminal by Spillover.
+        if herdr, session.editor == nil, session.herdr != nil, let cwd = session.cwd {
+            guard let id = session.conversationId else {
+                return automatic ? .skip : .info("This chat started before Herdr was turned on in Setup, so Spillover cannot find its history. Start it again to switch account (claude -r continues the last one).")
+            }
+            if inProgress { return .skip }
+            if loggedOut(target.id) {
+                return automatic ? .skip : .error("\(target.displayName) is not logged in. Log in under Accounts first.")
+            }
+            guard let source = assessment.actualProfileId.flatMap({ s in profiles.first { $0.id == s } }) else { return .skip }
+            return .start(MoveRequest(session: session, conversationId: id, cwd: cwd, source: source, target: target))
+        }
         guard let cwd = session.cwd, let editor = session.editor else {
             return automatic ? .skip : .info("Terminal chats keep their account until you start them again (claude -r continues the last one).")
         }
@@ -140,11 +152,12 @@ public struct ChatMover {
     /// Auto folders: the open chats to move off an account that ran low, at their next idle moment.
     public static func automaticCandidates(
         _ sessions: [SessionAssessment], policy: AutoPolicy, moves: [String: ChatMove],
-        snapshots: [String: UsageSnapshot], now: Date, resolution: (String) -> Resolution
+        snapshots: [String: UsageSnapshot], now: Date, resolution: (String) -> Resolution, herdr: Bool = false
     ) -> [SessionAssessment] {
         guard policy.moveOpenChats else { return [] }
         return sessions.filter { a in
-            guard case .stale(let expected) = a.state, let cwd = a.session.cwd, a.session.editor != nil,
+            guard case .stale(let expected) = a.state, let cwd = a.session.cwd,
+                a.session.editor != nil || (herdr && a.session.herdr != nil),
                 let id = a.session.conversationId, moves[id]?.blocksAutomaticRetry(now: now) != true,
                 case .routed(_, let route) = resolution(cwd), route.profileId == Profile.autoID,
                 // Never move a chat onto an account that has no room either.

@@ -24,6 +24,9 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
     /// that stopped its background work, and once a limit it stopped on has reset. Applies to every
     /// folder. Off until the user turns it on (it needs the Accessibility permission).
     public var resumeChats = false
+    /// Reach chats running in Herdr terminals (herdr-core) through its `hc` command: restart them
+    /// there on another account and type the resume message. Off until the user turns it on.
+    public var herdr = false
     /// Caps the user set per account (account id → cap). An account at a cap counts as full
     /// until that window resets.
     public var caps: [String: AccountCap] = [:]
@@ -33,7 +36,8 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
 
     public init(
         order: [String] = [], threshold: Double = 90, runOutMinutes: Double = 30, moveOpenChats: Bool = true,
-        unavailable: [String] = [], resumeChats: Bool = false, caps: [String: AccountCap] = [:], unassigned: String? = nil
+        unavailable: [String] = [], resumeChats: Bool = false, caps: [String: AccountCap] = [:], unassigned: String? = nil,
+        herdr: Bool = false
     ) {
         self.order = order
         self.threshold = threshold
@@ -43,10 +47,11 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         self.resumeChats = resumeChats
         self.caps = caps
         self.unassigned = unassigned
+        self.herdr = herdr
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps, unassigned
+        case version, order, threshold, runOutMinutes, moveOpenChats, unavailable, resumeChats, caps, unassigned, herdr
     }
 
     public init(from decoder: Decoder) throws {
@@ -60,6 +65,7 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         resumeChats = try c.decodeIfPresent(Bool.self, forKey: .resumeChats) ?? false
         caps = try c.decodeIfPresent([String: AccountCap].self, forKey: .caps) ?? [:]
         unassigned = try c.decodeIfPresent(String.self, forKey: .unassigned)
+        herdr = try c.decodeIfPresent(Bool.self, forKey: .herdr) ?? false
     }
 
     /// The window of the account behind `snapshot` that has reached the cap the user set, if any.

@@ -46,7 +46,7 @@ extension FrontEndCommands {
     public func moveChat(
         _ args: [String], poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600, confirmAttempts: Int = 20,
         editorConnected: ((Editor) -> Bool)? = nil, loggedOut: @escaping (String) -> Bool = { _ in false },
-        now: Date = Date()
+        herdrChats: HerdrChats? = nil, now: Date = Date()
     ) async throws -> MoveReport {
         let automatic = args.contains("--auto")
         let rest = args.filter { $0 != "--auto" }
@@ -60,12 +60,13 @@ extension FrontEndCommands {
                 conversationId: nil, folder: nil, targetProfileId: nil)
         }
         let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let herdrOn = Herdr(env: env).isOn
         // An automatic move is only for chats in Auto folders whose new account has room, with
         // moving open chats turned on.
         if automatic {
             let candidates = ChatMover.automaticCandidates(
                 [assessment], policy: AutoPolicyStore(env: env).current(), moves: [:],
-                snapshots: service.usageSnapshots(), now: now, resolution: { service.resolve(folder: $0) })
+                snapshots: service.usageSnapshots(), now: now, resolution: { service.resolve(folder: $0) }, herdr: herdrOn)
             if candidates.isEmpty {
                 return MoveReport(
                     outcome: "skipped", notice: nil, message: nil, conversationId: assessment.session.conversationId,
@@ -76,7 +77,7 @@ extension FrontEndCommands {
         let connected = editorConnected ?? { installer.status(of: $0) == .installed }
         let check = ChatMover.check(
             assessment, automatic: automatic, profiles: profiles, demo: DemoSessionsFile.isActive(env),
-            inProgress: false, editorConnected: connected, loggedOut: loggedOut)
+            inProgress: false, editorConnected: connected, loggedOut: loggedOut, herdr: herdrOn)
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
@@ -94,6 +95,9 @@ extension FrontEndCommands {
         let env = self.env
         let policy = AutoPolicyStore(env: env).current()
         let sourceSnapshot = service.usageSnapshots()[request.source.id]
+        // A chat in a Herdr terminal can be told to resume its work after the switch.
+        let inHerdr = herdrOn && request.session.editor == nil && request.session.herdr != nil
+        let tellsToResume = inHerdr && policy.resumeChats
         let phase: ChatMove.Phase
         do {
             let ending = try await ChatMover(env: env).perform(
@@ -104,9 +108,10 @@ extension FrontEndCommands {
                     if case .stale = a.state { return true }
                     return false
                 },
-                // Nothing here can tell the chat to resume its work, so only an automatic move whose
-                // account is about to stop working goes ahead while background work runs.
-                stopsWork: { automatic && policy.isNearlyOut(sourceSnapshot, now: Date()) },
+                // Only a chat that can be told to resume its work (in a Herdr terminal, with
+                // resuming on), or an automatic move whose account is about to stop working, goes
+                // ahead while background work runs.
+                stopsWork: { tellsToResume || (automatic && policy.isNearlyOut(sourceSnapshot, now: Date())) },
                 switching: {}, poll: poll, maxWait: maxWait)
             switch ending {
             case .dropped:
@@ -115,6 +120,14 @@ extension FrontEndCommands {
                     folder: request.cwd, targetProfileId: request.target.id)
             case .closed:
                 phase = .closed
+            case .ended(let hadBackgroundWork) where inHerdr:
+                let chats = herdrChats ?? HerdrChats(env: env)
+                let restarted = await chats.continueMoved(request, resumeWork: hadBackgroundWork && tellsToResume)
+                if case .done = restarted, hadBackgroundWork {
+                    phase = .workStopped("resuming chats is off")
+                } else {
+                    phase = restarted
+                }
             case .ended(let hadBackgroundWork):
                 phase = hadBackgroundWork
                     ? .workStopped(nil)
@@ -139,6 +152,53 @@ extension FrontEndCommands {
         case .workStopped: return "workStopped"
         case .closed: return "closed"
         case .failed: return "failed"
+        }
+    }
+
+    // MARK: chats resume
+
+    public struct ResumeReport: Encodable, Equatable, Sendable {
+        public let conversationId: String
+        /// resumed, notReachable (not in a Herdr terminal: use Continue), off (resuming chats or
+        /// Herdr is off), notDue or failed.
+        public let outcome: String
+        public let message: String?
+    }
+
+    /// `chats resume <conversation-id>`: a due chat that runs in a Herdr terminal is resumed there
+    /// (restarted on its account first when it runs on another one). The attempt is recorded, so
+    /// the chat is not resumed twice for one stop.
+    public func resumeInHerdr(_ args: [String], herdrChats: HerdrChats? = nil, now: Date = Date()) async throws -> ResumeReport {
+        guard args.count == 1, let id = ConversationID.valid(args[0]) else {
+            throw UsageError("usage: spillover chats resume <conversation-id> --json")
+        }
+        let policy = AutoPolicyStore(env: env).current()
+        guard policy.resumeChats, Herdr(env: env).isOn else {
+            return ResumeReport(conversationId: id, outcome: "off", message: nil)
+        }
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let found = ChatResumes(env: env).scan(
+            profiles: profiles, snapshots: service.usageSnapshots(), caps: policy.caps, record: false, now: now)
+        guard let due = found.due.first(where: { $0.stop.conversationId == id }),
+            let target = profiles.first(where: { $0.id == due.target })
+        else {
+            return ResumeReport(conversationId: id, outcome: "notDue", message: nil)
+        }
+        let name = (due.stop.cwd as NSString).lastPathComponent
+        let chat = due.stop.title.map { "“\($0)” (\(name))" } ?? "the \(name) chat"
+        let log = LimitResumeLog(env: env)
+        switch await (herdrChats ?? HerdrChats(env: env)).resume(due.stop, target: target, profiles: profiles) {
+        case .notReachable:
+            return ResumeReport(conversationId: id, outcome: "notReachable", message: nil)
+        case .resumed:
+            log.recordAttempt(due.stop, outcome: "resumed", at: now)
+            return ResumeReport(
+                conversationId: id, outcome: "resumed", message: "Resumed \(chat) in its Herdr terminal on \(target.displayName).")
+        case .failed(let why):
+            let report = log.recordFailedTry(due.stop, reason: why, at: now)
+            return ResumeReport(
+                conversationId: id, outcome: "failed",
+                message: report ? "Could not resume \(chat) after its limit reset: \(why)" : nil)
         }
     }
 

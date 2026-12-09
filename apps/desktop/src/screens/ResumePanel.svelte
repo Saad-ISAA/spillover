@@ -23,8 +23,9 @@
   const linux = $derived(app.platform !== "macos");
   const footnote = $derived.by(() => {
     const parts: string[] = [];
-    if (linux) parts.push("Resuming chats automatically needs the macOS app for now: on Linux, use Continue under Sessions once a chat is due, then send it a message.");
-    else if (!app.state?.policy.resumeChats) parts.push("Turn on Resume chats automatically under Setup to continue chats stopped by a limit when their account has room.");
+    if (!app.state?.policy.resumeChats) parts.push("Turn on Resume chats automatically under Setup to continue chats stopped by a limit when their account has room.");
+    else if (linux && !app.herdrOn) parts.push("On Linux, chats resume by themselves in Herdr terminals: turn on Herdr under Setup. Until then, use Continue under Sessions once a chat is due.");
+    else if (linux) parts.push("Chats in Herdr terminals resume by themselves. Other chats get a Continue button under Sessions once they are due.");
     if (leftAlone > 0) parts.push(`${fmt.plural(leftAlone, "older stopped chat")} left as ${leftAlone === 1 ? "it is" : "they are"}.`);
     return parts.join(" ");
   });
@@ -34,7 +35,7 @@
   <SectionHeader title="Auto resume" large>
     {#snippet trailing()}
       <div class="row" style="gap:10px">
-        {#if linux || !app.state?.policy.resumeChats}<Pill text="Off" />{:else}<Pill text="On" tone="positive" />{/if}
+        {#if !app.resumesAutomatically}<Pill text="Off" />{:else}<Pill text="On" tone="positive" />{/if}
         <button class="btn-link" onclick={() => (app.section = "sessions")}>Sessions</button>
       </div>
     {/snippet}

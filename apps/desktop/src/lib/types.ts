@@ -86,6 +86,15 @@ export interface Session {
   actualProfileId?: string;
   state: SessionStateName;
   expected?: string;
+  /** The Herdr terminal the chat runs in (`t7`), when it runs in one. */
+  herdrTerminal?: string;
+}
+
+/** `spillover chats resume <conversation-id> --json`. */
+export interface ResumeReport {
+  conversationId: string;
+  outcome: "resumed" | "notReachable" | "off" | "notDue" | "failed";
+  message?: string;
 }
 
 /** `spillover chats move <pid> --json`. */
@@ -132,6 +141,8 @@ export interface SetupState {
   shellConnected: boolean;
   shellFiles: string[];
   usageTimer?: boolean;
+  /** Herdr terminals: `hc` found, and Spillover's use of it turned on. */
+  herdr?: { found: boolean; on: boolean };
 }
 
 export interface Policy {
