@@ -2,20 +2,6 @@ import AppKit
 import Foundation
 import SpilloverCore
 
-/// A chat stopped by a usage limit, as the Sessions list shows it.
-struct StoppedChat: Identifiable, Equatable {
-    let stop: LimitStop
-    let entry: LimitResumeLog.Entry
-    /// The account the chat will continue on (its own, or Auto's pick); nil when its folder is refused.
-    let targetProfileId: String?
-    /// When Spillover expects to resume it, while its account has no room yet.
-    let expected: Date?
-    /// Paused by Spillover at a cap the user set, rather than stopped by Claude at a limit.
-    let pausedAtCap: Bool
-
-    var id: String { stop.conversationId }
-}
-
 /// Resuming chats in their own panel: after Auto moved a chat whose background work stopped with
 /// the move, and once a usage limit a chat stopped on has reset (plus a minute's grace). Spillover
 /// keeps its own list of stopped chats and acts once per stop; it only types into a chat that is
@@ -34,42 +20,9 @@ extension AppModel {
         let snapshots = self.snapshots
         let caps = self.autoPolicy.caps
         Task.detached(priority: .utility) {
-            let resolver = Resolver(env: env)
-            let log = LimitResumeLog(env: env)
-            let history = UsageHistory(env: env)
-            var list: [StoppedChat] = []
-            var due: [(stop: LimitStop, target: String)] = []
-            // Chats Claude stopped at a limit, and chats Spillover paused at a cap (the later stop
-            // of a chat wins).
-            let paused = CapPauses(env: env).stops(profiles: profiles)
-            var byChat: [String: (LimitStop, Bool)] = [:]
-            for stop in LimitStops(env: env).scan(profiles: profiles) { byChat[stop.conversationId] = (stop, false) }
-            for stop in paused where (byChat[stop.conversationId]?.0.stoppedAt ?? .distantPast) < stop.stoppedAt {
-                byChat[stop.conversationId] = (stop, true)
-            }
-            for (stop, pausedAtCap) in byChat.values.sorted(by: { $0.0.stoppedAt < $1.0.stoppedAt }) {
-                var target: String?
-                switch resolver.resolve(cwd: stop.cwd, preferring: stop.profileId, record: false) {
-                case .routed(let p, _): target = p.id
-                case .unrouted: target = Profile.defaultID
-                case .refused: target = nil
-                }
-                let snapshot = target.flatMap { snapshots[$0] }
-                let cap = target.flatMap { caps[$0] }
-                let room = target.flatMap {
-                    LimitStops.roomSince(snapshot, history: history.load(profileId: $0), after: stop.stoppedAt, cap: cap)
-                }
-                let entry = log.note(stop, roomSince: room)
-                list.append(
-                    StoppedChat(
-                        stop: stop, entry: entry, targetProfileId: target,
-                        expected: entry.roomSince.map { $0.addingTimeInterval(LimitStops.grace) }
-                            ?? LimitStops.expectedResume(snapshot, cap: cap),
-                        pausedAtCap: pausedAtCap))
-                if LimitResumeLog.isDue(entry), let target { due.append((stop, target)) }
-            }
-            let found = list
-            let ready = due
+            let scan = ChatResumes(env: env).scan(profiles: profiles, snapshots: snapshots, caps: caps, record: true)
+            let found = scan.chats
+            let ready = scan.due.map { (stop: $0.stop, target: $0.target) }
             await MainActor.run {
                 self.stoppedChats = found
                 self.lastStoppedCheck = Date()
@@ -121,26 +74,7 @@ extension AppModel {
     /// through the launcher, on that account and with its history. Chats started without an id in
     /// their arguments cannot be matched to a process and are left as they are.
     private func restartElsewhere(_ stop: LimitStop, on target: String) throws {
-        let running = SessionScanner(env: env).scan().filter { $0.conversationId == stop.conversationId }
-        for session in running {
-            let on = SessionScanner.profileId(for: session, profiles: profiles, caseInsensitive: env.caseInsensitivePaths)
-            guard on != target else { continue }
-            do {
-                try SessionControl.end(session)
-            } catch SessionControl.EndError.notTheSameSession {
-                continue  // it ended by itself meanwhile
-            }
-            var waited = 0
-            while SessionControl.isRunning(session.pid) && waited < 25 {
-                Thread.sleep(forTimeInterval: 0.2)
-                waited += 1
-            }
-            if SessionControl.isRunning(session.pid) {
-                try? SessionControl.end(session, force: true)
-                Thread.sleep(forTimeInterval: 1)
-            }
-            guard !SessionControl.isRunning(session.pid) else { throw ResumeFailure.stillOnOldAccount }
-        }
+        try ChatResumes(env: env).endElsewhere(stop, target: target, profiles: profiles)
     }
 
     /// The message went out; the chat's transcript shows within a few seconds whether it took.
@@ -148,13 +82,7 @@ extension AppModel {
         let env = self.env
         let profiles = self.profiles
         Task.detached(priority: .utility) {
-            var resumed = false
-            for _ in 0..<12 where !resumed {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                let newest = ConversationStore(env: env).holders(id: stop.conversationId, cwd: stop.cwd, among: profiles).first
-                resumed = newest.map { LimitStops.wasResumed(stop, transcript: $0.file) } ?? false
-            }
-            let took = resumed
+            let took = await ChatResumes(env: env).confirmResumed(stop, profiles: profiles)
             await MainActor.run {
                 let name = Fmt.folderName(stop.cwd)
                 if took {
@@ -192,15 +120,5 @@ extension AppModel {
         }
     }
 
-    nonisolated static let movedMessage = "The account switched. Please resume all work."
-}
-
-enum ResumeFailure: Error, LocalizedError {
-    case stillOnOldAccount
-
-    var errorDescription: String? {
-        switch self {
-        case .stillOnOldAccount: return "its chat kept running on the account that hit the limit."
-        }
-    }
+    nonisolated static var movedMessage: String { ChatMover.movedMessage }
 }

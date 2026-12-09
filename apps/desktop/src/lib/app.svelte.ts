@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
-  Account, HealthCheck, Login, Resolution, Section, SharingItem, StateReport, UsageSummary,
+  Account, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, Section, SharingItem, StateReport, UsageSummary,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -54,6 +54,10 @@ class AppState {
   platform = $state("linux");
   /** Chats being moved, by pid: the target account. */
   moving = $state<Record<number, string>>({});
+  /** Stopped chats whose account has had room long enough to continue now, by conversation id. */
+  dueChats = $state<Record<string, true>>({});
+  /** When each chat (by conversation id) was last tried for a move. */
+  private lastMoveTry: Record<string, number> = {};
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticks = 0;
@@ -110,6 +114,7 @@ class AppState {
       this.now = new Date();
       this.ticks += 1;
       void this.refreshState();
+      void this.checkStoppedChats();
       if (this.ticks % 10 === 0) void this.refreshLogins();
       if (this.ticks % 20 === 0 && !this.scanning) void this.scanUsage();
     }, 30_000);
@@ -119,6 +124,7 @@ class AppState {
 
   async refreshAll() {
     await this.refreshState();
+    void this.checkStoppedChats();
     void this.refreshLogins();
     void this.scanUsage();
   }
@@ -135,6 +141,7 @@ class AppState {
         if (!sess || sess.state !== "stale") delete this.moving[pid];
       }
       this.updateTray();
+      this.autoMoveChats();
     } catch (e) {
       this.loadError = (e as Error).message;
     }
@@ -300,14 +307,55 @@ class AppState {
     return this.change(["policy", "unassigned", target ?? "default"]);
   }
 
-  /** A chat still on its old account. Moving open chats needs the macOS app for now. */
-  restartOnAssignedAccount(pid: number) {
+  /** A chat still on its old account: moved once its current reply ends (the core decides
+   *  whether it can be, and says why not). */
+  async restartOnAssignedAccount(pid: number, automatic = false) {
     const s = this.state?.sessions.find((x) => x.pid === pid);
-    if (!s) return;
-    if (!s.editor) {
-      return this.show("info", "Terminal chats keep their account until you start them again (claude -r continues the last one).");
+    if (!s || pid in this.moving) return;
+    this.moving[pid] = s.expected ?? "";
+    const args = ["chats", "move", String(pid), "--json"];
+    if (automatic) args.push("--auto");
+    const out = await cli(args);
+    delete this.moving[pid];
+    if (s.conversationId) this.lastMoveTry[s.conversationId] = Date.now();
+    if (!out.ok) {
+      if (!automatic) this.show("error", failure(out));
+    } else {
+      const report = JSON.parse(out.stdout) as MoveReport;
+      if (report.notice && report.message) this.show(report.notice, report.message);
     }
-    this.show("info", `Reload the ${fmt.folderName(s.cwd ?? "")} window instead: its chats restart on the new account with their history.`);
+    await this.refreshState();
+  }
+
+  /** Notes since when each stopped chat's account has room (the core keeps that in its resume
+   *  log) and which chats can continue now. */
+  async checkStoppedChats() {
+    const out = await cli(["chats", "check", "--json"]);
+    if (!out.ok) return;
+    const check = JSON.parse(out.stdout) as ResumeCheck;
+    this.dueChats = Object.fromEntries(check.due.map((d) => [d.conversationId, true as const]));
+  }
+
+  /** Gets a due chat onto its account; its next message then continues it there. */
+  async prepareResume(conversationId: string) {
+    const out = await cli(["chats", "prepare", conversationId, "--json"]);
+    if (!out.ok) return this.show("error", failure(out));
+    const report = JSON.parse(out.stdout) as PrepareReport;
+    this.show(report.outcome === "ready" ? "success" : "error", report.message);
+    await this.checkStoppedChats();
+    await this.refreshState();
+  }
+
+  /** Auto folders: moves open chats off an account that ran low. The core picks which chats
+   *  qualify; a chat is not tried again for ten minutes. */
+  private autoMoveChats() {
+    if (!this.state?.policy.moveOpenChats) return;
+    const now = Date.now();
+    for (const s of this.staleSessions) {
+      if (!s.editor || !s.conversationId || s.pid in this.moving) continue;
+      if (now - (this.lastMoveTry[s.conversationId] ?? 0) < 10 * 60_000) continue;
+      void this.restartOnAssignedAccount(s.pid, true);
+    }
   }
 
   async chooseFolder(): Promise<string | undefined> {

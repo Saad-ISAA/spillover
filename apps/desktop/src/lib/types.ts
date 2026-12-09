@@ -88,6 +88,30 @@ export interface Session {
   expected?: string;
 }
 
+/** `spillover chats move <pid> --json`. */
+export interface MoveReport {
+  outcome: "done" | "resumed" | "workStopped" | "closed" | "failed" | "dropped" | "skipped";
+  notice?: "success" | "info" | "error";
+  message?: string;
+  conversationId?: string;
+  folder?: string;
+  targetProfileId?: string;
+}
+
+/** `spillover chats check --json`. */
+export interface ResumeCheck {
+  stoppedChats: StoppedChat[];
+  due: { conversationId: string; title?: string; cwd: string; targetProfileId: string }[];
+}
+
+/** `spillover chats prepare <id> --json`. */
+export interface PrepareReport {
+  conversationId: string;
+  targetProfileId: string;
+  outcome: "ready" | "failed";
+  message: string;
+}
+
 export interface OpenWindow {
   folder: string;
   pids: number[];

@@ -31,6 +31,18 @@ extension Commands {
         try print(frontEnd.sharing(profileId: args.positional(2)))
     }
 
+    /// Chat moves and resuming after limits: `chats move <pid> [--auto]`, `chats check`,
+    /// `chats prepare <conversation-id>`.
+    func chats(_ args: Args) async throws {
+        let rest = Array(args.positionals.dropFirst(2))
+        switch args.positional(1) {
+        case "move": try print(await frontEnd.moveChat(rest + (args.flag("auto") ? ["--auto"] : [])))
+        case "check": try print(frontEnd.resumeCheck())
+        case "prepare": try print(frontEnd.prepareResume(rest))
+        default: throw FrontEndCommands.UsageError("usage: spillover chats move <pid> [--auto] | check | prepare <conversation-id> --json")
+        }
+    }
+
     func whichJSON(folder: String) throws {
         try print(frontEnd.which(folder: folder))
     }

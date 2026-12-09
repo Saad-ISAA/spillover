@@ -102,7 +102,7 @@
     {/if}
   </div>
 
-  <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open keep theirs until they restart (reload the editor window). Switching a folder to Auto keeps it on the account it uses now until that account is full.</span>
+  <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open move to it after their current reply. Switching a folder to Auto keeps it on the account it uses now until that account is full.</span>
 </Page>
 
 {#snippet folderRow(path: string, isAssigned: boolean)}

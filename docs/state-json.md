@@ -184,3 +184,15 @@ changes this list.
 
 Every change keeps a backup of the file it edits and can be undone with the matching
 `uninstall` command.
+
+## Moving chats and resuming after limits
+
+The logic is in the core; the macOS app calls it directly and other front ends through these
+commands. Typing into a chat's panel needs the macOS app: elsewhere a chat whose background work
+stopped, or whose limit reset, continues with the next message the user sends.
+
+| Command | What it does and prints |
+| --- | --- |
+| `spillover chats move <pid> [--auto] --json` | Moves the chat with this pid to the account its folder now uses. It waits for the chat's current reply (and any background task it started) to end, up to six hours, copies the conversation to the new account and ends the chat's process; its next message starts it on the new account with its history. `--auto` is for Auto folders: it does nothing unless moving open chats is on, the folder is set to Auto and the new account has room, and it is dropped if the old account gets room again meanwhile. Prints `outcome` (`done`, `workStopped`, `closed`, `failed`, `dropped` or `skipped`), and when there is something to show `notice` (`success`, `info`, `error`) and `message`, plus `conversationId`, `folder` and `targetProfileId` when known. |
+| `spillover chats check --json` | Notes since when each stopped chat's account has room (in the resume log, so each stop is acted on once) and prints `stoppedChats` (as in `state`) and `due`: `conversationId`, `title`, `cwd` and `targetProfileId` of each chat to continue now. |
+| `spillover chats prepare <conversation-id> --json` | For a stopped chat: ends its process if it still runs on another account than the one it continues on, and records the attempt. Prints `conversationId`, `targetProfileId`, `outcome` (`ready`: send the chat a message to continue; or `failed`) and `message`. |

@@ -47,6 +47,10 @@ let help = """
       spillover log [N]                       Recent launch decisions
       spillover open <folder> [--editor code] Open a folder in an editor
       spillover state --json                  Everything the desktop app shows, as JSON
+      spillover chats move <pid> [--auto] --json
+                                              Move a chat to its folder's account after its turn
+      spillover chats check --json            Note chats stopped by a limit; list the ones due now
+      spillover chats prepare <id> --json     Ready a due chat to continue on its account
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
                      | move-chats on|off | resume-chats on|off | cap <id> week|session <pct|none>
 
@@ -83,6 +87,8 @@ do {
         commands.sessions(args)
     case "stopped":
         commands.stopped()
+    case "chats":
+        try await commands.chats(args)
     case "sync-history":
         commands.syncHistory()
     case "statusline":

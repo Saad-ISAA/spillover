@@ -23,7 +23,7 @@
   const linux = $derived(app.platform !== "macos");
   const footnote = $derived.by(() => {
     const parts: string[] = [];
-    if (linux) parts.push("Resuming chats automatically needs the macOS app for now: on Linux, send a stopped chat a message to continue.");
+    if (linux) parts.push("Resuming chats automatically needs the macOS app for now: on Linux, use Continue under Sessions once a chat is due, then send it a message.");
     else if (!app.state?.policy.resumeChats) parts.push("Turn on Resume chats automatically under Setup to continue chats stopped by a limit when their account has room.");
     if (leftAlone > 0) parts.push(`${fmt.plural(leftAlone, "older stopped chat")} left as ${leftAlone === 1 ? "it is" : "they are"}.`);
     return parts.join(" ");

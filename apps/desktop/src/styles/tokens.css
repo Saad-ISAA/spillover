@@ -161,6 +161,7 @@ button { font: inherit; color: inherit; }
 .btn-quiet:disabled { opacity: 0.45; }
 .btn-quiet.tone-warning { color: var(--warning); }
 .btn-quiet.tone-negative { color: var(--negative); }
+.btn-quiet.tone-positive { color: var(--positive); }
 
 .btn-link {
   font-size: var(--t-meta); font-weight: 500; color: var(--data);

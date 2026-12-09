@@ -49,11 +49,17 @@
           </div>
           <span class="t-body c-muted truncate" style="width:150px">{app.account(chat.targetProfileId)?.name ?? "–"}</span>
           <span class="t-meta c-muted tnum" style="width:110px;text-align:right">{chat.pausedAtCap ? "paused" : "stopped"} {fmt.moment(new Date(chat.stoppedAt), app.now)}</span>
-          <div class="row" style="width:170px;justify-content:flex-end"><ResumeStatePill {chat} /></div>
+          <div class="row" style="width:170px;justify-content:flex-end">
+            {#if app.platform !== "macos" && app.dueChats[chat.conversationId] && chat.targetProfileId}
+              <button class="btn-quiet tone-positive" title="Its account has room again. Gets the chat onto {app.account(chat.targetProfileId)?.name ?? chat.targetProfileId}; then send it a message to continue." onclick={() => app.prepareResume(chat.conversationId)}>Continue</button>
+            {:else}
+              <ResumeStatePill {chat} />
+            {/if}
+          </div>
         </div>
         <div class="rule"></div>
       {/each}
-      <span class="t-meta c-faint" style="padding-top:8px">{app.platform === "macos" && app.state?.policy.resumeChats ? "Spillover sends each chat a resume message in its own panel a minute after its account has room again." : "Send a stopped chat a message to continue it once its account has room again."}</span>
+      <span class="t-meta c-faint" style="padding-top:8px">{app.platform === "macos" && app.state?.policy.resumeChats ? "Spillover sends each chat a resume message in its own panel a minute after its account has room again." : "Once a stopped chat's account has room again, Continue gets it onto that account; then send it a message to continue."}</span>
     </div>
   {/if}
 
@@ -93,8 +99,10 @@
         <Pill text="As assigned" tone="positive" />
       {:else if s.state === "stale"}
         {@const name = app.account(s.expected)?.name ?? s.expected}
-        {#if s.editor && s.conversationId}
-          <button class="btn-quiet tone-warning" title="Reload this editor window: the chat continues on {name} with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
+        {#if s.pid in app.moving}
+          <Pill text="Moving after this reply" tone="data" />
+        {:else if s.editor && s.conversationId}
+          <button class="btn-quiet tone-warning" title="Waits for the current reply and any background tasks to finish, then this chat continues on {name} with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
         {:else}
           <Pill text="Restart for {name}" tone="warning" title="A terminal chat: start it again (claude -r) to switch." />
         {/if}

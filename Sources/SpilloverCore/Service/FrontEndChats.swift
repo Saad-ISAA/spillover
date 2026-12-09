@@ -1,0 +1,194 @@
+import Foundation
+
+/// Chat moves and resuming after limits, for front ends that drive them through the `spillover`
+/// command (`spillover chats …`). Typing into a chat's panel is not available there: a chat whose
+/// background work stopped, or whose limit reset, continues with the next message the user sends.
+extension FrontEndCommands {
+    /// How one move went.
+    public struct MoveReport: Encodable, Equatable, Sendable {
+        /// done, resumed, workStopped, closed, failed, dropped (an automatic move whose account has
+        /// room again) or skipped (nothing to do, or the move cannot go ahead: see message).
+        public let outcome: String
+        /// success, info or error; nil when there is nothing to show.
+        public let notice: String?
+        public let message: String?
+        public let conversationId: String?
+        public let folder: String?
+        public let targetProfileId: String?
+    }
+
+    /// What the resume check found: every stopped chat, and the ones due to continue now.
+    public struct ResumeCheck: Encodable, Sendable {
+        public struct Due: Encodable, Equatable, Sendable {
+            public let conversationId: String
+            public let title: String?
+            public let cwd: String
+            public let targetProfileId: String
+        }
+        public let stoppedChats: [StateReport.StoppedChat]
+        public let due: [Due]
+    }
+
+    /// The outcome of getting a stopped chat ready to continue on its account.
+    public struct PrepareReport: Encodable, Equatable, Sendable {
+        public let conversationId: String
+        public let targetProfileId: String
+        /// ready (send the chat a message to continue) or failed.
+        public let outcome: String
+        public let message: String
+    }
+
+    // MARK: chats move
+
+    /// `chats move <pid> [--auto]`: moves the chat with this pid to the account its folder now uses,
+    /// waiting for its turn to end. `editorConnected` and `loggedOut` default to what this machine
+    /// shows; tests pass their own.
+    public func moveChat(
+        _ args: [String], poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600, confirmAttempts: Int = 20,
+        editorConnected: ((Editor) -> Bool)? = nil, loggedOut: @escaping (String) -> Bool = { _ in false },
+        now: Date = Date()
+    ) async throws -> MoveReport {
+        let automatic = args.contains("--auto")
+        let rest = args.filter { $0 != "--auto" }
+        guard rest.count == 1, let pid = Int32(rest[0]), pid > 0 else {
+            throw UsageError("usage: spillover chats move <pid> [--auto] --json")
+        }
+        let scanner = SessionScanner(env: env)
+        guard let assessment = scanner.assess(scanner.scan()).first(where: { $0.session.pid == pid }) else {
+            return MoveReport(
+                outcome: "skipped", notice: "info", message: "No Claude chat runs with pid \(pid).",
+                conversationId: nil, folder: nil, targetProfileId: nil)
+        }
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        // An automatic move is only for chats in Auto folders whose new account has room, with
+        // moving open chats turned on.
+        if automatic {
+            let candidates = ChatMover.automaticCandidates(
+                [assessment], policy: AutoPolicyStore(env: env).current(), moves: [:],
+                snapshots: service.usageSnapshots(), now: now, resolution: { service.resolve(folder: $0) })
+            if candidates.isEmpty {
+                return MoveReport(
+                    outcome: "skipped", notice: nil, message: nil, conversationId: assessment.session.conversationId,
+                    folder: assessment.session.cwd, targetProfileId: nil)
+            }
+        }
+        let installer = VSCodeInstaller(env: env)
+        let connected = editorConnected ?? { installer.status(of: $0) == .installed }
+        let check = ChatMover.check(
+            assessment, automatic: automatic, profiles: profiles, demo: DemoSessionsFile.isActive(env),
+            inProgress: false, editorConnected: connected, loggedOut: loggedOut)
+        let request: MoveRequest
+        switch check {
+        case .start(let r): request = r
+        case .skip:
+            return MoveReport(
+                outcome: "skipped", notice: nil, message: nil, conversationId: assessment.session.conversationId,
+                folder: assessment.session.cwd, targetProfileId: nil)
+        case .info(let text), .error(let text):
+            let notice = { if case .info = check { return "info" } else { return "error" } }()
+            return MoveReport(
+                outcome: "skipped", notice: notice, message: text, conversationId: assessment.session.conversationId,
+                folder: assessment.session.cwd, targetProfileId: nil)
+        }
+
+        let env = self.env
+        let policy = AutoPolicyStore(env: env).current()
+        let sourceSnapshot = service.usageSnapshots()[request.source.id]
+        let phase: ChatMove.Phase
+        do {
+            let ending = try await ChatMover(env: env).perform(
+                request, automatic: automatic, profiles: profiles,
+                stillBehind: {
+                    let s = SessionScanner(env: env)
+                    guard let a = s.assess(s.scan()).first(where: { $0.session.pid == pid }) else { return true }
+                    if case .stale = a.state { return true }
+                    return false
+                },
+                // Nothing here can tell the chat to resume its work, so only an automatic move whose
+                // account is about to stop working goes ahead while background work runs.
+                stopsWork: { automatic && policy.isNearlyOut(sourceSnapshot, now: Date()) },
+                switching: {}, poll: poll, maxWait: maxWait)
+            switch ending {
+            case .dropped:
+                return MoveReport(
+                    outcome: "dropped", notice: nil, message: nil, conversationId: request.conversationId,
+                    folder: request.cwd, targetProfileId: request.target.id)
+            case .closed:
+                phase = .closed
+            case .ended(let hadBackgroundWork):
+                phase = hadBackgroundWork
+                    ? .workStopped(nil)
+                    : await ChatMover.confirmAccount(
+                        conversationId: request.conversationId, on: request.target, env: env, attempts: confirmAttempts)
+            }
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+        let message = ChatMover.outcomeMessage(phase, target: request.target, folder: request.cwd)
+        return MoveReport(
+            outcome: Self.name(phase), notice: message?.notice.rawValue, message: message?.text,
+            conversationId: request.conversationId, folder: request.cwd, targetProfileId: request.target.id)
+    }
+
+    static func name(_ phase: ChatMove.Phase) -> String {
+        switch phase {
+        case .waiting: return "waiting"
+        case .switching: return "switching"
+        case .done: return "done"
+        case .resumed: return "resumed"
+        case .workStopped: return "workStopped"
+        case .closed: return "closed"
+        case .failed: return "failed"
+        }
+    }
+
+    // MARK: chats check / prepare
+
+    /// `chats check`: finds chats stopped by a limit or paused at a cap, notes since when each
+    /// one's account has room (in the resume log), and lists the ones due to continue now.
+    public func resumeCheck(now: Date = Date()) -> ResumeCheck {
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let policy = AutoPolicyStore(env: env).current()
+        let found = ChatResumes(env: env).scan(
+            profiles: profiles, snapshots: service.usageSnapshots(), caps: policy.caps, record: true, now: now)
+        return ResumeCheck(
+            stoppedChats: found.chats.map { StateReport.row($0, now: now) },
+            due: found.due.map {
+                ResumeCheck.Due(conversationId: $0.stop.conversationId, title: $0.stop.title, cwd: $0.stop.cwd, targetProfileId: $0.target)
+            })
+    }
+
+    /// `chats prepare <conversation-id>`: a due chat whose process still runs on the account that
+    /// stopped it is ended, so the next message the user sends starts it on its account. The
+    /// attempt is recorded, so the chat is not offered again for this stop.
+    public func prepareResume(_ args: [String], now: Date = Date()) throws -> PrepareReport {
+        guard args.count == 1, let id = ConversationID.valid(args[0]) else {
+            throw UsageError("usage: spillover chats prepare <conversation-id> --json")
+        }
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let policy = AutoPolicyStore(env: env).current()
+        let resumes = ChatResumes(env: env)
+        let found = resumes.scan(
+            profiles: profiles, snapshots: service.usageSnapshots(), caps: policy.caps, record: false, now: now)
+        guard let chat = found.chats.first(where: { $0.stop.conversationId == id }) else {
+            throw FrontEndCommands.UsageError("No stopped chat has the id \(id).")
+        }
+        guard let target = chat.targetProfileId else {
+            return PrepareReport(
+                conversationId: id, targetProfileId: "", outcome: "failed",
+                message: "Its folder's account cannot be used right now (see Folders).")
+        }
+        let log = LimitResumeLog(env: env)
+        do {
+            try resumes.endElsewhere(chat.stop, target: target, profiles: profiles)
+            log.recordAttempt(chat.stop, outcome: "ready", at: now)
+            return PrepareReport(
+                conversationId: id, targetProfileId: target, outcome: "ready",
+                message: "Send the chat a message (for example \"\(LimitStops.message)\") to continue on \(target).")
+        } catch {
+            _ = log.recordFailedTry(chat.stop, reason: error.localizedDescription, at: now)
+            return PrepareReport(
+                conversationId: id, targetProfileId: target, outcome: "failed", message: error.localizedDescription)
+        }
+    }
+}

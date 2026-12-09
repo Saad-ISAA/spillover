@@ -425,36 +425,17 @@ extension StateReport {
     static func stoppedChats(
         env: SBEnvironment, profiles: [Profile], snapshots: [String: UsageSnapshot], policy: AutoPolicy, now: Date
     ) -> [StoppedChat] {
-        let resolver = Resolver(env: env)
-        let history = UsageHistory(env: env)
-        let log = LimitResumeLog(env: env).entries()
-        var byChat: [String: (LimitStop, Bool)] = [:]
-        for stop in LimitStops(env: env).scan(profiles: profiles, now: now) { byChat[stop.conversationId] = (stop, false) }
-        for stop in CapPauses(env: env).stops(profiles: profiles, now: now)
-        where (byChat[stop.conversationId]?.0.stoppedAt ?? .distantPast) < stop.stoppedAt {
-            byChat[stop.conversationId] = (stop, true)
-        }
-        return byChat.values.sorted { $0.0.stoppedAt < $1.0.stoppedAt }.map { stop, paused in
-            var target: String?
-            switch resolver.resolve(cwd: stop.cwd, preferring: stop.profileId, record: false) {
-            case .routed(let p, _): target = p.id
-            case .unrouted: target = Profile.defaultID
-            case .refused: target = nil
-            }
-            let snapshot = target.flatMap { snapshots[$0] }
-            let cap = target.flatMap { policy.caps[$0] }
-            let room = target.flatMap {
-                LimitStops.roomSince(snapshot, history: history.load(profileId: $0), after: stop.stoppedAt, cap: cap)
-            }
-            var entry = log[stop.conversationId] ?? LimitResumeLog.Entry(stoppedAt: stop.stoppedAt, roomSince: room)
-            if entry.roomSince == nil { entry.roomSince = room }
-            return StoppedChat(
-                conversationId: stop.conversationId, title: stop.title, cwd: stop.cwd, stoppedAt: stop.stoppedAt,
-                profileId: stop.profileId, targetProfileId: target, pausedAtCap: paused,
-                expected: entry.roomSince.map { $0.addingTimeInterval(LimitStops.grace) }
-                    ?? LimitStops.expectedResume(snapshot, now: now, cap: cap),
-                roomSince: entry.roomSince, attemptedAt: entry.attemptedAt, outcome: entry.outcome, tries: entry.tries,
-                retrying: entry.isRetrying, missed: LimitResumeLog.isMissed(entry, now: now))
-        }
+        ChatResumes(env: env).scan(profiles: profiles, snapshots: snapshots, caps: policy.caps, record: false, now: now)
+            .chats.map { row($0, now: now) }
+    }
+
+    /// One stopped chat as the JSON contract shows it.
+    static func row(_ c: SpilloverCore.StoppedChat, now: Date) -> StoppedChat {
+        StoppedChat(
+            conversationId: c.stop.conversationId, title: c.stop.title, cwd: c.stop.cwd,
+            stoppedAt: c.stop.stoppedAt, profileId: c.stop.profileId, targetProfileId: c.targetProfileId,
+            pausedAtCap: c.pausedAtCap, expected: c.expected, roomSince: c.entry.roomSince,
+            attemptedAt: c.entry.attemptedAt, outcome: c.entry.outcome, tries: c.entry.tries,
+            retrying: c.entry.isRetrying, missed: LimitResumeLog.isMissed(c.entry, now: now))
     }
 }
