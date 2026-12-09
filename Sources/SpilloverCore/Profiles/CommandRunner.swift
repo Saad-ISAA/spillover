@@ -138,7 +138,25 @@ public struct SystemCommandRunner: CommandRunning {
         process.standardOutput = FileHandle.standardOutput
         process.standardError = FileHandle.standardError
         do { try process.run() } catch { return -1 }
+        #if os(Linux)
+        // Foundation on Linux starts the child in its own process group, so it is not the
+        // terminal's foreground group: the first time it reads or configures the terminal it is
+        // stopped (SIGTTIN/SIGTTOU) and the login never appears. Hand it the terminal, wake it in
+        // case it already stopped, and take the terminal back once it exits.
+        let ownsTerminal = isatty(STDIN_FILENO) == 1 && tcgetpgrp(STDIN_FILENO) == getpgrp()
+        if ownsTerminal {
+            signal(SIGTTOU, SIG_IGN)
+            _ = tcsetpgrp(STDIN_FILENO, process.processIdentifier)
+            _ = kill(process.processIdentifier, SIGCONT)
+        }
         process.waitUntilExit()
+        if ownsTerminal {
+            _ = tcsetpgrp(STDIN_FILENO, getpgrp())
+            signal(SIGTTOU, SIG_DFL)
+        }
+        #else
+        process.waitUntilExit()
+        #endif
         return process.terminationStatus
     }
 }
