@@ -178,7 +178,7 @@ changes this list.
 | Background limits refresh (Linux) | `spillover install --usage-timer`, `spillover uninstall --usage-timer` |
 | Undo everything | `spillover uninstall` |
 | Open a folder in an editor | `spillover open <folder> --editor <id>` |
-| A terminal on an account | `spillover shell <id> [folder]` (replaces itself with a login shell using that account) |
+| A terminal on an account | `spillover-launch --account-shell <id> [folder]`, run in a terminal window: the launcher (the only program that replaces itself with another) starts a login shell on that account, in the folder or the home folder |
 
 Every change keeps a backup of the file it edits and can be undone with the matching
 `uninstall` command.

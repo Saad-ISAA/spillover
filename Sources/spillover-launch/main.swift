@@ -8,6 +8,9 @@ import SpilloverCore
 //
 // It decides which profile the current folder belongs to, then replaces itself with the real
 // Claude process (execve), so stdin/stdout/stderr and signals belong to Claude directly.
+//
+// `spillover-launch --account-shell <id> [folder]` replaces itself with a login shell on that
+// account instead (front ends open it in a terminal window).
 // Arguments and every environment entry Spillover does not change are passed on as the original
 // bytes, so values that are not valid UTF-8 survive untouched.
 
@@ -17,19 +20,12 @@ let mode: LaunchMode = invokedAs == "claude" ? .shellShim : .editorWrapper
 let args = Array(CommandLine.arguments.dropFirst())
 let cwd = FileManager.default.currentDirectoryPath
 
-let request = LaunchRequest(
-    mode: mode, cwd: cwd, args: args, environment: env.processEnv,
-    parentExecutable: SessionScanner.executable(of: getppid()))
-
-switch LaunchPlanner(env: env).plan(request) {
-case .refuse(let message):
-    FileHandle.standardError.write(Data((message + "\n").utf8))
-    exit(78)  // EX_CONFIG
-case .exec(let plan, _):
-    // Keys the planner set, changed or removed.
+/// The environment for the new process: every entry kept as its original bytes, except the keys
+/// `planned` sets, changes or removes.
+func environment(_ planned: [String: String]) -> [UnsafeMutablePointer<CChar>?] {
     var changed = Set<String>()
-    for (k, v) in plan.environment where env.processEnv[k] != v { changed.insert(k) }
-    for k in env.processEnv.keys where plan.environment[k] == nil { changed.insert(k) }
+    for (k, v) in planned where env.processEnv[k] != v { changed.insert(k) }
+    for k in env.processEnv.keys where planned[k] == nil { changed.insert(k) }
 
     var cEnv: [UnsafeMutablePointer<CChar>?] = []
     var entry = environ
@@ -40,9 +36,45 @@ case .exec(let plan, _):
         entry += 1
     }
     for key in changed.sorted() {
-        if let value = plan.environment[key] { cEnv.append(strdup("\(key)=\(value)")) }
+        if let value = planned[key] { cEnv.append(strdup("\(key)=\(value)")) }
     }
     cEnv.append(nil)
+    return cEnv
+}
+
+func fail(_ message: String, _ code: Int32) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(code)
+}
+
+if args.first == AccountShell.flag {
+    let plan: AccountShell.Plan
+    do {
+        plan = try AccountShell(env: env).plan(Array(args.dropFirst()))
+    } catch let failure as AccountShell.Failure {
+        fail("spillover: \(failure)", failure == .usage ? 64 : 78)  // EX_USAGE, EX_CONFIG
+    } catch {
+        fail("spillover: \(error.localizedDescription)", 78)
+    }
+    guard FileManager.default.changeCurrentDirectoryPath(plan.directory) else {
+        fail("spillover: cannot open \(plan.directory)", 78)
+    }
+    var cEnv = environment(plan.environment)
+    var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup(plan.executable)] + plan.arguments.map { strdup($0) } + [nil]
+    execve(plan.executable, &cArgs, &cEnv)
+    fail("spillover: could not start \(plan.executable): \(String(cString: strerror(errno)))", 126)
+}
+
+let request = LaunchRequest(
+    mode: mode, cwd: cwd, args: args, environment: env.processEnv,
+    parentExecutable: SessionScanner.executable(of: getppid()))
+
+switch LaunchPlanner(env: env).plan(request) {
+case .refuse(let message):
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(78)  // EX_CONFIG
+case .exec(let plan, _):
+    var cEnv = environment(plan.environment)
 
     var cArgs: [UnsafeMutablePointer<CChar>?] = [strdup(plan.executable)]
     // argv[first + i] is plan.args[i] (an editor's Claude binary, when named first, is skipped);

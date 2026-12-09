@@ -265,7 +265,7 @@ class AppState {
 
   async openShell(id: string, folder?: string) {
     try {
-      await invoke("open_terminal", { args: folder ? ["shell", id, folder] : ["shell", id] });
+      await invoke("open_account_shell", { id, folder });
     } catch (e) {
       this.show("error", String(e));
     }

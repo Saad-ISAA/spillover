@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 
 pub const NAME: &str = "linux";
 pub const CLI_NAME: &str = "spillover";
+pub const LAUNCHER_NAME: &str = "spillover-launch";
 /// AppIndicator trays only ever open their menu.
 pub const TRAY_MENU_ON_LEFT_CLICK: bool = true;
 

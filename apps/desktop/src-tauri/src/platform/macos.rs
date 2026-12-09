@@ -3,6 +3,7 @@ use std::process::Command;
 
 pub const NAME: &str = "macos";
 pub const CLI_NAME: &str = "spillover";
+pub const LAUNCHER_NAME: &str = "spillover-launch";
 pub const TRAY_MENU_ON_LEFT_CLICK: bool = false;
 
 pub fn open_terminal(argv: &[String]) -> Result<(), String> {

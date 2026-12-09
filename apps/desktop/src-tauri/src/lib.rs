@@ -64,6 +64,28 @@ fn open_terminal(args: Vec<String>) -> Result<(), String> {
     platform::open_terminal(&argv)
 }
 
+/// The launcher, which is always installed next to the CLI.
+fn launcher_path() -> PathBuf {
+    let cli = cli_path();
+    match cli.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(platform::LAUNCHER_NAME),
+        _ => PathBuf::from(platform::LAUNCHER_NAME),
+    }
+}
+
+/// Opens a terminal window with a login shell on an account, in `folder` (default: home).
+/// The launcher sets the account's environment and starts the shell.
+#[tauri::command]
+fn open_account_shell(id: String, folder: Option<String>) -> Result<(), String> {
+    let mut argv = vec![
+        launcher_path().to_string_lossy().into_owned(),
+        "--account-shell".to_string(),
+        id,
+    ];
+    argv.extend(folder);
+    platform::open_terminal(&argv)
+}
+
 /// Shows a folder in the file manager.
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
@@ -181,6 +203,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             run_cli,
             open_terminal,
+            open_account_shell,
             reveal,
             app_icon,
             launch_options,

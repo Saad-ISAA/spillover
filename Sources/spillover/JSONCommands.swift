@@ -1,12 +1,6 @@
 import Foundation
 import SpilloverCore
 
-#if canImport(Glibc)
-import Glibc
-#elseif canImport(Darwin)
-import Darwin
-#endif
-
 /// Machine-readable commands for desktop front ends (documented in docs/state-json.md), plus the
 /// small settings commands their buttons call. Every decision stays in the core library; these
 /// only read it out or pass a choice in.
@@ -200,29 +194,5 @@ extension Commands {
         }
         try store.save(policy)
         Out.line("Saved.")
-    }
-
-    // MARK: shell
-
-    /// Replaces this process with a login shell on the account, in `folder` (default: home).
-    /// Front ends open it in a terminal window.
-    func shell(_ args: Args) throws {
-        guard let id = args.positional(1), let p = try service.profiles.profile(id: id) else {
-            throw CLIError.usage("spillover shell <profile-id> [folder]")
-        }
-        let folder = args.positional(2) ?? env.home.path
-        guard FileManager.default.changeCurrentDirectoryPath(folder) else {
-            throw CLIError.failed("cannot open folder \(folder)")
-        }
-        let vars = ProfileEnvironment.apply(p, to: env.processEnv)
-        if vars[ProfileEnvironment.configDirKey] == nil { unsetenv(ProfileEnvironment.configDirKey) }
-        for key in [ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey] {
-            if let v = vars[key] { setenv(key, v, 1) }
-        }
-        let sh = env.processEnv["SHELL"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/bin/sh"
-        Out.line("Shell on \(p.displayName) [\(p.id)]. Claude started here uses this account.")
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(sh), strdup("-l"), nil]
-        execv(sh, argv)
-        throw CLIError.failed("could not start \(sh)")
     }
 }
