@@ -1,13 +1,22 @@
 # Changelog
 
-## 0.1.12 (unreleased)
+## 0.1.12 (2026-12-09)
 
+- Fixed: MCP servers that need `node`, `npx` or `bun` (for example plugin servers) could stay
+  disconnected in every Claude session. Spillover's background usage check started all of your
+  MCP servers without your shell's PATH; they failed there, and Claude remembered the failure for
+  every other session. The usage check now starts no MCP servers.
 - Fixed: after you logged an account in to another Claude login, its limits kept showing the old
   login's usage until the next check. Claude's cache of the old login's usage was read as the new
   one's. Spillover now ties each reading to the login it was taken for: when the login behind an
   account changes, the old readings and history are dropped and limits are read again at once.
 - Accounts warns when two accounts are logged in to the same Claude login: they share one set of
   limits, so Auto and caps cannot treat them as separate accounts.
+- Linux (preview, build from source): the `spillover` command and its launcher now build and run
+  on Linux. Folders get their accounts through a `claude` command first on your PATH, logins are
+  found from Claude's credential files, running chats are found through `/proc`, and
+  `spillover install --usage-timer` refreshes limits with a systemd user timer. A desktop app and
+  a `.deb` package come in a later release. On macOS nothing changes.
 
 ## 0.1.11 (2026-11-03)
 
