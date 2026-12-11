@@ -59,7 +59,7 @@ New chats go where there is room; open chats move on at 90% and resume after a l
 <td valign="top">
 
 **🔌 MCP servers once per machine**<br>
-Sign in, or add a token, once; every chat on every account gets the server.
+Sign in or add a token once, for every account, and pick which folders get each server.
 
 </td>
 <td valign="top">
@@ -108,6 +108,7 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 ### MCP servers
 
 - Set up an MCP server **once for the machine**: every chat on every account gets it.
+- Choose **which servers each folder gets** from the Folders page, next to its account: all by default, so heavy servers stay out of chats that never use them.
 - Browser sign-ins happen once, through a pinned [mcp-remote](https://www.npmjs.com/package/mcp-remote); Spillover only checks that a sign-in exists.
 - Servers that take a token keep it in an owner-only file, never shown again.
 - Add a server several times for several accounts on it, and rename entries freely.
@@ -208,7 +209,7 @@ to how they were. Then quit Spillover from its menu and delete the app (or
 ## Quick start
 
 1. **Accounts → Add account.** Name it, pick what to reuse from your normal setup, and log in with the official `claude auth login`. Repeat for each subscription.
-2. **Folders → Assign a folder.** Pick a folder and its account, or set it to Auto.
+2. **Folders → Assign a folder.** Pick a folder and its account (or Auto), and which MCP servers it gets.
 3. **Setup → Connect** your editor and/or terminals, then start a new Claude chat.
 4. Optional: **Setup → Auto** to move and resume chats automatically, and **MCP servers** to share servers with every account.
 
@@ -277,6 +278,7 @@ spillover route which ~/Code/app     # which account would Claude use here?
 spillover sessions                   # running chats and their accounts
 spillover stopped                    # chats stopped by a limit, and when each resumes
 spillover mcp list                   # MCP servers given to every account
+spillover mcp folder ~/Code/app      # which MCP servers chats in that folder get
 spillover doctor                     # read-only health checks
 spillover help                       # everything else
 ```
