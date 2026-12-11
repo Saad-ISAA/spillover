@@ -20,9 +20,10 @@ public struct HerdrTerminal: Equatable, Sendable, Codable {
 /// Only these commands are used: `hc send <terminal> <text>` (paste and press Enter; hc waits for
 /// a draft the person is typing, and refuses a program that waits on a question: Spillover never
 /// forces it), `hc run --bg --cwd <folder> <program> <args>` when the chat's terminal ended with it
-/// (`--` keeps claude's own options away from hc), and `hc get --json <terminal>`, of which only the
-/// program's own status word is read (whether it waits on a question). Nothing on a terminal's
-/// screen is read.
+/// (`--` keeps claude's own options away from hc), `hc rm <terminal>` for that ended terminal, and
+/// `hc get --json <terminal>`, of which only the program's status word, and for an ended chat its
+/// terminal's name, labels, keep setting and claude's own options, are read. Nothing on a
+/// terminal's screen is read.
 public struct Herdr {
     public static let terminalKey = "HC_TERMINAL_ID"
     public static let socketKey = "HC_TERMINAL_SOCKET"
@@ -141,8 +142,99 @@ public struct Herdr {
                 // Its terminal ended with the chat: a new one below.
             }
         }
-        try run(["run", "--bg", "--no-parent", "--cwd", cwd, "--", claude, "--resume", id], socket: terminal.socket)
+        // The new terminal takes the ended one's place: its name, its labels (which space and tab a
+        // Herdr window shows it in), its keep setting and claude's options (such as the permission
+        // mode). The ended terminal is removed so it does not linger next to it.
+        let ended = (try? run(["get", "--json", terminal.id], socket: terminal.socket)).flatMap(Self.parseEnded)
+        if ended != nil { _ = try? run(["rm", terminal.id], socket: terminal.socket) }
+        do {
+            try run(Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: ended), socket: terminal.socket)
+        } catch Failure.failed where ended?.name != nil {
+            // Another live terminal took the name meanwhile: the chat matters more than its name.
+            var unnamed = ended
+            unnamed?.name = nil
+            try run(Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: unnamed), socket: terminal.socket)
+        }
         return .newTerminal
+    }
+
+    /// What a new terminal keeps from the chat's ended one.
+    struct EndedTerminal: Equatable, Sendable {
+        var name: String?
+        /// Without `where`, which Herdr sets itself once it places a terminal.
+        var labels: [String: String]
+        var keep: Bool
+        /// Claude's own options from the ended command line that a restart keeps.
+        var claudeOptions: [String]
+    }
+
+    /// Options that change how a chat behaves and are kept across a restart, and whether each
+    /// takes a value.
+    static let keptOptions: [String: Bool] = ["--permission-mode": true, "--model": true, "--dangerously-skip-permissions": false]
+
+    /// Pure rule (tested): the ended terminal in `hc get --json`, or nil when it is not finished
+    /// (a live terminal is never replaced) or hc said nothing usable.
+    static func parseEnded(_ json: String) -> EndedTerminal? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            obj["state"] as? String == "finished"
+        else { return nil }
+        let name = (obj["name"] as? String).flatMap { isTerminalName($0) ? $0 : nil }
+        var labels: [String: String] = [:]
+        for (key, value) in (obj["labels"] as? [String: Any]) ?? [:] {
+            guard key != "where", let text = value as? String, isLabel(key, text) else { continue }
+            labels[key] = text
+        }
+        let argv = (obj["argv"] as? [String]) ?? []
+        return EndedTerminal(name: name, labels: labels, keep: obj["keep"] as? Bool ?? false, claudeOptions: claudeOptions(in: argv))
+    }
+
+    /// Kept options in a command line, in order, as `--option value` (also read as `--option=value`).
+    static func claudeOptions(in argv: [String]) -> [String] {
+        var kept: [String] = []
+        var i = 0
+        while i < argv.count {
+            let arg = argv[i]
+            let parts = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if let takesValue = keptOptions[parts[0]] {
+                if !takesValue {
+                    if parts.count == 1 { kept.append(arg) }
+                } else if parts.count == 2 {
+                    if isOptionValue(parts[1]) { kept += [parts[0], parts[1]] }
+                } else if i + 1 < argv.count {
+                    if isOptionValue(argv[i + 1]) { kept += [arg, argv[i + 1]] }
+                    i += 1
+                }
+            }
+            i += 1
+        }
+        return kept
+    }
+
+    /// Pure rule (tested): `hc run` arguments that start the conversation in a new terminal.
+    static func runArguments(claude: String, cwd: String, conversationId: String, replacing ended: EndedTerminal?) -> [String] {
+        var args = ["run", "--bg", "--no-parent", "--cwd", cwd]
+        if let ended {
+            if let name = ended.name { args += ["--name", name] }
+            for (key, value) in ended.labels.sorted(by: { $0.key < $1.key }) { args += ["--label", "\(key)=\(value)"] }
+            if ended.keep { args.append("--keep") }
+        }
+        return args + ["--", claude] + (ended?.claudeOptions ?? []) + ["--resume", conversationId]
+    }
+
+    /// hc's own rule for names: 1-32 of a-z 0-9 - _.
+    static func isTerminalName(_ name: String) -> Bool {
+        (1...32).contains(name.unicodeScalars.count)
+            && name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_" }
+    }
+
+    static func isLabel(_ key: String, _ value: String) -> Bool {
+        !key.isEmpty && key.count <= 64 && value.count <= 256 && !key.contains("=")
+            && !(key + value).unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
+    static func isOptionValue(_ value: String) -> Bool {
+        (1...64).contains(value.unicodeScalars.count) && !value.hasPrefix("-")
+            && value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "._:-[]".unicodeScalars.contains($0) }
     }
 
     /// The shell line that continues a conversation in its folder: `cd -- '<folder>' && '<claude>'

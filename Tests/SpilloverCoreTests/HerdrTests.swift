@@ -10,7 +10,8 @@ final class HerdrTests: XCTestCase {
     /// U+001F, then the socket it was given and whether it was told a terminal id), and fails
     /// `send` to the terminal named in `HC_FAIL_TERMINAL`, as hc does for a finished terminal,
     /// refuses `send` to `HC_BLOCKED_TERMINAL` as hc does for a program waiting on a question, and
-    /// answers `get` with the status in `HC_STATUS` (`state` or `state:kind`), if any.
+    /// answers `get` with the status in `HC_STATUS` (`state` or `state:kind`), if any, or with the
+    /// whole terminal in `HC_GET_JSON`.
     /// Kept for the whole test: a sandbox deletes its home when it goes away.
     private var boxes: [Sandbox] = []
 
@@ -23,6 +24,7 @@ final class HerdrTests: XCTestCase {
             if [ "$1" = send ] && [ "$2" = "$HC_FAIL_TERMINAL" ]; then echo "terminal t9 has finished" >&2; exit 3; fi
             if [ "$1" = send ] && [ "$2" = "$HC_BLOCKED_TERMINAL" ]; then
               printf '%s\n' '{"error":{"kind":"blocked","message":"blocked"}}' >&2; exit 3; fi
+            if [ "$1" = get ] && [ -n "$HC_GET_JSON" ]; then printf '%s\n' "$HC_GET_JSON"; fi
             if [ "$1" = get ] && [ -n "$HC_STATUS" ]; then
               state="${HC_STATUS%%:*}"; kind=""; case "$HC_STATUS" in *:*) kind="${HC_STATUS#*:}";; esac
               printf '{"address":"%s","status":{"state":"%s","kind":"%s"}}\n' "$3" "$state" "$kind"; fi
@@ -155,6 +157,65 @@ final class HerdrTests: XCTestCase {
         XCTAssertEqual(outcome, .newTerminal)
         let shim = env.paths.shimsDir.appendingPathComponent("claude").path
         XCTAssertEqual(calls(log).map(\.args), [["run", "--bg", "--no-parent", "--cwd", odd, "--", shim, "--resume", chatID]])
+    }
+
+    // MARK: A new terminal in place of an ended one
+
+    private let endedJSON = """
+        {"address":"t9","state":"finished","name":"app-docs","keep":true,
+         "labels":{"herdr.space":"app","herdr.tab":"docs","where":"App / 1 · Docs"},
+         "argv":["/usr/local/bin/claude","--permission-mode","bypassPermissions","--model=opus","--verbose","--resume","x"]}
+        """
+
+    func testAnEndedTerminalIsReadForWhatTheNewOneKeeps() {
+        let ended = Herdr.parseEnded(endedJSON)
+        XCTAssertEqual(ended, Herdr.EndedTerminal(
+            name: "app-docs", labels: ["herdr.space": "app", "herdr.tab": "docs"], keep: true,
+            claudeOptions: ["--permission-mode", "bypassPermissions", "--model", "opus"]))
+        // A live terminal is never replaced; nothing usable is nil.
+        XCTAssertNil(Herdr.parseEnded(endedJSON.replacingOccurrences(of: "finished", with: "live")))
+        XCTAssertNil(Herdr.parseEnded("not json"))
+        // A name hc would refuse is dropped, the rest kept.
+        let odd = Herdr.parseEnded(#"{"state":"finished","name":"Bad Name!","labels":{"k":"v\nx","ok":"1"}}"#)
+        XCTAssertEqual(odd, Herdr.EndedTerminal(name: nil, labels: ["ok": "1"], keep: false, claudeOptions: []))
+    }
+
+    func testOnlyKeptClaudeOptionsWithPlainValuesCarryOver() {
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--dangerously-skip-permissions", "--resume", "x"]), ["--dangerously-skip-permissions"])
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--permission-mode=plan"]), ["--permission-mode", "plan"])
+        // A value that looks like another option, or holds anything odd, is not taken.
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--permission-mode", "--resume", "x"]), [])
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--model", "a b;c", "--mcp-config=/tmp/x.json"]), [])
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--model"]), [])
+        XCTAssertEqual(Herdr.claudeOptions(in: ["claude", "--dangerously-skip-permissions=yes"]), [])
+    }
+
+    func testANewTerminalTakesTheEndedOnesPlace() throws {
+        var (_, env, log) = try sandbox()
+        env.processEnv["HC_GET_JSON"] = endedJSON.replacingOccurrences(of: "\n", with: " ")
+        let outcome = try Herdr(env: env).restart(conversationId: chatID, cwd: "/Users/example/app", in: HerdrTerminal(id: "t9", socket: nil))
+        XCTAssertEqual(outcome, .newTerminal)
+        let shim = env.paths.shimsDir.appendingPathComponent("claude").path
+        let made = calls(log).map(\.args)
+        // (The refused restart line is not logged: hc fails it for the ended terminal first.)
+        XCTAssertEqual(made.count, 2)
+        guard made.count == 2 else { return }
+        XCTAssertEqual(made[0], ["rm", "t9"])
+        XCTAssertEqual(made[1], [
+            "run", "--bg", "--no-parent", "--cwd", "/Users/example/app", "--name", "app-docs",
+            "--label", "herdr.space=app", "--label", "herdr.tab=docs", "--keep",
+            "--", shim, "--permission-mode", "bypassPermissions", "--model", "opus", "--resume", chatID,
+        ])
+    }
+
+    func testWithoutAnEndedTerminalTheNewOneStartsPlain() throws {
+        var (_, env, log) = try sandbox()
+        env.processEnv["HC_GET_JSON"] = endedJSON.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "finished", with: "live")
+        _ = try Herdr(env: env).restart(conversationId: chatID, cwd: "/Users/example/app", in: HerdrTerminal(id: "t9", socket: nil))
+        let shim = env.paths.shimsDir.appendingPathComponent("claude").path
+        let made = calls(log).map(\.args)
+        XCTAssertFalse(made.contains { $0.first == "rm" }, "a live terminal is never removed")
+        XCTAssertEqual(made.last, ["run", "--bg", "--no-parent", "--cwd", "/Users/example/app", "--", shim, "--resume", chatID])
     }
 
     // MARK: Moving a chat

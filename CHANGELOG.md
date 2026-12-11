@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Herdr: a chat moved to another account, whose terminal ended with it, now comes back in its own
+  tab. The new terminal keeps the ended one's name, its labels (the space and tab a Herdr window
+  shows it in) and its keep setting, and claude keeps its permission mode, model and
+  skip-permissions options. The ended terminal is removed. Before, the chat restarted unnamed,
+  unplaced (so a Herdr window did not show it) and in Claude's default permission mode.
+
 ## 0.1.16 (2026-12-09)
 
 - Moving a chat to another account no longer stops at Claude's own questions. The account the chat
