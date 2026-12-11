@@ -196,15 +196,46 @@ public struct LaunchPlanner {
     /// an option (a prompt or a command such as `mcp`) is left alone.
     static func startsNewChat(_ args: [String]) -> Bool {
         let blocked: Set<String> = ["-c", "--continue", "-r", "--resume", "--session-id", "-p", "--print",
-                                    "-h", "--help", "-v", "--version", "--fork-session", "--from-pr"]
-        for a in args {
+                                    "-h", "--help", "-v", "--version", "--fork-session", "--from-pr",
+                                    "--cloud", "--teleport"]
+        var i = 0
+        while i < args.count {
+            let a = args[i]
             if a == "--" { break }
             guard a.hasPrefix("-") else { return false }
-            let name = a.split(separator: "=", maxSplits: 1).first.map(String.init) ?? a
+            let parts = a.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(parts[0])
             if blocked.contains(name) { return false }
+            // The words after an option that takes a value are its value, not a prompt.
+            if parts.count == 1 {
+                if oneValueOptions.contains(name) {
+                    i += 1
+                } else if optionalValueOptions.contains(name) {
+                    if i + 1 < args.count, !args[i + 1].hasPrefix("-") { i += 1 }
+                } else if listValueOptions.contains(name) {
+                    while i + 1 < args.count, !args[i + 1].hasPrefix("-") { i += 1 }
+                }
+            }
+            i += 1
         }
         return isChat(args, mode: .shellShim)
     }
+
+    /// Claude's options that take exactly one value (`--model opus`).
+    static let oneValueOptions: Set<String> = [
+        "--agent", "--agents", "--append-system-prompt", "--append-system-prompt-file", "--system-prompt",
+        "--system-prompt-file", "--system-prompt-snapshot", "--autocompact", "--debug-file", "--effort",
+        "--environment", "--fallback-model", "--input-format", "--json-schema", "--max-budget-usd", "--max-turns",
+        "--model", "-n", "--name", "--output-format", "--permission-mode", "--permission-prompts", "--plugin-dir",
+        "--plugin-url", "--remote-control-session-name-prefix", "--setting-sources", "--settings",
+    ]
+    /// Options whose value may be left out: a next word that is not an option is theirs.
+    static let optionalValueOptions: Set<String> = ["-d", "--debug", "--prompt-suggestions", "--remote-control", "-w", "--worktree"]
+    /// Options that take a list: every next word up to the next option is theirs.
+    static let listValueOptions: Set<String> = [
+        "--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--betas", "--file",
+        "--mcp-config", "--tools",
+    ]
 
     static func isChat(_ args: [String], mode: LaunchMode) -> Bool {
         if mode == .editorWrapper, let first = args.first, !first.hasPrefix("-") { return false }

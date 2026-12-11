@@ -2,6 +2,10 @@
 
 ## 0.1.17 (2026-12-11)
 
+- Herdr: a new chat started with an option that takes a value, such as
+  `claude --permission-mode bypassPermissions` or `claude --model opus`, now gets its id from the
+  start like any other, so it can be moved to another account and resumed after a limit. Before,
+  the value was read as a prompt and the chat could not be found later.
 - Herdr: a chat moved to another account, whose terminal ended with it, now comes back in its own
   tab. The new terminal keeps the ended one's name, its labels (the space and tab a Herdr window
   shows it in) and its keep setting, and claude keeps its permission mode, model and
