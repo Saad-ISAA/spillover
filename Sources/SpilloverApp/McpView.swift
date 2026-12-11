@@ -17,7 +17,7 @@ struct McpView: View {
     var body: some View {
         Page(
             title: "MCP servers",
-            subtitle: "Set up an MCP server once for this Mac instead of once per account. Every chat on every account gets the servers ready here. Add a server again under another name to use a second account on it."
+            subtitle: "Set up an MCP server once for this Mac instead of once per account. Every chat on every account gets the servers ready here. Add a server again under another name to use a second account on it. Choose which folders get a server on the Folders page."
         ) {
             Panel {
                 Text("Add a server").font(TypeScale.section).foregroundStyle(Ink.text)
@@ -51,6 +51,17 @@ struct McpView: View {
                                 .textSelection(.enabled)
                         }
                         Spacer()
+                        Dropdown(title: s.everywhere ? "Every folder" : "Only chosen folders", look: .chip,
+                                 help: "Choose which folders get \(s.name). Pick the folders on the Folders page.") {
+                            [
+                                .action("Every folder", checked: s.everywhere) {
+                                    model.mcp(done: "\(s.name) now goes to every folder.") { try $0.setEverywhere(s.name, true) }
+                                },
+                                .action("Only chosen folders", checked: !s.everywhere) {
+                                    model.mcp(done: "\(s.name) now goes only to the folders you choose.") { try $0.setEverywhere(s.name, false) }
+                                },
+                            ]
+                        }
                         Pill(text: s.token ? "Token" : s.signedIn ? "Signed in" : "Not signed in", tone: s.signedIn ? .positive : .warning)
                         if s.token {
                             EmptyView()

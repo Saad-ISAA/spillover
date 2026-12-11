@@ -153,7 +153,7 @@ public struct LaunchPlanner {
                 outcome += "+mcp"
             }
             // Servers signed in once for the machine (McpLogins), on every account.
-            if !bypass, let logins = McpLogins(env: env).chatConfig() {
+            if !bypass, let logins = McpLogins(env: env).chatConfig(for: request.cwd) {
                 extraArgs.append("--mcp-config=\(logins.path)")
                 outcome += "+mcplogins"
             }

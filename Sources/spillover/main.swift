@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.21"
+let version = "0.1.22"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -29,6 +29,8 @@ let help = """
       spillover mcp share <id> [--as <name>]  Move a server from any account's settings to them
       spillover mcp add <name> <https-url>    Add a server by address (again, for another sign-in)
       spillover mcp add <name> <url> --token-stdin  Add one that takes a token (read from stdin)
+      spillover mcp folder <folder> [--only a,b | --on a --off b | --none | --reset]  Servers a folder gets
+      spillover mcp everywhere <name> on|off  Every folder by default, or only folders that turn it on
       spillover mcp export [<name>...]        Token entries as JSON, into a pipe (never the screen)
       spillover mcp import                    Add token entries exported on another machine
       spillover mcp rename <name> <new-name>  Rename it; its sign-in moves with it

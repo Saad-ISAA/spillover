@@ -12,6 +12,7 @@ struct FoldersView: View {
         ) {
             AssignFolderMenu(bordered: true)
         } content: {
+            Color.clear.frame(height: 0).onAppear { model.refreshMcpLogins() }
             HStack(spacing: 8) {
                 Text("Folders without an assignment use").font(TypeScale.body).foregroundStyle(Ink.muted)
                 UnassignedMenu()
@@ -99,6 +100,7 @@ private struct FolderRow: View {
             Spacer()
             OpenIn(folder: path)
             if let p = model.assignedProfile(for: path) { AccountUsage(profile: p) } else { Color.clear.frame(width: 150, height: 1) }
+            McpFolderMenu(folder: path).frame(width: 110, alignment: .trailing)
             // A fixed column, so the usage meters line up from row to row.
             AccountMenu(folder: path).frame(width: 190, alignment: .trailing)
             Dropdown(title: "More", look: .icon("ellipsis")) {
@@ -223,6 +225,37 @@ struct FoldersRendering: View {
                     if i > 0 { Rule() }
                     FolderRow(path: route.folder, assigned: true)
                 }
+            }
+        }
+    }
+}
+
+/// Which MCP servers a folder's chats get: a checkmark per server, applied as soon as it is chosen.
+private struct McpFolderMenu: View {
+    @EnvironmentObject var model: AppModel
+    let folder: String
+
+    var body: some View {
+        let servers = model.mcpLogins
+        if !servers.isEmpty {
+            let entry = model.mcpFolders.first { $0.folder == folder }
+            let on = Set(entry?.on ?? [])
+            let count = servers.filter { on.contains($0.name) }.count
+            let title = count == servers.count ? "MCP: All" : count == 0 ? "MCP: none" : "MCP: \(count) of \(servers.count)"
+            Dropdown(title: title, look: .chip, help: "Choose which MCP servers chats in this folder get") {
+                var items: [DropdownItem] = servers.map { s in
+                    .action(s.name, checked: on.contains(s.name)) {
+                        var next = on
+                        if next.contains(s.name) { next.remove(s.name) } else { next.insert(s.name) }
+                        let names = servers.map(\.name).filter { next.contains($0) }
+                        model.mcp { try $0.chooseFolder(folder, servers: names) }
+                    }
+                }
+                if entry?.custom == true {
+                    items.append(.divider)
+                    items.append(.action("Use defaults") { model.mcp { try $0.setFolder(folder, on: [], off: []) } })
+                }
+                return items
             }
         }
     }

@@ -202,6 +202,8 @@ public struct StateReport: Encodable, Sendable {
     public struct McpLoginsState: Encodable, Sendable {
         public let servers: [McpLogins.Status]
         public let candidates: [McpLogins.Candidate]
+        /// The servers each listed folder's chats get.
+        public let folders: [McpLogins.FolderServers]
     }
 
     public struct StoppedChat: Encodable, Sendable {
@@ -325,7 +327,7 @@ extension StateReport {
             loginChanges: LoginWatch(env: env).observe(profiles, now: now).map {
                 LoginChange(profileId: $0.profileId, from: $0.from.label, to: $0.to.label, at: $0.at)
             },
-            mcpLogins: mcpLogins(env: env),
+            mcpLogins: mcpLogins(env: env, folders: folders.map(\.path)),
             folders: folders,
             sessions: assessed.map(session),
             openWindows: windows,
@@ -341,10 +343,10 @@ extension StateReport {
             launches: LaunchLog(env: env).tail(50).reversed())
     }
 
-    static func mcpLogins(env: SBEnvironment) -> McpLoginsState {
+    static func mcpLogins(env: SBEnvironment, folders: [String]) -> McpLoginsState {
         let logins = McpLogins(env: env)
         try? logins.sync()
-        return McpLoginsState(servers: logins.status(), candidates: logins.candidates())
+        return McpLoginsState(servers: logins.status(), candidates: logins.candidates(), folders: logins.folderServers(folders))
     }
 
     static var platformName: String {

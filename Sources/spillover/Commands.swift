@@ -109,8 +109,10 @@ struct Commands {
             if servers.isEmpty {
                 Out.line("No MCP servers sign in through Spillover yet.")
             } else {
-                Out.table([["NAME", "READY", "KIND", "ADDRESS"]]
-                    + servers.map { [$0.name, $0.signedIn ? "yes" : "no", $0.token ? "token" : "sign-in :\($0.port)", $0.address] })
+                Out.table([["NAME", "READY", "KIND", "FOLDERS", "ADDRESS"]]
+                    + servers.map {
+                        [$0.name, $0.signedIn ? "yes" : "no", $0.token ? "token" : "sign-in :\($0.port)", $0.everywhere ? "all" : "chosen", $0.address]
+                    })
             }
             let candidates = logins.candidates()
             if !candidates.isEmpty {
@@ -143,6 +145,28 @@ struct Commands {
             }
             let data = try logins.exportServers(Array(args.positionals.dropFirst(2)))
             FileHandle.standardOutput.write(data)
+        case "folder":
+            // Which servers a folder's chats get: --only a,b (exactly these), --on/--off against
+            // the defaults, --reset to follow the parent folders and defaults again.
+            let folder = try name()
+            let list = { (o: String) in (args.option(o) ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            if args.flag("reset") {
+                try logins.setFolder(folder, on: [], off: [])
+            } else if args.option("only") != nil || args.flag("none") {
+                try logins.chooseFolder(folder, servers: list("only"))
+            } else if args.option("on") != nil || args.option("off") != nil {
+                try logins.setFolder(folder, on: list("on"), off: list("off"))
+            }
+            let on = logins.serverNames(for: folder)
+            Out.line(on.isEmpty ? "Chats here get no Spillover MCP servers." : "Chats here get: " + on.joined(separator: ", "))
+        case "everywhere":
+            guard let value = args.positional(3), ["on", "off"].contains(value) else {
+                throw CLIError.usage("spillover mcp everywhere <name> on|off")
+            }
+            try logins.setEverywhere(try name(), value == "on")
+            Out.line(value == "on"
+                ? "Every folder gets it, unless a folder turns it off."
+                : "Only folders that turn it on get it: spillover mcp folder <folder> --on \(try name())")
         case "import":
             let added = try logins.importServers(FileHandle.standardInput.readDataToEndOfFile())
             Out.line(added.isEmpty ? "Nothing new to add." : "Added: " + added.joined(separator: ", "))
@@ -167,7 +191,7 @@ struct Commands {
             try logins.remove(try name(), forget: args.flag("forget"))
             Out.line("Removed. It's no longer given to chats.")
         default:
-            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|export|import")
+            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|folder|everywhere|export|import")
         }
     }
 

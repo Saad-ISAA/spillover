@@ -31,8 +31,25 @@ public struct McpLogins {
         public let port: Int
         /// Set for a token entry: sent with every request, so no sign-in is needed. Secret.
         var headers: [String: String]? = nil
+        /// False: only folders that turn it on get it. Nil means every folder.
+        var everywhere: Bool? = nil
 
         public var usesToken: Bool { headers != nil }
+        public var inEveryFolder: Bool { everywhere ?? true }
+    }
+
+    /// Which servers one folder (and everything inside it) turns on or off, against their default.
+    public struct FolderRule: Codable, Equatable, Sendable {
+        public var on: [String] = []
+        public var off: [String] = []
+    }
+
+    /// The servers a folder's chats get, for the apps' Folders page.
+    public struct FolderServers: Encodable, Equatable, Sendable {
+        public let folder: String
+        public let on: [String]
+        /// This folder itself has a rule (not only inherited ones).
+        public let custom: Bool
     }
 
     public struct Status: Encodable, Equatable, Sendable {
@@ -44,6 +61,8 @@ public struct McpLogins {
         public let signedIn: Bool
         /// A token entry: nothing to sign in to.
         public let token: Bool
+        /// Given to every folder unless a folder turns it off; false: only folders that turn it on.
+        public let everywhere: Bool
     }
 
     /// A server in an account's settings that could move into Spillover, for every account.
@@ -112,6 +131,7 @@ public struct McpLogins {
     struct Store: Codable, Equatable {
         var node: String?
         var servers: [Server] = []
+        var folders: [String: FolderRule]?
     }
 
     private let env: SBEnvironment
@@ -127,6 +147,8 @@ public struct McpLogins {
     /// What chats get: the signed-in servers, as an MCP configuration.
     public var configFile: URL { folder.appendingPathComponent("config.json") }
     var authFolder: URL { folder.appendingPathComponent("auth", isDirectory: true) }
+    /// Configurations for folders that get a different set of servers than the default.
+    var folderConfigs: URL { folder.appendingPathComponent("folders", isDirectory: true) }
     var bridgeFolder: URL { folder.appendingPathComponent("mcp-remote", isDirectory: true) }
     var bridgeScript: URL { bridgeFolder.appendingPathComponent("node_modules/mcp-remote/dist/proxy.js") }
     var loginScript: URL { bridgeFolder.appendingPathComponent("node_modules/mcp-remote/dist/client.js") }
@@ -137,7 +159,9 @@ public struct McpLogins {
 
     public func status() -> [Status] {
         servers().map {
-            Status(name: $0.name, address: Self.display($0.url), port: $0.port, signedIn: isSignedIn($0), token: $0.usesToken)
+            Status(
+                name: $0.name, address: Self.display($0.url), port: $0.port, signedIn: isSignedIn($0), token: $0.usesToken,
+                everywhere: $0.inEveryFolder)
         }
     }
 
@@ -149,9 +173,91 @@ public struct McpLogins {
     }
 
     /// The configuration file the launcher adds to chats, or nil when no server is signed in.
-    public func chatConfig() -> URL? {
-        guard servers().contains(where: isSignedIn), FileManager.default.fileExists(atPath: configFile.path) else { return nil }
-        return configFile
+    /// With a folder, only the servers that folder gets (its rules, then each server's default).
+    public func chatConfig(for folder: String? = nil) -> URL? {
+        let store = load()
+        let ready = store.servers.filter { $0.usesToken || (store.node != nil && isSignedIn($0)) }
+        let chosen = folder.map { f in ready.filter { Self.gets($0, folder: f, rules: store.folders ?? [:]) } }
+            ?? ready.filter(\.inEveryFolder)
+        guard !chosen.isEmpty else { return nil }
+        // The common case, every folder's servers, is the shared file sync writes.
+        if chosen.map(\.name) == ready.filter(\.inEveryFolder).map(\.name) {
+            return FileManager.default.fileExists(atPath: configFile.path) ? configFile : nil
+        }
+        let key = Self.candidateId(url: chosen.map(\.name).joined(separator: ","), headers: nil)
+        let file = folderConfigs.appendingPathComponent("\(key).json")
+        guard let data = try? Self.config(for: chosen, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path)
+        else { return nil }
+        if (try? Data(contentsOf: file)) != data {
+            do {
+                try SafeFS.ensureDir(folderConfigs)
+                try SafeFS.writeAtomic(data, to: file)
+            } catch { return nil }
+        }
+        return file
+    }
+
+    /// The names of the servers a folder's chats get (signed in or not).
+    public func serverNames(for folder: String) -> [String] {
+        let store = load()
+        return store.servers.filter { Self.gets($0, folder: folder, rules: store.folders ?? [:]) }.map(\.name)
+    }
+
+    /// For each folder: the servers its chats get, and whether it has its own rule.
+    public func folderServers(_ folders: [String]) -> [FolderServers] {
+        let store = load()
+        let rules = store.folders ?? [:]
+        return folders.map { f in
+            FolderServers(
+                folder: f, on: store.servers.filter { Self.gets($0, folder: f, rules: rules) }.map(\.name),
+                custom: rules[Self.key(f)] != nil)
+        }
+    }
+
+    /// Sets which servers `folder` turns on and off (against each server's default); both empty
+    /// removes the folder's rule, so it follows its parent folders and the defaults again.
+    public func setFolder(_ folder: String, on: [String], off: [String]) throws {
+        try SafeFS.withLock(root: env.paths.root) {
+            var store = load()
+            let names = Set(store.servers.map(\.name))
+            for n in on + off where !names.contains(n) { throw McpError.unknown(n) }
+            var rules = store.folders ?? [:]
+            let k = Self.key(folder)
+            if on.isEmpty && off.isEmpty {
+                rules[k] = nil
+            } else {
+                rules[k] = FolderRule(on: Array(Set(on)).sorted(), off: Array(Set(off).subtracting(on)).sorted())
+            }
+            store.folders = rules.isEmpty ? nil : rules
+            try save(store)
+        }
+    }
+
+    /// Gives the folder exactly `names`: works out which to turn on or off against the defaults
+    /// and the parent folders' rules.
+    public func chooseFolder(_ folder: String, servers names: [String]) throws {
+        let store = load()
+        var rules = store.folders ?? [:]
+        rules[Self.key(folder)] = nil
+        var on: [String] = [], off: [String] = []
+        for s in store.servers {
+            let inherited = Self.gets(s, folder: folder, rules: rules)
+            let wanted = names.contains(s.name)
+            if wanted && !inherited { on.append(s.name) }
+            if !wanted && inherited { off.append(s.name) }
+        }
+        try setFolder(folder, on: on, off: off)
+    }
+
+    /// Whether a server goes to every folder by default, or only to folders that turn it on.
+    public func setEverywhere(_ name: String, _ everywhere: Bool) throws {
+        try SafeFS.withLock(root: env.paths.root) {
+            var store = load()
+            guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
+            store.servers[i].everywhere = everywhere ? nil : false
+            try save(store)
+        }
+        try sync()
     }
 
     /// Servers in any account's settings that can move into Spillover: http servers that sign in,
@@ -250,6 +356,9 @@ public struct McpLogins {
             var store = load()
             guard let server = store.servers.first(where: { $0.name == name }) else { throw McpError.unknown(name) }
             store.servers.removeAll { $0.name == name }
+            store.folders = store.folders?.mapValues { FolderRule(on: $0.on.filter { $0 != name }, off: $0.off.filter { $0 != name }) }
+                .filter { !$0.value.on.isEmpty || !$0.value.off.isEmpty }
+            if store.folders?.isEmpty == true { store.folders = nil }
             if forget { forgetSignIn(server) }
             try save(store)
         }
@@ -266,7 +375,10 @@ public struct McpLogins {
             guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
             guard !store.servers.contains(where: { $0.name == newName }) else { throw McpError.exists(newName) }
             let old = store.servers[i]
-            store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers)
+            store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers, everywhere: old.everywhere)
+            store.folders = store.folders?.mapValues { r in
+                FolderRule(on: r.on.map { $0 == name ? newName : $0 }, off: r.off.map { $0 == name ? newName : $0 })
+            }
             let from = signInFolder(name), to = signInFolder(newName)
             if FileManager.default.fileExists(atPath: from.path) {
                 try? FileManager.default.removeItem(at: to)
@@ -302,7 +414,7 @@ public struct McpLogins {
     public func sync() throws {
         let store = load()
         moveSharedSignIns(store.servers)
-        let ready = store.servers.filter { $0.usesToken || (store.node != nil && isSignedIn($0)) }
+        let ready = store.servers.filter { ($0.usesToken || (store.node != nil && isSignedIn($0))) && $0.inEveryFolder }
         let data = try Self.config(for: ready, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path)
         if (try? Data(contentsOf: configFile)) == data { return }
         if ready.isEmpty, !FileManager.default.fileExists(atPath: configFile.path) { return }
@@ -385,6 +497,28 @@ public struct McpLogins {
             ]
         }
         return try JSONSerialization.data(withJSONObject: ["mcpServers": entries], options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// A folder as rules store it: absolute, standardized, no trailing slash.
+    static func key(_ folder: String) -> String {
+        let p = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath).standardizedFileURL.path
+        return p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+    }
+
+    /// Whether chats in `folder` get `server`: the most specific folder (itself or a parent) whose
+    /// rule names the server decides; otherwise the server's own default.
+    static func gets(_ server: Server, folder: String, rules: [String: FolderRule]) -> Bool {
+        var path = key(folder)
+        while true {
+            if let r = rules[path] {
+                if r.on.contains(server.name) { return true }
+                if r.off.contains(server.name) { return false }
+            }
+            if path == "/" || path.isEmpty { break }
+            let parent = (path as NSString).deletingLastPathComponent
+            path = parent.isEmpty ? "/" : parent
+        }
+        return server.inEveryFolder
     }
 
     /// A token as an Authorization value.

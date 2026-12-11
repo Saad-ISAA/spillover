@@ -10,6 +10,7 @@
   import AppIcon from "../components/AppIcon.svelte";
   import SectionHeader from "../components/SectionHeader.svelte";
   import AccountMenu from "../components/AccountMenu.svelte";
+  import McpFolderMenu from "../components/McpFolderMenu.svelte";
   import AssignFolderMenu from "../components/AssignFolderMenu.svelte";
   import Dropdown, { action, divider, type DropdownItem } from "../components/Dropdown.svelte";
 
@@ -132,6 +133,7 @@
     {:else}
       <div style="width:150px"></div>
     {/if}
+    <div class="mcp"><McpFolderMenu folder={path} /></div>
     <div class="menu"><AccountMenu folder={path} /></div>
     <Dropdown title="More" look="icon" items={() => {
       const items: DropdownItem[] = [
@@ -151,5 +153,6 @@
   .ficon { width: 22px; display: flex; justify-content: center; flex: none; }
   .openin { width: 40px; display: flex; justify-content: flex-end; gap: 3px; flex: none; }
   .usage { width: 150px; display: flex; gap: 10px; flex: none; }
+  .mcp { width: 110px; display: flex; justify-content: flex-end; flex: none; }
   .menu { width: 190px; display: flex; justify-content: flex-end; flex: none; }
 </style>

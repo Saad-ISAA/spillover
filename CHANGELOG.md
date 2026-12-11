@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.22 (2026-12-12)
+
+- Choose which MCP servers each folder gets. On the Folders page, each folder has an MCP menu next
+  to its account: all servers by default, untick the ones its chats don't need. Subfolders follow
+  their folder unless they choose for themselves. On the MCP servers page, a server can go to
+  every folder (the default) or only to the folders you pick, so a heavy server stays out of
+  chats that never use it. Each chat gets a configuration with only its folder's servers.
+  Command line: `spillover mcp folder <folder> --only a,b | --none | --reset` and
+  `spillover mcp everywhere <name> on|off`.
+
 ## 0.1.21 (2026-12-12)
 
 - MCP servers can now take a token instead of a sign-in. Add one with a token on the MCP servers

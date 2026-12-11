@@ -187,6 +187,16 @@ export interface McpLogin {
   signedIn: boolean;
   /** Takes a token (never sent to the app), so there is nothing to sign in to. */
   token: boolean;
+  /** Every folder gets it by default; false means only folders that turn it on. */
+  everywhere: boolean;
+}
+
+export interface McpFolder {
+  folder: string;
+  /** Names of the servers this folder's chats get. */
+  on: string[];
+  /** The folder has its own choice instead of the defaults. */
+  custom: boolean;
 }
 
 export interface McpCandidate {
@@ -203,6 +213,8 @@ export interface McpLoginsState {
   servers: McpLogin[];
   /** Servers in the accounts' settings that could move in, for every account. */
   candidates: McpCandidate[];
+  /** Each folder on the Folders page and the servers it gets. */
+  folders: McpFolder[];
 }
 
 export interface LoginChange {

@@ -272,4 +272,53 @@ final class McpLoginsTests: XCTestCase {
         XCTAssertEqual(there.servers().first?.headers, ["Authorization": "Bearer tok-4"])
         XCTAssertThrowsError(try there.importServers(Data("{}".utf8)))
     }
+
+    func testEachFolderGetsOnlyItsServers() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        try logins.add(name: "team-b", url: "https://b.example/mcp", token: "t2")
+        let site = try box.mkdir("site").path, inner = try box.mkdir("site/inner").path, other = try box.mkdir("other").path
+
+        // Default: every folder gets every server, through the shared file.
+        XCTAssertEqual(logins.chatConfig(for: other), logins.configFile)
+
+        // team-b only where a folder turns it on.
+        try logins.setEverywhere("team-b", false)
+        XCTAssertEqual(logins.serverNames(for: other), ["team-a"])
+        try logins.setFolder(site, on: ["team-b"], off: ["team-a"])
+        XCTAssertEqual(logins.serverNames(for: site), ["team-b"])
+        XCTAssertEqual(logins.serverNames(for: inner), ["team-b"], "subfolders follow their parent")
+        XCTAssertEqual(logins.serverNames(for: other), ["team-a"])
+
+        let config = try XCTUnwrap(logins.chatConfig(for: inner))
+        XCTAssertNotEqual(config, logins.configFile)
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: config)) as! [String: [String: Any]]
+        XCTAssertEqual(Array(obj["mcpServers"]!.keys), ["team-b"])
+        let shared = try JSONSerialization.jsonObject(with: Data(contentsOf: logins.configFile)) as! [String: [String: Any]]
+        XCTAssertEqual(Array(shared["mcpServers"]!.keys), ["team-a"], "the shared file holds only every-folder servers")
+
+        // A subfolder can choose exactly its set; nothing at all gives no config.
+        try logins.chooseFolder(inner, servers: [])
+        XCTAssertNil(logins.chatConfig(for: inner))
+        try logins.chooseFolder(inner, servers: ["team-a", "team-b"])
+        XCTAssertEqual(logins.serverNames(for: inner), ["team-a", "team-b"])
+        XCTAssertEqual(logins.folderServers([inner, other]).map(\.custom), [true, false])
+
+        // Renames and removals carry into the rules; reset follows the parents again.
+        try logins.rename("team-b", to: "team-c")
+        XCTAssertEqual(logins.serverNames(for: site), ["team-c"])
+        try logins.setFolder(inner, on: [], off: [])
+        XCTAssertEqual(logins.serverNames(for: inner), ["team-c"])
+        try logins.remove("team-c")
+        XCTAssertEqual(logins.serverNames(for: site), [])
+        XCTAssertThrowsError(try logins.setFolder(site, on: ["missing"], off: []))
+
+        // The launcher uses the folder's set.
+        try logins.setEverywhere("team-a", false)
+        XCTAssertNil(logins.chatConfig(for: other))
+        guard case .exec(let plan, _) = LaunchPlanner(env: env).plan(LaunchRequest(mode: .shellShim, cwd: other, args: [], environment: env.processEnv)) else { return XCTFail() }
+        XCTAssertFalse(plan.extraArgs.contains { $0.contains("/mcp/") })
+    }
 }

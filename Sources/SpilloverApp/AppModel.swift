@@ -67,6 +67,8 @@ final class AppModel: ObservableObject {
     /// MCP servers signed in once for the Mac, and ones in the normal setup that could be.
     @Published var mcpLogins: [McpLogins.Status] = []
     @Published var mcpCandidates: [McpLogins.Candidate] = []
+    /// The MCP servers each folder on the Folders page gets.
+    @Published var mcpFolders: [McpLogins.FolderServers] = []
     /// Chats being paused at a cap right now (by conversation id).
     var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
@@ -162,10 +164,12 @@ final class AppModel: ObservableObject {
             let mcp = McpLogins(env: env)
             try? mcp.sync()
             let mcpServers = mcp.status(), mcpCandidates = mcp.candidates()
+            let mcpFolders = mcp.folderServers(await MainActor.run { self.mcpFolderPaths() })
             await MainActor.run {
                 self.loginChanges = changes
                 self.mcpLogins = mcpServers
                 self.mcpCandidates = mcpCandidates
+                self.mcpFolders = mcpFolders
                 LoginNotifier.check(changes, profiles: profiles)
                 let changed = now.contains { id, login in
                     guard let before = self.logins[id] else { return false }  // first look
@@ -178,15 +182,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Folders the Folders page lists: the assigned ones, then the recent ones.
+    func mcpFolderPaths() -> [String] {
+        let assigned = routes.map(\.folder)
+        return assigned + recentFolders.map(\.path).filter { !assigned.contains($0) }.prefix(15)
+    }
+
     func refreshMcpLogins() {
         let env = self.env
+        let paths = mcpFolderPaths()
         Task.detached(priority: .utility) {
             let logins = McpLogins(env: env)
             try? logins.sync()
             let servers = logins.status(), candidates = logins.candidates()
+            let folders = logins.folderServers(paths)
             await MainActor.run {
                 self.mcpLogins = servers
                 self.mcpCandidates = candidates
+                self.mcpFolders = folders
             }
         }
     }
