@@ -78,6 +78,25 @@ final class LimitStopsTests: XCTestCase {
         XCTAssertEqual(stops.first?.cwd, "/Users/example/Code/shop")
     }
 
+    func testATerminalChatCountsOnlyWithHerdrOn() throws {
+        let box = try Sandbox()
+        let store = ProfileStore(env: box.env)
+        let id = "aa2b4c04-b973-4b65-852b-9336da28ecc1"
+        let terminal = limit.replacingOccurrences(of: "claude-vscode", with: "cli")
+        try box.write(".claude/projects/-Users-example-Code-shop/\(id).jsonl", [prompt, terminal].joined(separator: "\n"))
+        // An agent run stays out either way.
+        try box.write(".claude/projects/-Users-example-Code-shop/1b671a64-40d5-491e-99b0-da01ff1f3341.jsonl",
+                      limit.replacingOccurrences(of: "claude-vscode", with: "sdk-cli"))
+
+        XCTAssertEqual(LimitStops(env: box.env).scan(profiles: try store.all()).count, 0, "Herdr off: a terminal chat cannot be typed into")
+        var policy = AutoPolicyStore(env: box.env).current()
+        policy.herdr = true
+        try AutoPolicyStore(env: box.env).save(policy)
+        let stops = LimitStops(env: box.env).scan(profiles: try store.all())
+        XCTAssertEqual(stops.map(\.conversationId), [id])
+        XCTAssertEqual(stops.first?.cwd, "/Users/example/Code/shop")
+    }
+
     func testRoomStartsWhenTheLimitedWindowResets() {
         let stopped = Date(timeIntervalSince1970: 1_000_000)
         let reset = stopped.addingTimeInterval(1800)

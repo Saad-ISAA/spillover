@@ -20,9 +20,17 @@ public struct LimitStop: Equatable, Sendable {
 public struct LimitStops {
     /// What a resumed chat is sent.
     public static let message = "Your usage limit has reset. Please resume all work."
-    /// How Claude marks a chat that runs in the VS Code panel (the only chats Spillover can type
-    /// into; agents and scripted runs use other entrypoints).
+    /// How Claude marks a chat that runs in the VS Code panel (agents and scripted runs use other
+    /// entrypoints).
     static let editorEntrypoint = "claude-vscode"
+    /// How Claude marks a chat that runs in a terminal. Spillover can type into one only through
+    /// Herdr, so these count only with Herdr turned on.
+    static let terminalEntrypoint = "cli"
+
+    /// The entrypoints of chats Spillover can resume: the panel's, and a terminal's with Herdr on.
+    static func resumable(herdr: Bool) -> Set<String> {
+        herdr ? [editorEntrypoint, terminalEntrypoint] : [editorEntrypoint]
+    }
 
     private let env: SBEnvironment
 
@@ -53,11 +61,12 @@ public struct LimitStops {
             }
         }
         let marker = Data("\"rate_limit\"".utf8)
+        let entrypoints = Self.resumable(herdr: AutoPolicyStore(env: env).current().herdr)
         return newest.compactMap { id, copy in
             // Cheap check first: most transcripts never mention a limit near their end.
             let tail = Self.tail(of: copy.file, bytes: 64 * 1024)
             guard tail.range(of: marker) != nil, let stop = Self.stop(tail: tail), let cwd = stop.cwd,
-                stop.entrypoint == Self.editorEntrypoint
+                let entrypoint = stop.entrypoint, entrypoints.contains(entrypoint)
             else { return nil }
             let title = Self.title(transcript: copy.file)
             return LimitStop(

@@ -2,6 +2,8 @@
 
 ## 0.1.17 (2026-12-11)
 
+- Herdr: chats in terminals that stop at a usage limit are now found and resumed once their
+  account has room, like chats in the editor panel. Before, only panel chats were looked for.
 - Herdr: a new chat started with an option that takes a value, such as
   `claude --permission-mode bypassPermissions` or `claude --model opus`, now gets its id from the
   start like any other, so it can be moved to another account and resumed after a limit. Before,
