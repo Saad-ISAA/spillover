@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.17 (2026-12-11)
 
 - Herdr: a chat moved to another account, whose terminal ended with it, now comes back in its own
   tab. The new terminal keeps the ended one's name, its labels (the space and tab a Herdr window
