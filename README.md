@@ -25,7 +25,77 @@ It lives in the menu bar and also shows each account's session and weekly limits
 - **Safe by design**: it never reads, copies or stores a login token; every change to your editor or shell is backed up and can be undone with one button.
 - **Free and open source** (MIT). No account, no telemetry, no network requests of its own.
 
-> Status: early (0.1). macOS 14+. Claude Code first; Codex and other tools are planned.
+> Status: early (0.1). macOS 14+ and Linux (Ubuntu/Debian, `.deb`). Claude Code first; Codex and other tools are planned.
+
+## Features
+
+Everything Spillover does today, one line each.
+
+**Accounts and folders**
+
+- Assign each project folder to a Claude subscription; every new chat in that folder uses it. The most specific assignment wins.
+- Works from every launch path: the Claude panel in VS Code, Antigravity, Cursor and other VS Code family editors, `claude` in their terminals, and any other terminal.
+- Folders you did not assign use your normal login, one account, or Auto, as you choose.
+- Each folder shows the editor it is open in and its account's 5-hour and weekly use.
+- Existing `CLAUDE_CONFIG_DIR` folders can be adopted as accounts, keeping their logins.
+- New accounts can reuse your normal setup (settings, commands, agents, plugins, hooks, MCP servers) while logins, history and sessions stay separate.
+- Warns when an account starts holding another Claude login (for example after a browser sign-in picked the wrong one), with the old and new login masked.
+- Warns when two accounts are logged in to the same Claude login, since they share one set of limits.
+- Organization accounts (Team, Enterprise) ask before a chat is moved into them; Auto never moves chats there unless you allow it.
+- Fails closed: if an assignment can't be honoured, Claude refuses to start in that folder instead of quietly using another subscription.
+
+**Auto, caps and limits**
+
+- Auto starts each chat on the account with the most room and moves open chats on when an account reaches its threshold (90% by default).
+- A chat with background work (subagents, background commands) waits for it to finish before it moves.
+- Account caps: stop using an account at a share of its week or 5-hour window, say 70%, until that window resets.
+- Resume after limits (opt-in): chats stopped by a usage limit continue on their own once their account has room again.
+- 5-hour and weekly limits for every account, read the way `/usage` does (no message sent), with pace forecasts.
+- Optional notifications at 80% and 95%.
+- Live limits in Terminal chats (opt-in): limits recorded after every reply through Claude's statusline; your own statusline keeps running.
+- Token totals per day, model and folder from local session logs, with optional cost estimates from your own price list.
+- Keep Mac awake (opt-in): no sleep between the times you choose, so chats keep running overnight.
+
+**Chats**
+
+- Move an open chat to another account with its history, after its current reply, in the same panel or terminal.
+- Sessions lists every running chat, the account it is on, and the ones still on an old account after you reassigned their folder.
+- Chats moved or resumed by Spillover never run as a hidden second copy.
+
+**MCP servers**
+
+- An MCP servers page: set up a server once for the computer, and every chat on every account gets it.
+- Servers that sign in through a browser sign in once, through mcp-remote (installed at a pinned version, without install scripts); Spillover only checks that a sign-in exists, never reads it.
+- Servers that take a token keep it in Spillover's owner-only files; it goes straight to the server and is never shown again.
+- One server can be added several times (two accounts on the same service, say), and every entry can be renamed.
+- Finds servers in every account's settings, user-wide and per folder, lists each one once with every place it is set up, and moves it in under the name you choose, removing it from those places.
+- Token entries move to another computer of yours with `spillover mcp export | ssh <computer> spillover mcp import`; the export refuses to print to a screen.
+
+**Herdr**
+
+- Reaches Claude chats running in Herdr terminals, on macOS and Linux (Setup → Herdr, shown when Herdr is installed).
+- Terminal chats in Herdr are moved between accounts and resumed after a limit, like chats in the editor panel.
+- A moved chat whose terminal ended comes back in its own tab, with its name, space and tab.
+- When a chat is waiting on a question in Claude (a permission, a sign-in), Spillover does not type into it and tells you instead.
+
+**Linux**
+
+- A `.deb` package with the `spillover` command, its launcher and Spillover Desktop: a tray app with the same pages as the macOS app.
+- Terminals first: folders get their accounts through a `claude` command first on your `PATH`; editors are optional.
+- Limit checks, Auto moves, resume after limits and account logins work from the desktop app, with desktop notifications.
+
+**Command line and safety**
+
+- A CLI with the same features, `--json` output for scripts and front ends, and `spillover doctor` health checks.
+- Never reads, copies or stores a Claude login token; files are owner-only.
+- Every change to your editor or shell is backed up and can be undone in one step.
+- No network requests of its own (limits are read through the official Claude CLI). Free and open source (MIT), no account, no telemetry.
+
+**Planned**
+
+- Delegates: hand bounded work to models on other providers (for example Alibaba Cloud Model Studio) from Spillover, with an optional block for Claude's global instructions so Claude Code uses them for subagents.
+- Start new chats on another provider when every Claude account is full.
+- Codex and other tools.
 
 ## Screenshots
 
@@ -88,6 +158,19 @@ brew install --cask saad-isaa/spillover/spillover
 ```
 
 This also puts the `spillover` command on your `PATH`. Update with `brew upgrade --cask spillover`.
+
+### Linux
+
+Build the `.deb` from source (needs Swift, Rust and Node.js), then install it:
+
+```sh
+git clone https://github.com/Saad-ISAA/spillover.git
+cd spillover
+scripts/build-deb.sh
+sudo apt install ./dist/spillover_*_amd64.deb
+```
+
+Then run `spillover install --shell` so `claude` in your terminals follows your folder assignments, and open Spillover Desktop from your applications.
 
 ### Build from source
 
@@ -159,7 +242,7 @@ After connecting anything in the app, the CLI is at `~/.spillover/bin/spillover`
 
 ## Limitations
 
-- macOS only for now. Remote development (SSH, containers, WSL) runs Claude on the remote machine, outside Spillover's reach.
+- macOS and Linux. Remote development (SSH, containers, WSL) runs Claude on the remote machine, outside Spillover's reach.
 - Relies on the Claude Code extension's `claudeCode.claudeProcessWrapper` setting. **Health** warns if an extension update changes it.
 - The Claude panel's *Account & Usage* view may show “Auth method: Not specified” for routed sessions; the account, plan and usage shown are correct.
 - Resuming chats types into VS Code through the Accessibility permission. Builds are not signed with a Developer ID yet, so after an update macOS may keep showing Spillover as allowed while ignoring it: remove it from **Privacy & Security → Accessibility** with **–** and allow it again.
