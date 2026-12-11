@@ -2,7 +2,7 @@ import SwiftUI
 import SpilloverCore
 
 enum MainSection: String, CaseIterable, Identifiable, Hashable {
-    case overview, accounts, folders, sessions, usage, setup, health
+    case overview, accounts, folders, sessions, usage, mcp, setup, health
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         case .folders: return "Folders"
         case .sessions: return "Sessions"
         case .usage: return "Usage"
+        case .mcp: return "MCP servers"
         case .setup: return "Setup"
         case .health: return "Health"
         }
@@ -25,12 +26,13 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         case .folders: return "folder"
         case .sessions: return "bolt.horizontal"
         case .usage: return "chart.bar.xaxis"
+        case .mcp: return "powerplug"
         case .setup: return "wrench.and.screwdriver"
         case .health: return "stethoscope"
         }
     }
 
-    static let work: [MainSection] = [.overview, .accounts, .folders, .sessions, .usage]
+    static let work: [MainSection] = [.overview, .accounts, .folders, .sessions, .usage, .mcp]
     static let system: [MainSection] = [.setup, .health]
 }
 
@@ -105,6 +107,7 @@ struct MainWindow: View {
         case .folders: FoldersView()
         case .sessions: SessionsView()
         case .usage: UsageView()
+        case .mcp: McpView()
         case .setup: SetupView()
         case .health: HealthView()
         }
@@ -114,6 +117,7 @@ struct MainWindow: View {
         switch section {
         case .setup: return model.vscodeConnected ? 0 : 1
         case .sessions: return model.staleSessions.count
+        case .mcp: return model.mcpLogins.filter { !$0.signedIn }.count
         case .health: return model.health.filter { $0.status == .failure }.count
         default: return 0
         }

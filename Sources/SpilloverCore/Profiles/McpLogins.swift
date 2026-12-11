@@ -8,8 +8,10 @@ import Foundation
 /// MCP servers that sign in once for the whole machine instead of once per account. Claude keeps
 /// an MCP server's sign-in inside each account, so the same server needs a login in every one.
 /// A server listed here runs through `mcp-remote` (a small bridge, installed at a pinned version
-/// into `~/.spillover/mcp`), which keeps the sign-in in one folder, `~/.spillover/mcp/auth`, for
-/// every account. The launcher gives every chat, on every account, the servers that are signed in.
+/// into `~/.spillover/mcp`), which keeps the sign-in in one folder per entry,
+/// `~/.spillover/mcp/auth/<name>`, for every account. Each entry is its own sign-in, so one server
+/// can be listed more than once (two Cloudflare accounts, say). The launcher gives every chat, on
+/// every account, the entries that are signed in.
 ///
 /// Spillover never reads the sign-ins: it only checks that one exists. From your normal setup it
 /// reads only the name, address and kind of a server, and only for servers without headers.
@@ -50,6 +52,7 @@ public struct McpLogins {
         case installFailed(String)
         case claudeMissing
         case removeFailed(String)
+        case sameName
 
         public var errorDescription: String? {
             switch self {
@@ -65,6 +68,7 @@ public struct McpLogins {
             case .installFailed(let why): return "Could not install mcp-remote: \(why)"
             case .claudeMissing: return "Claude Code was not found."
             case .removeFailed(let why): return "Could not take the server out of your normal setup: \(why)"
+            case .sameName: return "That is already its name."
             }
         }
     }
@@ -101,7 +105,7 @@ public struct McpLogins {
 
     /// True when the bridge holds a sign-in for `server` (the file is checked, never read).
     public func isSignedIn(_ server: Server) -> Bool {
-        let file = authFolder.appendingPathComponent("mcp-remote-v1/\(Self.hash(server.url))_tokens.json")
+        let file = signInFolder(server.name).appendingPathComponent("mcp-remote-v1/\(Self.hash(server.url))_tokens.json")
         return FileManager.default.fileExists(atPath: file.path)
     }
 
@@ -159,6 +163,27 @@ public struct McpLogins {
         try sync()
     }
 
+    /// Renames an entry (its tools are named after it, `mcp__<name>__…`); the sign-in moves with it.
+    public func rename(_ name: String, to newName: String) throws {
+        guard name != newName else { throw McpError.sameName }
+        guard Self.isName(newName) else { throw McpError.badName(newName) }
+        if normalSetupServers()[newName] != nil { throw McpError.inNormalSetup(newName) }
+        try SafeFS.withLock(root: env.paths.root) {
+            var store = load()
+            guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
+            guard !store.servers.contains(where: { $0.name == newName }) else { throw McpError.exists(newName) }
+            let old = store.servers[i]
+            store.servers[i] = Server(name: newName, url: old.url, port: old.port)
+            let from = signInFolder(name), to = signInFolder(newName)
+            if FileManager.default.fileExists(atPath: from.path) {
+                try? FileManager.default.removeItem(at: to)
+                try FileManager.default.moveItem(at: from, to: to)
+            }
+            try save(store)
+        }
+        try sync()
+    }
+
     /// Deletes a server's sign-in, so the next `login` starts afresh.
     public func logout(_ name: String) throws {
         guard let server = servers().first(where: { $0.name == name }) else { throw McpError.unknown(name) }
@@ -173,7 +198,7 @@ public struct McpLogins {
         let node = try installBridge()
         var args = [loginScript.path, server.url, String(server.port)]
         if deviceCode { args.append("--device-code") }
-        let code = runner.runInteractive(node, args, env: bridgeEnvironment(node: node))
+        let code = runner.runInteractive(node, args, env: bridgeEnvironment(node: node, entry: server.name))
         try sync()
         return code
     }
@@ -181,6 +206,7 @@ public struct McpLogins {
     /// Writes the chats' configuration from the list and the sign-ins (only when it changed).
     public func sync() throws {
         let store = load()
+        moveSharedSignIns(store.servers)
         guard let node = store.node else { return }
         let data = try Self.config(for: store.servers.filter(isSignedIn), node: node, bridge: bridgeScript.path, auth: authFolder.path)
         if (try? Data(contentsOf: configFile)) == data { return }
@@ -255,7 +281,7 @@ public struct McpLogins {
         for s in servers {
             entries[s.name] = [
                 "type": "stdio", "command": node, "args": [bridge, s.url, String(s.port)],
-                "env": ["MCP_REMOTE_CONFIG_DIR": auth],
+                "env": ["MCP_REMOTE_CONFIG_DIR": auth + "/" + s.name],
             ]
         }
         return try JSONSerialization.data(withJSONObject: ["mcpServers": entries], options: [.prettyPrinted, .sortedKeys])
@@ -285,19 +311,36 @@ public struct McpLogins {
     }
 
     private func forgetSignIn(_ server: Server) {
-        let dir = authFolder.appendingPathComponent("mcp-remote-v1")
-        let prefix = Self.hash(server.url) + "_"
-        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where f.hasPrefix(prefix) {
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
-        }
+        try? FileManager.default.removeItem(at: signInFolder(server.name))
     }
 
-    private func bridgeEnvironment(node: String) -> [String: String] {
+    private func bridgeEnvironment(node: String, entry: String? = nil) -> [String: String] {
         var e = env.processEnv
         let dir = URL(fileURLWithPath: node).deletingLastPathComponent().path
         e["PATH"] = dir + ":" + (e["PATH"] ?? "/usr/bin:/bin")
-        e["MCP_REMOTE_CONFIG_DIR"] = authFolder.path
+        if let entry { e["MCP_REMOTE_CONFIG_DIR"] = signInFolder(entry).path }
         return e
+    }
+
+    /// The folder holding one entry's sign-in.
+    func signInFolder(_ name: String) -> URL { authFolder.appendingPathComponent(name, isDirectory: true) }
+
+    /// 0.1.19 kept one sign-in per address in `auth/` itself: move each into the folder of the
+    /// first entry with that address, so nobody signs in again. Files only move, never read.
+    private func moveSharedSignIns(_ servers: [Server]) {
+        let fm = FileManager.default
+        let shared = authFolder.appendingPathComponent("mcp-remote-v1")
+        guard let files = try? fm.contentsOfDirectory(atPath: shared.path), !files.isEmpty else { return }
+        for s in servers {
+            let prefix = Self.hash(s.url) + "_"
+            let mine = files.filter { $0.hasPrefix(prefix) }
+            guard !mine.isEmpty else { continue }
+            let dest = signInFolder(s.name).appendingPathComponent("mcp-remote-v1")
+            try? SafeFS.ensureDir(dest)
+            for f in mine where !fm.fileExists(atPath: dest.appendingPathComponent(f).path) {
+                try? fm.moveItem(at: shared.appendingPathComponent(f), to: dest.appendingPathComponent(f))
+            }
+        }
     }
 
     private func findNode() -> String? {

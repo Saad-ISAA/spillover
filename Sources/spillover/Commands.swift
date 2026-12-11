@@ -134,6 +134,10 @@ struct Commands {
             } else {
                 throw CLIError.failed("sign-in did not finish (exit \(code))")
             }
+        case "rename":
+            guard let newName = args.positional(3) else { throw CLIError.usage("spillover mcp rename <name> <new-name>") }
+            try logins.rename(try name(), to: newName)
+            Out.line("Renamed. Chats started from now on name its tools after '\(newName)'.")
         case "logout":
             try logins.logout(try name())
             Out.line("Forgot the sign-in.")
@@ -141,7 +145,7 @@ struct Commands {
             try logins.remove(try name(), forget: args.flag("forget"))
             Out.line("Removed. It's no longer given to chats.")
         default:
-            throw CLIError.usage("spillover mcp list|share|add|login|logout|remove")
+            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove")
         }
     }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.20 (2026-12-12)
+
+- MCP servers have their own page in the sidebar (they were in Setup). Each entry now has its own
+  sign-in, so one server can be added more than once for several accounts (two Cloudflare
+  accounts, say): "Another sign-in" adds it again under a new name. Entries can be renamed
+  (`spillover mcp rename <name> <new-name>`); the sign-in moves with them. Sign-ins made with
+  0.1.19 move to their entry on their own, without signing in again.
+
 ## 0.1.19 (2026-12-12)
 
 - MCP logins: an MCP server can now sign in once for the whole computer instead of once per

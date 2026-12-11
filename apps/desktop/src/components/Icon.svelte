@@ -18,6 +18,7 @@
   import OctagonExclamationPoint from "@lucide/svelte/icons/octagon-exclamation-point";
   import OctagonX from "@lucide/svelte/icons/octagon-x";
   import PanelLeft from "@lucide/svelte/icons/panel-left";
+  import Plug from "@lucide/svelte/icons/plug";
   import Plus from "@lucide/svelte/icons/plus";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
@@ -35,6 +36,7 @@
     "folder": Folder,
     "sessions": Activity,
     "usage": ChartColumn,
+    "mcp": Plug,
     "setup": Wrench,
     "health": Stethoscope,
     "refresh": RotateCw,

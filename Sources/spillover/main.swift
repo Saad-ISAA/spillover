@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.19"
+let version = "0.1.20"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -27,7 +27,8 @@ let help = """
 
       spillover mcp list [--json]             MCP servers signed in once for the whole machine
       spillover mcp share <name>              Move a server from your normal setup to them
-      spillover mcp add <name> <https-url>    Add a server by address
+      spillover mcp add <name> <https-url>    Add a server by address (again, for another sign-in)
+      spillover mcp rename <name> <new-name>  Rename it; its sign-in moves with it
       spillover mcp login <name> [--device-code]  Sign it in (once, for every account)
       spillover mcp logout <name>             Forget its sign-in
       spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)

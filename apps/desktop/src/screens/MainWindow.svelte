@@ -12,17 +12,19 @@
   import Sessions from "./Sessions.svelte";
   import Usage from "./Usage.svelte";
   import Setup from "./Setup.svelte";
+  import McpServers from "./McpServers.svelte";
   import Health from "./Health.svelte";
 
   const work: { id: Section; title: string }[] = [
     { id: "overview", title: "Overview" }, { id: "accounts", title: "Accounts" }, { id: "folders", title: "Folders" },
-    { id: "sessions", title: "Sessions" }, { id: "usage", title: "Usage" },
+    { id: "sessions", title: "Sessions" }, { id: "usage", title: "Usage" }, { id: "mcp", title: "MCP servers" },
   ];
   const system: { id: Section; title: string }[] = [{ id: "setup", title: "Setup" }, { id: "health", title: "Health" }];
 
   function badge(s: Section): number {
     if (s === "setup") return app.state && (!app.routingConnected || app.editorWarning) ? 1 : 0;
     if (s === "sessions") return app.staleSessions.length;
+    if (s === "mcp") return (app.state?.mcpLogins?.servers ?? []).filter((x) => !x.signedIn).length;
     if (s === "health") return app.health.filter((h) => h.status === "failure").length;
     return 0;
   }
@@ -57,6 +59,7 @@
         {:else if app.section === "folders"}<Folders />
         {:else if app.section === "sessions"}<Sessions />
         {:else if app.section === "usage"}<Usage />
+        {:else if app.section === "mcp"}<McpServers />
         {:else if app.section === "setup"}<Setup />
         {:else}<Health />{/if}
       {/if}

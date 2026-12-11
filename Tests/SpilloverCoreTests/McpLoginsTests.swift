@@ -27,8 +27,8 @@ final class McpLoginsTests: XCTestCase {
         return (box, env, runner)
     }
 
-    private func signIn(_ logins: McpLogins, _ url: String) throws {
-        let dir = logins.authFolder.appendingPathComponent("mcp-remote-v1")
+    private func signIn(_ logins: McpLogins, _ name: String, _ url: String) throws {
+        let dir = logins.signInFolder(name).appendingPathComponent("mcp-remote-v1")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: dir.appendingPathComponent("\(McpLogins.hash(url))_tokens.json").path, contents: Data("{}".utf8))
     }
@@ -81,7 +81,7 @@ final class McpLoginsTests: XCTestCase {
         try logins.add(name: "other", url: "https://other.example/mcp")
         XCTAssertNil(logins.chatConfig(), "nothing is signed in yet")
 
-        try signIn(logins, "https://mcp.example.com/mcp")
+        try signIn(logins, "notes", "https://mcp.example.com/mcp")
         try logins.sync()
         let config = try XCTUnwrap(logins.chatConfig())
         let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: config)) as! [String: [String: [String: Any]]]
@@ -89,7 +89,7 @@ final class McpLoginsTests: XCTestCase {
         let entry = obj["mcpServers"]!["notes"]!
         XCTAssertEqual(entry["type"] as? String, "stdio")
         XCTAssertEqual((entry["args"] as? [String])?.suffix(2), ["https://mcp.example.com/mcp", "34110"])
-        XCTAssertEqual((entry["env"] as? [String: String])?["MCP_REMOTE_CONFIG_DIR"], logins.authFolder.path)
+        XCTAssertEqual((entry["env"] as? [String: String])?["MCP_REMOTE_CONFIG_DIR"], logins.signInFolder("notes").path)
 
         // A chat on a routed account and one in an unassigned folder both get it.
         let service = AppService(env: env)
@@ -128,6 +128,56 @@ final class McpLoginsTests: XCTestCase {
         XCTAssertTrue(call.executable.hasSuffix("/node"))
         XCTAssertEqual(Array(call.args.suffix(3)), ["https://mcp.example.com/mcp", "34110", "--device-code"])
         XCTAssertTrue(call.args.first?.hasSuffix("dist/client.js") == true)
-        XCTAssertEqual(call.env?["MCP_REMOTE_CONFIG_DIR"], logins.authFolder.path)
+        XCTAssertEqual(call.env?["MCP_REMOTE_CONFIG_DIR"], logins.signInFolder("notes").path)
+    }
+
+    func testOneServerCanHoldSeveralSignIns() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        let url = "https://mcp.example.com/mcp"
+        try logins.add(name: "cloud-work", url: url)
+        try logins.add(name: "cloud-home", url: url)
+        XCTAssertEqual(logins.servers().map(\.port), [34110, 34111])
+        try signIn(logins, "cloud-work", url)
+        try logins.sync()
+        XCTAssertEqual(logins.status().map(\.signedIn), [true, false], "each entry is its own sign-in")
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: logins.configFile)) as! [String: [String: Any]]
+        XCTAssertEqual(Array(obj["mcpServers"]!.keys), ["cloud-work"])
+    }
+
+    func testRenamingKeepsTheSignIn() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        let url = "https://mcp.example.com/mcp"
+        try logins.add(name: "cloud", url: url)
+        try signIn(logins, "cloud", url)
+        try logins.rename("cloud", to: "cloud-work")
+        XCTAssertEqual(logins.status().map(\.name), ["cloud-work"])
+        XCTAssertEqual(logins.status().map(\.signedIn), [true])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logins.signInFolder("cloud").path))
+        XCTAssertThrowsError(try logins.rename("cloud-work", to: "bad name"))
+        XCTAssertThrowsError(try logins.rename("missing", to: "x"))
+        try logins.add(name: "other", url: url)
+        XCTAssertThrowsError(try logins.rename("other", to: "cloud-work"), "names stay unique")
+    }
+
+    func testASignInFromBeforeEntriesHadFoldersIsKept() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        let url = "https://mcp.example.com/mcp"
+        try logins.add(name: "notes", url: url)
+        // 0.1.19 kept sign-ins in auth/mcp-remote-v1 itself.
+        let shared = logins.authFolder.appendingPathComponent("mcp-remote-v1")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        for f in ["tokens.json", "client_info.json"] {
+            FileManager.default.createFile(atPath: shared.appendingPathComponent("\(McpLogins.hash(url))_\(f)").path, contents: Data("{}".utf8))
+        }
+        try logins.sync()
+        XCTAssertEqual(logins.status().map(\.signedIn), [true])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logins.signInFolder("notes").appendingPathComponent("mcp-remote-v1/\(McpLogins.hash(url))_client_info.json").path))
+        XCTAssertNotNil(logins.chatConfig())
     }
 }

@@ -267,4 +267,4 @@ export interface Resolution {
 
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";
 
-export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "setup" | "health";
+export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "mcp" | "setup" | "health";

@@ -66,13 +66,6 @@ struct SetupView: View {
                 AwakeSettings()
             }
 
-            settingRow(
-                "MCP logins",
-                "Sign in to an MCP server once for this Mac instead of once per account. Spillover runs it through mcp-remote, keeps the sign-in in one place, and gives it to every chat on every account."
-            ) {
-                McpLoginsSettings()
-            }
-
             settingRow("Limit tracking", "Each account records its limits through its Claude statusline. Your own statusline keeps working.") {
                 VStack(spacing: 0) {
                     ForEach(Array(model.profiles.enumerated()), id: \.element.id) { i, p in
@@ -361,58 +354,3 @@ private struct AwakeSettings: View {
     }
 }
 
-private struct McpLoginsSettings: View {
-    @EnvironmentObject var model: AppModel
-    @State private var name = ""
-    @State private var url = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(model.mcpLogins, id: \.name) { s in
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(s.name).font(TypeScale.body).foregroundStyle(Ink.text)
-                        Text(s.address).font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer()
-                    if s.signedIn {
-                        Pill(text: "Signed in", tone: .positive)
-                        Button("Sign out") { model.mcp { try $0.logout(s.name) } }.buttonStyle(QuietButtonStyle())
-                    } else {
-                        Button("Sign in") { model.mcpSignIn(s.name) }.buttonStyle(PrimaryButtonStyle())
-                    }
-                    Button("Remove") { model.mcp { try $0.remove(s.name, forget: true) } }.buttonStyle(QuietButtonStyle(tone: .negative))
-                }
-            }
-            if !model.mcpCandidates.isEmpty {
-                Text("In your normal setup").font(TypeScale.metaStrong).foregroundStyle(Ink.muted)
-                ForEach(model.mcpCandidates, id: \.name) { c in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(c.name).font(TypeScale.body).foregroundStyle(Ink.text)
-                            Text(c.address).font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1).truncationMode(.middle)
-                        }
-                        Spacer()
-                        Button("Use for every account") {
-                            model.mcp(done: "\(c.name) now signs in once for every account. Sign it in next.") { _ = try $0.share(c.name) }
-                        }.buttonStyle(QuietButtonStyle())
-                    }
-                }
-            }
-            HStack(spacing: 8) {
-                TextField("name", text: $name).textFieldStyle(.spillover).frame(width: 110)
-                TextField("https://example.com/mcp", text: $url).textFieldStyle(.spillover)
-                Button("Add") {
-                    let n = name.trimmingCharacters(in: .whitespaces), u = url.trimmingCharacters(in: .whitespaces)
-                    model.mcp(done: "Added \(n). Sign it in next.") { _ = try $0.add(name: n, url: u) }
-                    name = ""
-                    url = ""
-                }
-                .buttonStyle(QuietButtonStyle())
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || url.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            Text("Needs Node.js. Chats already open get a new sign-in when they start again.")
-                .font(TypeScale.meta).foregroundStyle(Ink.faint)
-        }
-    }
-}
