@@ -149,6 +149,8 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 | ![Accounts: each Claude login with its limits and assigned folders](docs/screenshots/accounts-light.png) | ![Folders: each project folder and the account it uses](docs/screenshots/folders-light.png) |
 | **Sessions** | **Usage** |
 | ![Sessions: every running chat and its account, with a move button for one on an old account](docs/screenshots/sessions-dark.png) | ![Usage: tokens per day, by model and by folder, and the limit history](docs/screenshots/usage-light.png) |
+| **MCP servers** | |
+| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | |
 
 All screenshots use made-up sample data (`scripts/seed-demo.swift`).
 

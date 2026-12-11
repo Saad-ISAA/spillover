@@ -212,5 +212,17 @@ write(
      "roomSince":"\(iso.string(from: now.addingTimeInterval(-4 * 3600 - 120)))","attemptedAt":"\(iso.string(from: now.addingTimeInterval(-4 * 3600)))","outcome":"resumed"}}
     """, to: home.appendingPathComponent(".spillover/limit-resumes.json"))
 
+// Made-up MCP servers: two that go to every folder, one only to the folders that turn it on.
+let code = home.appendingPathComponent("Code").path
+write(
+    """
+    {"servers":[
+      {"name":"docs-search","url":"https://mcp.docs.example.com/mcp","port":34110,"headers":{"Authorization":"Bearer demo"}},
+      {"name":"issue-tracker","url":"https://mcp.tracker.example.com/mcp","port":34111,"headers":{"Authorization":"Bearer demo"}},
+      {"name":"design-library","url":"https://mcp.design.example.com/mcp","port":34112,"headers":{"Authorization":"Bearer demo"},"everywhere":false}]}
+    """, to: home.appendingPathComponent(".spillover/mcp/servers.json"))
+run(["mcp", "folder", "\(code)/blog", "--off", "issue-tracker"])
+run(["mcp", "folder", "\(code)/client-portal", "--on", "design-library"])
+
 print("Seeded \(home.path)")
 print("Run the app against it: SPILLOVER_REAL_CLAUDE=\(home.path)/bin/claude scripts/demo-screenshot.sh \(home.path) popover out.png")
