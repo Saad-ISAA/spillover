@@ -178,6 +178,14 @@ export interface StoppedChat {
   missed: boolean;
 }
 
+export interface LoginChange {
+  profileId: string;
+  /** Masked email and organization, e.g. "j***@example.com (Acme)". */
+  from: string;
+  to: string;
+  at: string;
+}
+
 export interface StateReport {
   schema: number;
   generatedAt: string;
@@ -185,6 +193,8 @@ export interface StateReport {
   home: string;
   accounts: Account[];
   routesProblem?: string;
+  /** Accounts that started holding another Claude login, until the user says it is right. */
+  loginChanges?: LoginChange[];
   folders: Folder[];
   sessions: Session[];
   openWindows: OpenWindow[];

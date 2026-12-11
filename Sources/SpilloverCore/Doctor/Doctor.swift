@@ -29,6 +29,7 @@ public struct Doctor {
         checks += routeChecks(profiles: profiles)
         checks += editorChecks()
         checks += shimChecks()
+        checks += loginChangeChecks(profiles: profiles)
         #if os(Linux)
         // No Keychain on Linux: logins live in each account's credential file.
         if keychain != nil { checks += loginFileChecks(profiles: profiles) }
@@ -39,6 +40,17 @@ public struct Doctor {
     }
 
     // MARK: Checks
+
+    /// Accounts that started holding another Claude login (read-only: what `LoginWatch` noted).
+    private func loginChangeChecks(profiles: [Profile]) -> [HealthCheck] {
+        let ids = Set(profiles.map(\.id))
+        return LoginWatch(env: env).pending().filter { ids.contains($0.profileId) }.map { c in
+            HealthCheck(
+                id: "login-change-\(c.profileId)", title: "Login of '\(c.profileId)'", status: .warning,
+                detail: "changed from \(c.from.label) to \(c.to.label). If that is wrong, log it in again "
+                    + "(spillover profile login \(c.profileId)); if it is right: spillover profile login-ok \(c.profileId)")
+        }
+    }
 
     private func permissionChecks() -> [HealthCheck] {
         let paths = env.paths

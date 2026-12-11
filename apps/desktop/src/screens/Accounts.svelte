@@ -115,6 +115,7 @@
 {#snippet card(a: Account)}
   {@const login = app.login(a.id)}
   {@const twins = a.sameLoginAs.map((id) => app.account(id)?.name ?? id)}
+  {@const change = app.loginChange(a.id)}
   <div class="panel" style="padding:20px">
     <div class="row" style="align-items:flex-start;gap:14px">
       <Monogram id={a.id} size={40} />
@@ -193,6 +194,12 @@
         {/each}
       </div>
     </div>
+
+    {#if change}
+      <Notice icon="warning" tone="warning" text="This account's Claude login changed from {change.from} to {change.to}. If that is wrong, log it in again with the right account.">
+        {#snippet action()}<button class="btn-quiet" onclick={() => void app.confirmLogin(a.id)}>It's right</button>{/snippet}
+      </Notice>
+    {/if}
 
     {#if twins.length}
       <Notice icon="warning" tone="warning" text="Same Claude login as {twins.join(', ')}: these are one account, sharing one set of limits. Log one of them in to another Claude account." />

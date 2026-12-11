@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.17"
+let version = "0.1.18"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -22,6 +22,7 @@ let help = """
       spillover status [--json] [--offline]   Profiles, logins, usage, assigned folders, setup
       spillover profile list
       spillover profile logins [id] --json    Login state of every account (runs claude auth status)
+      spillover profile login-ok <id>         The account's new Claude login is right: stop warning
       spillover profile sharing <id> --json   What an account links from your normal setup
       spillover profile create <name>         New isolated profile (then log in)
       spillover profile adopt <name> <dir>    Register an existing Claude config dir

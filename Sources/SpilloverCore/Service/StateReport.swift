@@ -190,6 +190,14 @@ public struct StateReport: Encodable, Sendable {
         public let unavailable: [String]
     }
 
+    /// An account that started holding another Claude login, waiting for the user to confirm.
+    public struct LoginChange: Encodable, Sendable {
+        public let profileId: String
+        public let from: String
+        public let to: String
+        public let at: Date
+    }
+
     public struct StoppedChat: Encodable, Sendable {
         public let conversationId: String
         public let title: String?
@@ -216,6 +224,7 @@ public struct StateReport: Encodable, Sendable {
     public let home: String
     public let accounts: [Account]
     public let routesProblem: String?
+    public let loginChanges: [LoginChange]
     public let folders: [Folder]
     public let sessions: [Session]
     public let openWindows: [OpenWindow]
@@ -305,7 +314,11 @@ extension StateReport {
 
         return StateReport(
             schema: schema, generatedAt: now, platform: platformName, home: env.home.path,
-            accounts: accounts, routesProblem: routesProblem, folders: folders,
+            accounts: accounts, routesProblem: routesProblem,
+            loginChanges: LoginWatch(env: env).observe(profiles, now: now).map {
+                LoginChange(profileId: $0.profileId, from: $0.from.label, to: $0.to.label, at: $0.at)
+            },
+            folders: folders,
             sessions: assessed.map(session),
             openWindows: windows,
             headroom: ranked.map { Headroom(profileId: $0.profile.id, peak: $0.peakPercentage) },

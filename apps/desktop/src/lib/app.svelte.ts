@@ -285,8 +285,40 @@ class AppState {
       }
       this.updateTray();
       this.autoMoveChats();
+      this.notifyLoginChanges(s);
     } catch (e) {
       this.loadError = (e as Error).message;
+    }
+  }
+
+  /** Login changes already told as a desktop notification (once each, per run of the app). */
+  private toldLoginChanges = new Set<string>();
+
+  private notifyLoginChanges(s: StateReport) {
+    for (const c of s.loginChanges ?? []) {
+      const key = `${c.profileId}|${c.to}|${c.at}`;
+      if (this.toldLoginChanges.has(key)) continue;
+      this.toldLoginChanges.add(key);
+      const name = this.account(c.profileId)?.name ?? c.profileId;
+      void invoke("notify", {
+        title: `${name} is on another Claude login`,
+        body: `It changed from ${c.from} to ${c.to}. If that is wrong, log it in again in Spillover's Accounts.`,
+      }).catch(() => {});
+    }
+  }
+
+  loginChange(id: string) {
+    return this.state?.loginChanges?.find((c) => c.profileId === id);
+  }
+
+  /** The user says the account's new login is right. */
+  async confirmLogin(id: string) {
+    try {
+      const out = await cli(["profile", "login-ok", id]);
+      if (!out.ok) throw new Error(failure(out));
+      await this.refreshState();
+    } catch (e) {
+      this.show("error", (e as Error).message);
     }
   }
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.18 (2026-12-11)
+
+- Accounts: Spillover now notices when an account starts holding another Claude login, for
+  example after a sign-in that used whichever account the browser was signed in to. The account
+  shows a warning with the old and new login (masked email and organization), a system
+  notification says so once, and `spillover doctor` lists it. Choose "It's right" (or run
+  `spillover profile login-ok <id>`) to keep the new login; logging the account back in to its
+  old login clears the warning on its own. Before, the change was only visible when two accounts
+  ended up sharing one login.
+
 ## 0.1.17 (2026-12-11)
 
 - Herdr: chats in terminals that stop at a usage limit are now found and resumed once their

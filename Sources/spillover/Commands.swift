@@ -103,6 +103,14 @@ struct Commands {
             try logins(args)
         case "sharing":
             try sharing(args)
+        case "login-ok":
+            // The user says an account's new Claude login is right: stop warning about it.
+            let p = try requireProfile(args.positional(2))
+            if try LoginWatch(env: env).dismiss(p.id) {
+                Out.line("Noted: '\(p.id)' keeps its new login.")
+            } else {
+                Out.line("No login change waiting for '\(p.id)'.")
+            }
         case "create":
             guard let name = args.positional(2) else { throw CLIError.usage("spillover profile create <name>") }
             let p = try service.profiles.create(displayName: name)

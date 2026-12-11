@@ -123,6 +123,24 @@ enum DockPresence {
     }
 }
 
+/// Posts a notification once per login change: an account that started holding another Claude
+/// login (a sign-in that used the browser's account, say).
+enum LoginNotifier {
+    static func check(_ changes: [LoginWatch.Change], profiles: [Profile]) {
+        guard Preferences.isBundled else { return }
+        for c in changes {
+            let key = "login-change-\(c.profileId)-\(c.to.fingerprint)-\(Int(c.at.timeIntervalSince1970))"
+            guard !UserDefaults.standard.bool(forKey: key) else { continue }
+            UserDefaults.standard.set(true, forKey: key)
+            let name = profiles.first { $0.id == c.profileId }?.displayName ?? c.profileId
+            let content = UNMutableNotificationContent()
+            content.title = "\(name) is on another Claude login"
+            content.body = "It changed from \(c.from.label) to \(c.to.label). If that is wrong, log it in again in Spillover's Accounts."
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
+        }
+    }
+}
+
 /// Posts a notification once per account, limit window and threshold, with a one-click action
 /// that moves that account's folders and open chats to the account with the most room.
 enum LimitNotifier {

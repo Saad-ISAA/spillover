@@ -62,6 +62,8 @@ final class AppModel: ObservableObject {
     var checkingStoppedChats = false
     /// The login each account holds (`AccountIdentity`, nil when logged out).
     @Published var logins: [String: String?] = [:]
+    /// Accounts that started holding another Claude login, until the user says it is right.
+    @Published var loginChanges: [LoginWatch.Change] = []
     /// Chats being paused at a cap right now (by conversation id).
     var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
@@ -153,7 +155,10 @@ final class AppModel: ObservableObject {
             var found: [String: String?] = [:]
             for p in profiles { found[p.id] = AccountIdentity.current(p, env: env) }
             let now = found
+            let changes = LoginWatch(env: env).observe(profiles)
             await MainActor.run {
+                self.loginChanges = changes
+                LoginNotifier.check(changes, profiles: profiles)
                 let changed = now.contains { id, login in
                     guard let before = self.logins[id] else { return false }  // first look
                     return before != login
@@ -163,6 +168,18 @@ final class AppModel: ObservableObject {
                 if changed { self.refreshLimits() }
             }
         }
+    }
+
+    /// The user says `profile`'s new login is right.
+    func confirmLogin(of profile: Profile) {
+        do {
+            try LoginWatch(env: env).dismiss(profile.id)
+            loginChanges.removeAll { $0.profileId == profile.id }
+        } catch { show(.error, error.localizedDescription) }
+    }
+
+    func loginChange(of profile: Profile) -> LoginWatch.Change? {
+        loginChanges.first { $0.profileId == profile.id }
     }
 
     /// Other accounts holding the same login as `profile` (they are one Claude account).

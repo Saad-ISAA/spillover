@@ -86,6 +86,20 @@ fn open_account_shell(id: String, folder: Option<String>) -> Result<(), String> 
     platform::open_terminal(&argv)
 }
 
+/// A desktop notification through the system's `notify-send` (libnotify); nothing when it is
+/// not installed.
+#[tauri::command]
+fn notify(title: String, body: String) {
+    if let Ok(mut child) = Command::new("notify-send")
+        .args(["--app-name=Spillover", "--", &title, &body])
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
 /// Shows a folder in the file manager.
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
@@ -202,6 +216,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             run_cli,
+            notify,
             open_terminal,
             open_account_shell,
             reveal,

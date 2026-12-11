@@ -164,6 +164,14 @@ private struct AccountCard: View {
                 Spacer(minLength: 0)
             }
 
+            if let change = model.loginChange(of: profile) {
+                Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
+                       text: "This account's Claude login changed from \(change.from.label) to \(change.to.label). If that is wrong, log it in again with the right account.") {
+                    Button("It's right") { model.confirmLogin(of: profile) }
+                        .buttonStyle(.borderless).font(TypeScale.body)
+                }
+            }
+
             let twins = model.sameLogin(as: profile)
             if !twins.isEmpty {
                 Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
