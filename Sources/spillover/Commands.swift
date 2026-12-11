@@ -109,21 +109,43 @@ struct Commands {
             if servers.isEmpty {
                 Out.line("No MCP servers sign in through Spillover yet.")
             } else {
-                Out.table([["NAME", "SIGNED IN", "PORT", "ADDRESS"]]
-                    + servers.map { [$0.name, $0.signedIn ? "yes" : "no", String($0.port), $0.address] })
+                Out.table([["NAME", "READY", "KIND", "ADDRESS"]]
+                    + servers.map { [$0.name, $0.signedIn ? "yes" : "no", $0.token ? "token" : "sign-in :\($0.port)", $0.address] })
             }
             let candidates = logins.candidates()
             if !candidates.isEmpty {
-                Out.line("\nIn your normal setup (spillover mcp share <name> to sign in once for the machine):")
-                candidates.forEach { Out.line("  \($0.name)  \($0.address)") }
+                Out.line("\nIn your accounts' settings (spillover mcp share <id> [--as <name>] to give it to every account):")
+                for c in candidates {
+                    Out.line("  \(c.id)  \(c.name)  \(c.address)\(c.token ? "  (token)" : "")")
+                    c.places.forEach { Out.line("            \($0)") }
+                }
             }
         case "share":
-            let s = try logins.share(try name())
-            Out.line("'\(s.name)' now signs in once for every account. Next: spillover mcp login \(s.name)")
+            let s = try logins.share(try name(), as: args.option("as"))
+            Out.line(s.usesToken
+                ? "'\(s.name)' is now given to every account. Restart open chats to give them it."
+                : "'\(s.name)' now signs in once for every account. Next: spillover mcp login \(s.name)")
         case "add":
-            guard let url = args.positional(3) else { throw CLIError.usage("spillover mcp add <name> <https-url>") }
-            let s = try logins.add(name: try name(), url: url)
-            Out.line("Added '\(s.name)'. Next: spillover mcp login \(s.name)")
+            guard let url = args.positional(3) else { throw CLIError.usage("spillover mcp add <name> <https-url> [--token-stdin]") }
+            var token: String? = nil
+            if args.flag("token-stdin") {
+                let t = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { throw CLIError.usage("Give the token on standard input.") }
+                token = t
+            }
+            let s = try logins.add(name: try name(), url: url, token: token)
+            Out.line(s.usesToken ? "Added '\(s.name)' with its token." : "Added '\(s.name)'. Next: spillover mcp login \(s.name)")
+        case "export":
+            // Holds tokens: only into a pipe or file, never onto the screen.
+            guard isatty(STDOUT_FILENO) == 0 else {
+                throw CLIError.usage("The export holds tokens: send it into a pipe or a file, e.g. spillover mcp export | ssh other-machine spillover mcp import")
+            }
+            let data = try logins.exportServers(Array(args.positionals.dropFirst(2)))
+            FileHandle.standardOutput.write(data)
+        case "import":
+            let added = try logins.importServers(FileHandle.standardInput.readDataToEndOfFile())
+            Out.line(added.isEmpty ? "Nothing new to add." : "Added: " + added.joined(separator: ", "))
         case "login":
             let n = try name()
             Out.line("Signing '\(n)' in for every account. The sign-in page returns to this machine on port \(logins.servers().first { $0.name == n }?.port ?? 0).")
@@ -145,7 +167,7 @@ struct Commands {
             try logins.remove(try name(), forget: args.flag("forget"))
             Out.line("Removed. It's no longer given to chats.")
         default:
-            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove")
+            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|export|import")
         }
     }
 

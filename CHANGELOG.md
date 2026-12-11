@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.21 (2026-12-12)
+
+- MCP servers can now take a token instead of a sign-in. Add one with a token on the MCP servers
+  page (or `spillover mcp add <name> <url> --token-stdin`); the token is kept in Spillover's
+  owner-only files, sent straight to the server, and never shown again. The page now also finds
+  servers in every account's settings, user-wide and per folder, and lists the same server once
+  with every place it is set up. "Use for every account" moves it in under a name you choose
+  (`spillover mcp share <id> --as <name>`) and removes it from each of those places, as the
+  account it was set up in. Token entries can move to another computer of yours with
+  `spillover mcp export | ssh <computer> spillover mcp import`; the export refuses to print to a
+  screen.
+
 ## 0.1.20 (2026-12-12)
 
 - MCP servers have their own page in the sidebar (they were in Setup). Each entry now has its own

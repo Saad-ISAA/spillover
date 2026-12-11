@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.20"
+let version = "0.1.21"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -25,9 +25,12 @@ let help = """
       spillover profile login-ok <id>         The account's new Claude login is right: stop warning
       spillover profile sharing <id> --json   What an account links from your normal setup
 
-      spillover mcp list [--json]             MCP servers signed in once for the whole machine
-      spillover mcp share <name>              Move a server from your normal setup to them
+      spillover mcp list [--json]             MCP servers given to every account (and ones to move in)
+      spillover mcp share <id> [--as <name>]  Move a server from any account's settings to them
       spillover mcp add <name> <https-url>    Add a server by address (again, for another sign-in)
+      spillover mcp add <name> <url> --token-stdin  Add one that takes a token (read from stdin)
+      spillover mcp export [<name>...]        Token entries as JSON, into a pipe (never the screen)
+      spillover mcp import                    Add token entries exported on another machine
       spillover mcp rename <name> <new-name>  Rename it; its sign-in moves with it
       spillover mcp login <name> [--device-code]  Sign it in (once, for every account)
       spillover mcp logout <name>             Forget its sign-in

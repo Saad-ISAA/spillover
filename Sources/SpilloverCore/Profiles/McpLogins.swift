@@ -13,8 +13,12 @@ import Foundation
 /// can be listed more than once (two Cloudflare accounts, say). The launcher gives every chat, on
 /// every account, the entries that are signed in.
 ///
-/// Spillover never reads the sign-ins: it only checks that one exists. From your normal setup it
-/// reads only the name, address and kind of a server, and only for servers without headers.
+/// An entry can also carry a token instead (a server that takes a key in a header rather than a
+/// browser sign-in). Its headers stay in Spillover's owner-only files and go to chats directly,
+/// without the bridge; Spillover never prints or shows them.
+///
+/// Spillover never reads the sign-ins: it only checks that one exists. It looks for servers to
+/// move in across every account's settings, user-wide and per folder.
 public struct McpLogins {
     /// The bridge version Spillover installs. Raise it on purpose, after reading what changed.
     public static let bridgeVersion = "0.17.4"
@@ -25,6 +29,10 @@ public struct McpLogins {
         public let url: String
         /// The local port the sign-in page returns to (fixed, so it can be forwarded).
         public let port: Int
+        /// Set for a token entry: sent with every request, so no sign-in is needed. Secret.
+        var headers: [String: String]? = nil
+
+        public var usesToken: Bool { headers != nil }
     }
 
     public struct Status: Encodable, Equatable, Sendable {
@@ -32,13 +40,37 @@ public struct McpLogins {
         /// Scheme, host and path only: a query can hold a key.
         public let address: String
         public let port: Int
+        /// True for a token entry, and for a sign-in entry once it is signed in.
         public let signedIn: Bool
+        /// A token entry: nothing to sign in to.
+        public let token: Bool
     }
 
-    /// A server in your normal setup that could sign in once for the machine instead.
+    /// A server in an account's settings that could move into Spillover, for every account.
     public struct Candidate: Encodable, Equatable, Sendable {
+        /// Stable for the same address (and token): pass it to `share`.
+        public let id: String
         public let name: String
         public let address: String
+        /// It carries a token (headers) rather than signing in.
+        public let token: Bool
+        /// Where it is set up now, as "account" or "account: folder".
+        public let places: [String]
+    }
+
+    /// One place a server is set up: an account, user-wide (`folder` nil) or for one folder.
+    struct Place: Equatable {
+        let profile: Profile
+        let folder: String?
+        let entryName: String
+    }
+
+    struct Found {
+        let id: String
+        let name: String
+        let url: String
+        let headers: [String: String]?
+        var places: [Place]
     }
 
     public enum McpError: Error, Equatable, LocalizedError {
@@ -53,6 +85,8 @@ public struct McpLogins {
         case claudeMissing
         case removeFailed(String)
         case sameName
+        case usesToken(String)
+        case badImport
 
         public var errorDescription: String? {
             switch self {
@@ -63,12 +97,14 @@ public struct McpLogins {
                 return "'\(n)' is already in your normal setup. Use: spillover mcp share \(n)"
             case .unknown(let n): return "No MCP login named '\(n)'."
             case .notEligible(let n):
-                return "'\(n)' in your normal setup is not an http server without headers, so it can't sign in through Spillover."
+                return "'\(n)' is not an http server Spillover can share (or several servers have that name: use its id)."
             case .nodeMissing: return "Node.js was not found. Install it, then try again."
             case .installFailed(let why): return "Could not install mcp-remote: \(why)"
             case .claudeMissing: return "Claude Code was not found."
             case .removeFailed(let why): return "Could not take the server out of your normal setup: \(why)"
             case .sameName: return "That is already its name."
+            case .usesToken(let n): return "'\(n)' uses a token, so there is nothing to sign in to."
+            case .badImport: return "That is not a list of MCP servers exported by Spillover."
             }
         }
     }
@@ -100,11 +136,14 @@ public struct McpLogins {
     public func servers() -> [Server] { load().servers }
 
     public func status() -> [Status] {
-        servers().map { Status(name: $0.name, address: Self.display($0.url), port: $0.port, signedIn: isSignedIn($0)) }
+        servers().map {
+            Status(name: $0.name, address: Self.display($0.url), port: $0.port, signedIn: isSignedIn($0), token: $0.usesToken)
+        }
     }
 
     /// True when the bridge holds a sign-in for `server` (the file is checked, never read).
     public func isSignedIn(_ server: Server) -> Bool {
+        if server.usesToken { return true }
         let file = signInFolder(server.name).appendingPathComponent("mcp-remote-v1/\(Self.hash(server.url))_tokens.json")
         return FileManager.default.fileExists(atPath: file.path)
     }
@@ -115,40 +154,94 @@ public struct McpLogins {
         return configFile
     }
 
-    /// Servers in your normal setup that can sign in through Spillover (http, no headers).
+    /// Servers in any account's settings that can move into Spillover: http servers that sign in,
+    /// and http servers with a token. The same server set up in several places is listed once.
     public func candidates() -> [Candidate] {
-        let taken = Set(servers().map(\.name))
-        return normalSetupServers().compactMap { name, entry in
-            guard !taken.contains(name), let url = Self.eligibleURL(entry) else { return nil }
-            return Candidate(name: name, address: Self.display(url))
-        }.sorted { $0.name < $1.name }
+        found().map { f in
+            Candidate(
+                id: f.id, name: f.name, address: Self.display(f.url), token: f.headers != nil,
+                places: f.places.map(describe))
+        }
     }
 
     // MARK: Changing
 
-    /// Adds a server by address.
+    /// Adds a server by address; with `token`, as a token entry (sent as a bearer token).
     @discardableResult
-    public func add(name: String, url: String) throws -> Server {
+    public func add(name: String, url: String, token: String? = nil) throws -> Server {
         guard Self.isName(name) else { throw McpError.badName(name) }
         guard Self.isAddress(url) else { throw McpError.badAddress(url) }
         if normalSetupServers()[name] != nil { throw McpError.inNormalSetup(name) }
-        return try insert(name: name, url: url)
+        return try insert(name: name, url: url, headers: token.map { ["Authorization": Self.bearer($0)] })
     }
 
-    /// Moves a server from your normal setup to Spillover's MCP logins: it is added here first,
-    /// then removed there with Claude's own `claude mcp remove`.
+    /// Moves a server (by candidate id, or by name when only one has it) into Spillover under
+    /// `newName` (default: its current name): it is added here first, then removed from every
+    /// place it was set up with Claude's own `claude mcp remove`, run as that account.
     @discardableResult
-    public func share(_ name: String) throws -> Server {
-        guard let entry = normalSetupServers()[name] else { throw McpError.unknown(name) }
-        guard let url = Self.eligibleURL(entry) else { throw McpError.notEligible(name) }
-        let server = try insert(name: name, url: url)
-        guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw McpError.claudeMissing }
-        let childEnv = ProfileEnvironment.apply(Profile.builtInDefault(), to: env.processEnv)
-        let result = runner.run(claude, ["mcp", "remove", name, "-s", "user"], env: childEnv, timeout: 30)
-        guard result.succeeded else {
-            throw McpError.removeFailed(Redaction.scrub(String((result.stderr + result.stdout).prefix(300))))
+    public func share(_ ref: String, as newName: String? = nil) throws -> Server {
+        let all = found()
+        let byId = all.filter { $0.id == ref }
+        let matches = byId.isEmpty ? all.filter { $0.name == ref } : byId
+        guard matches.count == 1, let f = matches.first else {
+            if matches.isEmpty, normalSetupServers()[ref] == nil { throw McpError.unknown(ref) }
+            throw McpError.notEligible(ref)
         }
+        let name = newName ?? f.name
+        guard Self.isName(name) else { throw McpError.badName(name) }
+        let server = try insert(name: name, url: f.url, headers: f.headers)
+        guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw McpError.claudeMissing }
+        var problems: [String] = []
+        for place in f.places {
+            let childEnv = ProfileEnvironment.apply(place.profile, to: env.processEnv)
+            var directory: URL? = nil
+            if let folder = place.folder {
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
+                    problems.append("\(describe(place)): the folder is gone, so it was left there")
+                    continue
+                }
+                directory = URL(fileURLWithPath: folder, isDirectory: true)
+            }
+            let result = runner.run(
+                claude, ["mcp", "remove", place.entryName, "-s", place.folder == nil ? "user" : "local"],
+                env: childEnv, timeout: 30, stdin: nil, directory: directory)
+            if !result.succeeded {
+                problems.append("\(describe(place)): " + Redaction.scrub(String((result.stderr + result.stdout).prefix(200))))
+            }
+        }
+        if !problems.isEmpty { throw McpError.removeFailed(problems.joined(separator: "; ")) }
         return server
+    }
+
+    /// Token entries as JSON, to move to another machine of yours (`importServers` there). The
+    /// result holds the tokens: send it straight on, never show it.
+    public func exportServers(_ names: [String]) throws -> Data {
+        let tokens = servers().filter { $0.usesToken && (names.isEmpty || names.contains($0.name)) }
+        for n in names where !tokens.contains(where: { $0.name == n }) { throw McpError.unknown(n) }
+        let list = tokens.map { ["name": $0.name, "url": $0.url, "headers": $0.headers ?? [:]] as [String: Any] }
+        return try JSONSerialization.data(withJSONObject: ["servers": list], options: [.sortedKeys])
+    }
+
+    /// Adds the token entries in `data` (from `exportServers`). An entry already here with the
+    /// same address and token is skipped. Returns the names added.
+    @discardableResult
+    public func importServers(_ data: Data) throws -> [String] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let list = obj["servers"] as? [[String: Any]]
+        else { throw McpError.badImport }
+        var added: [String] = []
+        for item in list {
+            guard let name = item["name"] as? String, let url = item["url"] as? String,
+                let headers = item["headers"] as? [String: String], !headers.isEmpty
+            else { throw McpError.badImport }
+            if servers().contains(where: { $0.url == url && $0.headers == headers }) { continue }
+            guard Self.isName(name) else { throw McpError.badName(name) }
+            guard Self.isAddress(url) else { throw McpError.badAddress(url) }
+            try insert(name: name, url: url, headers: headers)
+            added.append(name)
+        }
+        return added
     }
 
     /// Takes a server out. With `forget`, its sign-in is deleted too.
@@ -173,7 +266,7 @@ public struct McpLogins {
             guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
             guard !store.servers.contains(where: { $0.name == newName }) else { throw McpError.exists(newName) }
             let old = store.servers[i]
-            store.servers[i] = Server(name: newName, url: old.url, port: old.port)
+            store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers)
             let from = signInFolder(name), to = signInFolder(newName)
             if FileManager.default.fileExists(atPath: from.path) {
                 try? FileManager.default.removeItem(at: to)
@@ -187,6 +280,7 @@ public struct McpLogins {
     /// Deletes a server's sign-in, so the next `login` starts afresh.
     public func logout(_ name: String) throws {
         guard let server = servers().first(where: { $0.name == name }) else { throw McpError.unknown(name) }
+        if server.usesToken { throw McpError.usesToken(name) }
         forgetSignIn(server)
         try sync()
     }
@@ -195,6 +289,7 @@ public struct McpLogins {
     /// `deviceCode`, shows a code to enter on any device). Returns the exit status.
     public func login(_ name: String, deviceCode: Bool = false) throws -> Int32 {
         guard let server = servers().first(where: { $0.name == name }) else { throw McpError.unknown(name) }
+        if server.usesToken { throw McpError.usesToken(name) }
         let node = try installBridge()
         var args = [loginScript.path, server.url, String(server.port)]
         if deviceCode { args.append("--device-code") }
@@ -207,9 +302,10 @@ public struct McpLogins {
     public func sync() throws {
         let store = load()
         moveSharedSignIns(store.servers)
-        guard let node = store.node else { return }
-        let data = try Self.config(for: store.servers.filter(isSignedIn), node: node, bridge: bridgeScript.path, auth: authFolder.path)
+        let ready = store.servers.filter { $0.usesToken || (store.node != nil && isSignedIn($0)) }
+        let data = try Self.config(for: ready, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path)
         if (try? Data(contentsOf: configFile)) == data { return }
+        if ready.isEmpty, !FileManager.default.fileExists(atPath: configFile.path) { return }
         try SafeFS.ensureDir(folder)
         try SafeFS.writeAtomic(data, to: configFile)
     }
@@ -279,12 +375,38 @@ public struct McpLogins {
     static func config(for servers: [Server], node: String, bridge: String, auth: String) throws -> Data {
         var entries: [String: Any] = [:]
         for s in servers {
+            if let headers = s.headers {
+                entries[s.name] = ["type": "http", "url": s.url, "headers": headers]
+                continue
+            }
             entries[s.name] = [
                 "type": "stdio", "command": node, "args": [bridge, s.url, String(s.port)],
                 "env": ["MCP_REMOTE_CONFIG_DIR": auth + "/" + s.name],
             ]
         }
         return try JSONSerialization.data(withJSONObject: ["mcpServers": entries], options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// A token as an Authorization value.
+    static func bearer(_ token: String) -> String {
+        let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.lowercased().hasPrefix("bearer ") ? t : "Bearer " + t
+    }
+
+    /// An http/sse entry with an address and headers: a token entry.
+    static func tokenEntry(_ entry: [String: Any]) -> (url: String, headers: [String: String])? {
+        let kind = entry["type"] as? String ?? (entry["url"] != nil ? "http" : "stdio")
+        guard ["http", "sse"].contains(kind), let headers = entry["headers"] as? [String: String], !headers.isEmpty,
+            let url = entry["url"] as? String, isAddress(url)
+        else { return nil }
+        return (url, headers)
+    }
+
+    /// Stable id for a server: its address and, for a token entry, its headers.
+    static func candidateId(url: String, headers: [String: String]?) -> String {
+        var key = url
+        for (k, v) in (headers ?? [:]).sorted(by: { $0.key < $1.key }) { key += "\n\(k): \(v)" }
+        return SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
     static func nextPort(after servers: [Server]) -> Int {
@@ -296,12 +418,13 @@ public struct McpLogins {
 
     // MARK: Private
 
-    private func insert(name: String, url: String) throws -> Server {
-        try installBridge()
+    @discardableResult
+    private func insert(name: String, url: String, headers: [String: String]? = nil) throws -> Server {
+        if headers == nil { try installBridge() }
         let server = try SafeFS.withLock(root: env.paths.root) { () -> Server in
             var store = load()
             guard !store.servers.contains(where: { $0.name == name }) else { throw McpError.exists(name) }
-            let s = Server(name: name, url: url, port: Self.nextPort(after: store.servers))
+            let s = Server(name: name, url: url, port: Self.nextPort(after: store.servers), headers: headers)
             store.servers.append(s)
             try save(store)
             return s
@@ -354,7 +477,57 @@ public struct McpLogins {
         return nil
     }
 
-    /// The normal setup's user-level MCP servers (only these entries are looked at).
+    /// Every shareable server in every account's settings, user-wide and per folder, merged by
+    /// address (and token), without those already in Spillover.
+    func found() -> [Found] {
+        let mine = servers()
+        let profiles = (try? ProfileStore(env: env).all()) ?? [Profile.builtInDefault()]
+        let fetcher = AccountUsageFetcher(env: env)
+        var byId: [String: Found] = [:]
+        var order: [String] = []
+        func consider(_ name: String, _ entry: [String: Any], _ place: Place) {
+            let url: String, headers: [String: String]?
+            if let t = Self.tokenEntry(entry) {
+                (url, headers) = (t.url, t.headers)
+                if mine.contains(where: { $0.url == url && $0.headers == headers }) { return }
+            } else if let u = Self.eligibleURL(entry) {
+                (url, headers) = (u, nil)
+                if mine.contains(where: { $0.name == name || ($0.url == u && !$0.usesToken) }) { return }
+            } else { return }
+            let id = Self.candidateId(url: url, headers: headers)
+            if byId[id] == nil {
+                byId[id] = Found(id: id, name: name, url: url, headers: headers, places: [])
+                order.append(id)
+            }
+            byId[id]!.places.append(place)
+        }
+        for profile in profiles {
+            guard let data = try? Data(contentsOf: fetcher.stateFile(for: profile)),
+                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            for (name, entry) in (obj["mcpServers"] as? [String: Any] ?? [:]).compactMapValues({ $0 as? [String: Any] }).sorted(by: { $0.key < $1.key }) {
+                consider(name, entry, Place(profile: profile, folder: nil, entryName: name))
+            }
+            let projects = (obj["projects"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+            for (folder, project) in projects.sorted(by: { $0.key < $1.key }) {
+                let servers = (project["mcpServers"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+                for (name, entry) in servers.sorted(by: { $0.key < $1.key }) {
+                    consider(name, entry, Place(profile: profile, folder: folder, entryName: name))
+                }
+            }
+        }
+        return order.compactMap { byId[$0] }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    private func describe(_ place: Place) -> String {
+        let account = place.profile.displayName
+        guard let folder = place.folder else { return "\(account), every folder (as \(place.entryName))" }
+        let home = env.home.path
+        let shown = folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
+        return "\(account), \(shown) (as \(place.entryName))"
+    }
+
+    /// The normal setup's user-level MCP servers.
     private func normalSetupServers() -> [String: [String: Any]] {
         let file = AccountUsageFetcher(env: env).stateFile(for: Profile.builtInDefault())
         guard let data = try? Data(contentsOf: file),

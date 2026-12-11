@@ -26,9 +26,9 @@ const LIMITS_EVERY_TICKS = 6;
 const LIMITS_EVENT = "spillover://limits";
 const LIMITS_STALE_EVENT = "spillover://limits-if-stale";
 
-async function cli(args: string[]): Promise<CliOutput> {
+async function cli(args: string[], stdin?: string): Promise<CliOutput> {
   try {
-    return await invoke<CliOutput>("run_cli", { args });
+    return await invoke<CliOutput>("run_cli", { args, stdin: stdin ?? null });
   } catch (e) {
     return { ok: false, code: -1, stdout: "", stderr: String(e) };
   }
@@ -312,8 +312,8 @@ class AppState {
   }
 
   /** Spillover's MCP logins: `spillover mcp <args>`, then the state again. */
-  async mcp(args: string[], done?: string) {
-    const out = await cli(["mcp", ...args]);
+  async mcp(args: string[], done?: string, stdin?: string) {
+    const out = await cli(["mcp", ...args], stdin);
     if (!out.ok) return this.show("error", failure(out));
     if (done) this.show("success", done);
     await this.refreshState();

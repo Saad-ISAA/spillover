@@ -62,8 +62,9 @@ final class McpLoginsTests: XCTestCase {
         ])
         defer { withExtendedLifetime(box) {} }
         let logins = McpLogins(env: env, runner: runner)
-        XCTAssertEqual(logins.candidates().map(\.name), ["notes"])
-        XCTAssertThrowsError(try logins.share("keyed"))
+        XCTAssertEqual(logins.candidates().map(\.name), ["keyed", "notes"])
+        XCTAssertEqual(logins.candidates().map(\.token), [true, false])
+        XCTAssertThrowsError(try logins.share("local"), "a stdio server can't be shared")
         XCTAssertThrowsError(try logins.add(name: "notes", url: "https://other.example/mcp"))
 
         let s = try logins.share("notes")
@@ -179,5 +180,96 @@ final class McpLoginsTests: XCTestCase {
         XCTAssertEqual(logins.status().map(\.signedIn), [true])
         XCTAssertTrue(FileManager.default.fileExists(atPath: logins.signInFolder("notes").appendingPathComponent("mcp-remote-v1/\(McpLogins.hash(url))_client_info.json").path))
         XCTAssertNotNil(logins.chatConfig())
+    }
+
+    func testTokensAreSentAsBearer() {
+        XCTAssertEqual(McpLogins.bearer(" abc\n"), "Bearer abc")
+        XCTAssertEqual(McpLogins.bearer("Bearer abc"), "Bearer abc")
+        XCTAssertEqual(McpLogins.candidateId(url: "https://a", headers: ["X": "1"]), McpLogins.candidateId(url: "https://a", headers: ["X": "1"]))
+        XCTAssertNotEqual(McpLogins.candidateId(url: "https://a", headers: ["X": "1"]), McpLogins.candidateId(url: "https://a", headers: ["X": "2"]))
+    }
+
+    func testATokenEntryGoesToChatsDirectlyAndNeedsNoSignIn() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://t.example/mcp", token: "tok-1")
+        XCTAssertFalse(runner.calls.contains { $0.executable.hasSuffix("/npm") }, "a token entry needs no bridge")
+        XCTAssertEqual(logins.status().map(\.signedIn), [true])
+        XCTAssertEqual(logins.status().map(\.token), [true])
+        XCTAssertThrowsError(try logins.login("team-a"))
+        XCTAssertThrowsError(try logins.logout("team-a"))
+
+        let config = try XCTUnwrap(logins.chatConfig())
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: config)) as! [String: [String: [String: Any]]]
+        let entry = try XCTUnwrap(obj["mcpServers"]?["team-a"])
+        XCTAssertEqual(entry["type"] as? String, "http")
+        XCTAssertEqual(entry["url"] as? String, "https://t.example/mcp")
+        XCTAssertEqual(entry["headers"] as? [String: String], ["Authorization": "Bearer tok-1"])
+        let mode = try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600, "the configuration holds the token")
+
+        // The status the apps show never carries the token.
+        let shown = String(decoding: try JSONEncoder().encode(logins.status()), as: UTF8.self)
+        XCTAssertFalse(shown.contains("tok-1"))
+
+        try logins.rename("team-a", to: "team-b")
+        XCTAssertEqual(logins.servers().first?.headers, ["Authorization": "Bearer tok-1"], "renaming keeps the token")
+    }
+
+    func testAServerSetUpInSeveralAccountsAndFoldersMovesInOnce() throws {
+        let token = ["Authorization": "Bearer tok-2"]
+        let (box, env, runner) = try setup(normalSetup: ["brand": ["type": "http", "url": "https://t.example/mcp", "headers": token]])
+        defer { withExtendedLifetime(box) {} }
+        let service = AppService(env: env)
+        let work = try service.profiles.create(displayName: "work")
+        let project = try box.mkdir("site")
+        let gone = box.home.appendingPathComponent("gone").path
+        let state: [String: Any] = ["projects": [
+            project.path: ["mcpServers": ["brand-site": ["type": "http", "url": "https://t.example/mcp", "headers": token]]],
+            gone: ["mcpServers": ["other": ["type": "http", "url": "https://t.example/mcp", "headers": ["Authorization": "Bearer tok-3"]]]],
+        ]]
+        let file = AccountUsageFetcher(env: env).stateFile(for: work)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: state).write(to: file)
+
+        let logins = McpLogins(env: env, runner: runner)
+        let candidates = logins.candidates()
+        XCTAssertEqual(candidates.count, 2, "the same token in two places is one candidate")
+        let brand = try XCTUnwrap(candidates.first { $0.name == "brand" })
+        XCTAssertEqual(brand.places.count, 2)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(candidates), as: UTF8.self).contains("tok-"))
+
+        let s = try logins.share(brand.id, as: "brand-main")
+        XCTAssertEqual(s.name, "brand-main")
+        let removes = runner.calls.filter { $0.args.first == "mcp" }
+        XCTAssertEqual(removes.map(\.args), [["mcp", "remove", "brand", "-s", "user"], ["mcp", "remove", "brand-site", "-s", "local"]])
+        XCTAssertNil(removes[0].env?["CLAUDE_CONFIG_DIR"])
+        XCTAssertNotNil(removes[1].env?["CLAUDE_CONFIG_DIR"], "removed as the account it was set up in")
+        XCTAssertEqual(removes[1].directory?.path, project.path)
+        XCTAssertEqual(logins.candidates().map(\.name), ["other"], "once in, it is no longer offered")
+
+        // A folder that no longer exists can't be cleaned up: the entry is still added, and it says so.
+        let other = try XCTUnwrap(logins.candidates().first)
+        XCTAssertThrowsError(try logins.share(other.id, as: "brand-other"))
+        XCTAssertTrue(logins.servers().contains { $0.name == "brand-other" })
+    }
+
+    func testTokenEntriesMoveToAnotherMachine() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://t.example/mcp", token: "tok-4")
+        try logins.add(name: "signs-in", url: "https://s.example/mcp")
+        let data = try logins.exportServers([])
+        XCTAssertThrowsError(try logins.exportServers(["signs-in"]), "only token entries move")
+
+        let (box2, env2, runner2) = try setup()
+        defer { withExtendedLifetime(box2) {} }
+        let there = McpLogins(env: env2, runner: runner2)
+        XCTAssertEqual(try there.importServers(data), ["team-a"])
+        XCTAssertEqual(try there.importServers(data), [], "importing again adds nothing")
+        XCTAssertEqual(there.servers().first?.headers, ["Authorization": "Bearer tok-4"])
+        XCTAssertThrowsError(try there.importServers(Data("{}".utf8)))
     }
 }

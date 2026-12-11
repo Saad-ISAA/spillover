@@ -1,8 +1,8 @@
 <script lang="ts">
-  // MCP servers that sign in once for this computer: every chat on every account gets them.
-  // One server can be listed more than once, each entry with its own sign-in.
+  // MCP servers set up once for this computer: every chat on every account gets them. An entry
+  // signs in, or takes a token. One server can be listed more than once, each with its own.
   import { app } from "../lib/app.svelte";
-  import type { McpLogin } from "../lib/types";
+  import type { McpCandidate, McpLogin } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Pill from "../components/Pill.svelte";
   import Notice from "../components/Notice.svelte";
@@ -10,15 +10,29 @@
   const mcp = $derived(app.state?.mcpLogins);
   let name = $state("");
   let url = $state("");
+  let token = $state("");
+  /** Candidate being moved in, and the name it gets. */
+  let moving = $state<string | undefined>(undefined);
+  let moveName = $state("");
   let renaming = $state<string | undefined>(undefined);
   let newName = $state("");
 
   async function add() {
     const n = name.trim(), u = url.trim();
     if (!n || !u) return;
-    await app.mcp(["add", n, u], `Added ${n}. Sign it in next.`);
+    const t = token.trim();
+    if (t) await app.mcp(["add", n, u, "--token-stdin"], `Added ${n} with its token.`, t);
+    else await app.mcp(["add", n, u], `Added ${n}. Sign it in next.`);
     name = "";
     url = "";
+    token = "";
+  }
+
+  async function moveIn(c: McpCandidate) {
+    const n = moveName.trim() || c.name;
+    moving = undefined;
+    await app.mcp(["share", c.id, "--as", n],
+      c.token ? `${n} is now given to every account.` : `${n} now signs in once for every account. Sign it in next.`);
   }
 
   /** Same address, a new entry: another account on the same server. */
@@ -38,19 +52,20 @@
   }
 </script>
 
-<Page title="MCP servers" subtitle="Sign in to an MCP server once for this computer instead of once per account. Every chat on every account gets the servers signed in here. Add a server again under another name to use a second account on it.">
+<Page title="MCP servers" subtitle="Set up an MCP server once for this computer instead of once per account. Every chat on every account gets the servers ready here. Add a server again under another name to use a second account on it.">
   <div class="panel col" style="padding:16px;gap:10px">
     <span class="t-section">Add a server</span>
     <div class="row" style="gap:8px">
       <input id="mcp-name" class="field" style="width:180px" placeholder="name, e.g. cloudflare-work" bind:value={name} />
       <input class="field" style="flex:1" placeholder="https://example.com/mcp" bind:value={url} onkeydown={(e) => { if (e.key === "Enter") void add(); }} />
+      <input class="field" style="width:180px" type="password" autocomplete="off" placeholder="token (optional)" bind:value={token} onkeydown={(e) => { if (e.key === "Enter") void add(); }} />
       <button class="btn-primary" disabled={!name.trim() || !url.trim()} onclick={add}>Add</button>
     </div>
-    <span class="t-meta c-faint">The name becomes the start of its tools' names (mcp__name__…). Needs Node.js. Open chats get a newly signed-in server when they start again.</span>
+    <span class="t-meta c-faint">The name becomes the start of its tools' names (mcp__name__…). Leave the token empty for a server you sign in to (needs Node.js). A token is kept in an owner-only file and never shown again. Open chats get a new server when they start again.</span>
   </div>
 
   {#if (mcp?.servers ?? []).length === 0}
-    <Notice icon="info" tone="neutral" text="No servers sign in through Spillover yet. Add one above, or use one from your normal setup below." />
+    <Notice icon="info" tone="neutral" text="No servers are set up in Spillover yet. Add one above, or move one in from your accounts below." />
   {/if}
 
   {#each mcp?.servers ?? [] as s (s.name)}
@@ -64,34 +79,51 @@
         {:else}
           <span class="t-strong">{s.name}</span>
         {/if}
-        <span class="t-meta c-faint truncate selectable">{s.address} · sign-in returns on port {s.port}</span>
+        <span class="t-meta c-faint truncate selectable">{s.address} · {s.token ? "token" : `sign-in returns on port ${s.port}`}</span>
       </div>
-      {#if s.signedIn}
+      {#if s.token}
+        <Pill text="Token" tone="positive" />
+      {:else if s.signedIn}
         <Pill text="Signed in" tone="positive" />
       {:else}
         <Pill text="Not signed in" tone="warning" />
       {/if}
-      {#if s.signedIn}
+      {#if s.token}
+        <!-- nothing to sign in to -->
+      {:else if s.signedIn}
         <button class="btn-quiet" onclick={() => app.mcp(["logout", s.name], `Signed ${s.name} out.`)}>Sign out</button>
       {:else}
         <button class="btn-primary" onclick={() => app.mcpLogin(s.name)}>Sign in</button>
       {/if}
       <button class="btn-quiet" onclick={() => { renaming = s.name; newName = s.name; }}>Rename</button>
-      <button class="btn-quiet" title="Add this server again with another account" onclick={() => another(s)}>Another sign-in</button>
+      <button class="btn-quiet" title="Add this server again with another account" onclick={() => another(s)}>{s.token ? "Another token" : "Another sign-in"}</button>
       <button class="btn-quiet tone-negative" onclick={() => app.mcp(["remove", s.name, "--forget"], `Removed ${s.name}.`)}>Remove</button>
     </div>
   {/each}
 
   {#if mcp?.candidates?.length}
     <div class="col" style="gap:8px;padding-top:6px">
-      <span class="t-meta-strong c-muted">In your normal setup (signed in per account today)</span>
-      {#each mcp.candidates as c (c.name)}
+      <span class="t-meta-strong c-muted">In your accounts' settings (set up per account or per folder today)</span>
+      {#each mcp.candidates as c (c.id)}
         <div class="panel row" style="padding:12px 16px;gap:12px;align-items:center">
           <div class="col" style="gap:2px;flex:1;min-width:0">
-            <span class="t-body">{c.name}</span>
+            {#if moving === c.id}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="field" style="max-width:240px" bind:value={moveName} autofocus placeholder="name for every account"
+                onkeydown={(e) => { if (e.key === "Enter") void moveIn(c); if (e.key === "Escape") moving = undefined; }} />
+            {:else}
+              <span class="t-body">{c.name}{c.token ? " · token" : ""}</span>
+            {/if}
             <span class="t-meta c-faint truncate">{c.address}</span>
+            {#each c.places as p}
+              <span class="t-meta c-faint truncate">{p}</span>
+            {/each}
           </div>
-          <button class="btn-quiet" onclick={() => app.mcp(["share", c.name], `${c.name} now signs in once for every account. Sign it in next.`)}>Use for every account</button>
+          {#if moving === c.id}
+            <button class="btn-primary" onclick={() => moveIn(c)}>Move in</button>
+          {:else}
+            <button class="btn-quiet" onclick={() => { moving = c.id; moveName = c.name; }}>Use for every account</button>
+          {/if}
         </div>
       {/each}
     </div>

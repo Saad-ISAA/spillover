@@ -183,13 +183,26 @@ export interface McpLogin {
   /** Scheme, host and path only. */
   address: string;
   port: number;
+  /** A token entry is always ready; a sign-in entry once it is signed in. */
   signedIn: boolean;
+  /** Takes a token (never sent to the app), so there is nothing to sign in to. */
+  token: boolean;
+}
+
+export interface McpCandidate {
+  /** Pass to `mcp share`. */
+  id: string;
+  name: string;
+  address: string;
+  token: boolean;
+  /** Where it is set up now: "account, folder (as name)". */
+  places: string[];
 }
 
 export interface McpLoginsState {
   servers: McpLogin[];
-  /** Servers in the normal setup that could sign in once for the machine instead. */
-  candidates: { name: string; address: string }[];
+  /** Servers in the accounts' settings that could move in, for every account. */
+  candidates: McpCandidate[];
 }
 
 export interface LoginChange {
