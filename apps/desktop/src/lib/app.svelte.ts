@@ -311,6 +311,23 @@ class AppState {
     return this.state?.loginChanges?.find((c) => c.profileId === id);
   }
 
+  /** Spillover's MCP logins: `spillover mcp <args>`, then the state again. */
+  async mcp(args: string[], done?: string) {
+    const out = await cli(["mcp", ...args]);
+    if (!out.ok) return this.show("error", failure(out));
+    if (done) this.show("success", done);
+    await this.refreshState();
+  }
+
+  /** Signs an MCP server in, once for every account, in a terminal window. */
+  async mcpLogin(name: string) {
+    try {
+      await invoke("open_terminal", { args: ["mcp", "login", name] });
+    } catch (e) {
+      this.show("error", String(e));
+    }
+  }
+
   /** The user says the account's new login is right. */
   async confirmLogin(id: string) {
     try {

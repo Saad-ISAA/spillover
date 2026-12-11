@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.19 (2026-12-12)
+
+- MCP logins: an MCP server can now sign in once for the whole computer instead of once per
+  account. Pick it in Setup (or `spillover mcp share <name>` for a server already in your normal
+  setup, `spillover mcp add <name> <url>` for a new one), then sign in once
+  (`spillover mcp login <name>`). Spillover runs it through mcp-remote (installed at a pinned
+  version, without install scripts), keeps the sign-in in `~/.spillover/mcp/auth`, and gives it
+  to every chat on every account. Servers with headers are left as they are; Spillover never reads
+  a sign-in, only checks that one exists. Before, each account needed its own sign-in.
+
 ## 0.1.18 (2026-12-11)
 
 - Accounts: Spillover now notices when an account starts holding another Claude login, for

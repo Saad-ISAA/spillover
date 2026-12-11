@@ -51,6 +51,15 @@ public struct TerminalLauncher {
             name: "login-\(profile.id)")
     }
 
+    /// Signs an MCP server in once for the machine (`spillover mcp login <name>`).
+    @discardableResult
+    public func openMcpLogin(name: String) throws -> URL {
+        let cli = env.paths.binDir.appendingPathComponent("spillover").path
+        return try open(
+            profile: Profile.builtInDefault(), folder: nil, claudePath: cli, command: ["mcp", "login", name],
+            name: "mcp-login")
+    }
+
     /// A shell in `folder` with the profile's environment.
     @discardableResult
     public func openShell(profile: Profile, folder: String) throws -> URL {

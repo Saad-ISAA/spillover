@@ -198,6 +198,12 @@ public struct StateReport: Encodable, Sendable {
         public let at: Date
     }
 
+    /// MCP servers signed in once for the whole machine, and ones in the normal setup that could be.
+    public struct McpLoginsState: Encodable, Sendable {
+        public let servers: [McpLogins.Status]
+        public let candidates: [McpLogins.Candidate]
+    }
+
     public struct StoppedChat: Encodable, Sendable {
         public let conversationId: String
         public let title: String?
@@ -225,6 +231,7 @@ public struct StateReport: Encodable, Sendable {
     public let accounts: [Account]
     public let routesProblem: String?
     public let loginChanges: [LoginChange]
+    public let mcpLogins: McpLoginsState
     public let folders: [Folder]
     public let sessions: [Session]
     public let openWindows: [OpenWindow]
@@ -318,6 +325,7 @@ extension StateReport {
             loginChanges: LoginWatch(env: env).observe(profiles, now: now).map {
                 LoginChange(profileId: $0.profileId, from: $0.from.label, to: $0.to.label, at: $0.at)
             },
+            mcpLogins: mcpLogins(env: env),
             folders: folders,
             sessions: assessed.map(session),
             openWindows: windows,
@@ -331,6 +339,12 @@ extension StateReport {
                 order: policy.ordered(profiles).map(\.id), unavailable: policy.unavailable),
             stoppedChats: stoppedChats(env: env, profiles: profiles, snapshots: snapshots, policy: policy, now: now),
             launches: LaunchLog(env: env).tail(50).reversed())
+    }
+
+    static func mcpLogins(env: SBEnvironment) -> McpLoginsState {
+        let logins = McpLogins(env: env)
+        try? logins.sync()
+        return McpLoginsState(servers: logins.status(), candidates: logins.candidates())
     }
 
     static var platformName: String {

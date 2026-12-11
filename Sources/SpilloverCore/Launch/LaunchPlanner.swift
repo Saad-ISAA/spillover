@@ -145,12 +145,18 @@ public struct LaunchPlanner {
         // its MCP configuration. One `--opt=value` token at the end (before a `--`), so it can
         // neither take nor give up a neighbouring argument.
         var extraArgs: [String] = []
-        if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target),
-            Self.isChat(claudeArgs, mode: request.mode),
+        if Self.isChat(claudeArgs, mode: request.mode),
             !claudeArgs.contains(where: { $0.hasPrefix("--mcp-config") || $0 == "--strict-mcp-config" })
         {
-            extraArgs = ["--mcp-config=\(mcp.path)"]
-            outcome += "+mcp"
+            if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target) {
+                extraArgs.append("--mcp-config=\(mcp.path)")
+                outcome += "+mcp"
+            }
+            // Servers signed in once for the machine (McpLogins), on every account.
+            if !bypass, let logins = McpLogins(env: env).chatConfig() {
+                extraArgs.append("--mcp-config=\(logins.path)")
+                outcome += "+mcplogins"
+            }
         }
         // A new chat in a Herdr terminal gets its id from the start, so Spillover can find it later
         // to resume it after a limit or move it (only with Herdr turned on in Setup).

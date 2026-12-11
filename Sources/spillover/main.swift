@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.18"
+let version = "0.1.19"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -24,6 +24,13 @@ let help = """
       spillover profile logins [id] --json    Login state of every account (runs claude auth status)
       spillover profile login-ok <id>         The account's new Claude login is right: stop warning
       spillover profile sharing <id> --json   What an account links from your normal setup
+
+      spillover mcp list [--json]             MCP servers signed in once for the whole machine
+      spillover mcp share <name>              Move a server from your normal setup to them
+      spillover mcp add <name> <https-url>    Add a server by address
+      spillover mcp login <name> [--device-code]  Sign it in (once, for every account)
+      spillover mcp logout <name>             Forget its sign-in
+      spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)
       spillover profile create <name>         New isolated profile (then log in)
       spillover profile adopt <name> <dir>    Register an existing Claude config dir
       spillover profile login <id> [--terminal]
@@ -103,6 +110,8 @@ do {
         commands.syncHistory()
     case "statusline":
         commands.statusline()
+    case "mcp":
+        try commands.mcp(args)
     case "doctor":
         if args.flag("json") { try commands.doctorJSON(args) } else { commands.doctor(args) }
     case "log":

@@ -64,6 +64,9 @@ final class AppModel: ObservableObject {
     @Published var logins: [String: String?] = [:]
     /// Accounts that started holding another Claude login, until the user says it is right.
     @Published var loginChanges: [LoginWatch.Change] = []
+    /// MCP servers signed in once for the Mac, and ones in the normal setup that could be.
+    @Published var mcpLogins: [McpLogins.Status] = []
+    @Published var mcpCandidates: [McpLogins.Candidate] = []
     /// Chats being paused at a cap right now (by conversation id).
     var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
@@ -156,8 +159,13 @@ final class AppModel: ObservableObject {
             for p in profiles { found[p.id] = AccountIdentity.current(p, env: env) }
             let now = found
             let changes = LoginWatch(env: env).observe(profiles)
+            let mcp = McpLogins(env: env)
+            try? mcp.sync()
+            let mcpServers = mcp.status(), mcpCandidates = mcp.candidates()
             await MainActor.run {
                 self.loginChanges = changes
+                self.mcpLogins = mcpServers
+                self.mcpCandidates = mcpCandidates
                 LoginNotifier.check(changes, profiles: profiles)
                 let changed = now.contains { id, login in
                     guard let before = self.logins[id] else { return false }  // first look
@@ -168,6 +176,41 @@ final class AppModel: ObservableObject {
                 if changed { self.refreshLimits() }
             }
         }
+    }
+
+    func refreshMcpLogins() {
+        let env = self.env
+        Task.detached(priority: .utility) {
+            let logins = McpLogins(env: env)
+            try? logins.sync()
+            let servers = logins.status(), candidates = logins.candidates()
+            await MainActor.run {
+                self.mcpLogins = servers
+                self.mcpCandidates = candidates
+            }
+        }
+    }
+
+    /// Runs a change to the MCP logins off the main thread (installing the bridge or asking Claude
+    /// to drop a server can take a while), then shows the result.
+    func mcp(done: String? = nil, _ change: @escaping @Sendable (McpLogins) throws -> Void) {
+        let env = self.env
+        Task.detached(priority: .userInitiated) {
+            let failure: String?
+            do { try change(McpLogins(env: env)); failure = nil } catch { failure = error.localizedDescription }
+            await MainActor.run {
+                if let failure { self.show(.error, failure) } else if let done { self.show(.success, done) }
+                self.refreshMcpLogins()
+            }
+        }
+    }
+
+    /// Opens Terminal to sign an MCP server in, once for every account.
+    func mcpSignIn(_ name: String) {
+        do {
+            try TerminalLauncher(env: env).openMcpLogin(name: name)
+            show(.info, "Finish signing \(name) in in the Terminal window.")
+        } catch { show(.error, error.localizedDescription) }
     }
 
     /// The user says `profile`'s new login is right.

@@ -178,6 +178,20 @@ export interface StoppedChat {
   missed: boolean;
 }
 
+export interface McpLogin {
+  name: string;
+  /** Scheme, host and path only. */
+  address: string;
+  port: number;
+  signedIn: boolean;
+}
+
+export interface McpLoginsState {
+  servers: McpLogin[];
+  /** Servers in the normal setup that could sign in once for the machine instead. */
+  candidates: { name: string; address: string }[];
+}
+
 export interface LoginChange {
   profileId: string;
   /** Masked email and organization, e.g. "j***@example.com (Acme)". */
@@ -195,6 +209,7 @@ export interface StateReport {
   routesProblem?: string;
   /** Accounts that started holding another Claude login, until the user says it is right. */
   loginChanges?: LoginChange[];
+  mcpLogins?: McpLoginsState;
   folders: Folder[];
   sessions: Session[];
   openWindows: OpenWindow[];

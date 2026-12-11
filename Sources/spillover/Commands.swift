@@ -89,6 +89,62 @@ struct Commands {
         }
     }
 
+    // MARK: mcp
+
+    func mcp(_ args: Args) throws {
+        let logins = McpLogins(env: env)
+        let sub = args.positional(1) ?? "list"
+        func name() throws -> String {
+            guard let n = args.positional(2) else { throw CLIError.usage("spillover mcp \(sub) <name>") }
+            return n
+        }
+        switch sub {
+        case "list":
+            if args.flag("json") {
+                struct Listing: Encodable { let servers: [McpLogins.Status]; let candidates: [McpLogins.Candidate] }
+                try Out.json(Listing(servers: logins.status(), candidates: logins.candidates()))
+                return
+            }
+            let servers = logins.status()
+            if servers.isEmpty {
+                Out.line("No MCP servers sign in through Spillover yet.")
+            } else {
+                Out.table([["NAME", "SIGNED IN", "PORT", "ADDRESS"]]
+                    + servers.map { [$0.name, $0.signedIn ? "yes" : "no", String($0.port), $0.address] })
+            }
+            let candidates = logins.candidates()
+            if !candidates.isEmpty {
+                Out.line("\nIn your normal setup (spillover mcp share <name> to sign in once for the machine):")
+                candidates.forEach { Out.line("  \($0.name)  \($0.address)") }
+            }
+        case "share":
+            let s = try logins.share(try name())
+            Out.line("'\(s.name)' now signs in once for every account. Next: spillover mcp login \(s.name)")
+        case "add":
+            guard let url = args.positional(3) else { throw CLIError.usage("spillover mcp add <name> <https-url>") }
+            let s = try logins.add(name: try name(), url: url)
+            Out.line("Added '\(s.name)'. Next: spillover mcp login \(s.name)")
+        case "login":
+            let n = try name()
+            Out.line("Signing '\(n)' in for every account. The sign-in page returns to this machine on port \(logins.servers().first { $0.name == n }?.port ?? 0).")
+            let code = try logins.login(n, deviceCode: args.flag("device-code"))
+            let ok = logins.status().first { $0.name == n }?.signedIn == true
+            if ok {
+                Out.line("Signed in. New chats on every account get '\(n)'; restart open chats to give them it.")
+            } else {
+                throw CLIError.failed("sign-in did not finish (exit \(code))")
+            }
+        case "logout":
+            try logins.logout(try name())
+            Out.line("Forgot the sign-in.")
+        case "remove":
+            try logins.remove(try name(), forget: args.flag("forget"))
+            Out.line("Removed. It's no longer given to chats.")
+        default:
+            throw CLIError.usage("spillover mcp list|share|add|login|logout|remove")
+        }
+    }
+
     // MARK: profile
 
     func profile(_ args: Args) throws {

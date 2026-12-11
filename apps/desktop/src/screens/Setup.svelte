@@ -14,6 +14,9 @@
   import Modal from "../components/Modal.svelte";
 
   let confirmUndo = $state(false);
+  let mcpName = $state("");
+  let mcpUrl = $state("");
+  const mcp = $derived(app.state?.mcpLogins);
   let replaceTarget = $state<EditorState | undefined>(undefined);
 
   const setup = $derived(app.state?.setup);
@@ -47,6 +50,8 @@
   {#if setup?.herdr?.found}
     {@render settingRow("Herdr", "Herdr keeps terminals alive and can type into them. With this on, Spillover reaches chats in Herdr terminals through its hc command: it starts them again there on another account, with their history, and types the resume message.", herdr)}
   {/if}
+
+  {@render settingRow("MCP logins", "Sign in to an MCP server once for this computer instead of once per account. Spillover runs it through mcp-remote, keeps the sign-in in one place, and gives it to every chat on every account.", mcpLogins)}
 
   {#if setup?.usageTimer !== undefined}
     {@render settingRow("Background refresh", "Keeps every account's limits fresh while this window is closed, the way /usage does. No message is sent.", timer)}
@@ -207,6 +212,42 @@
   <span class="t-meta c-faint">{linux
     ? "A minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), Spillover types \"please resume all work\" into the chat, if it runs in a Herdr terminal (turn on Herdr below). Other chats get a Continue button under Sessions."
     : "A minute after a chat's usage limit resets (or, in an Auto folder, once another account has room), Spillover types \"please resume all work\" into that chat in its VS Code window, or in its Herdr terminal."}</span>
+{/snippet}
+
+{#snippet mcpLogins()}
+  {#each mcp?.servers ?? [] as s (s.name)}
+    <div class="row" style="gap:10px;padding:6px 0">
+      <div class="col" style="gap:1px;flex:1;min-width:0">
+        <span class="t-body">{s.name}</span>
+        <span class="t-meta c-faint truncate">{s.address}</span>
+      </div>
+      {#if s.signedIn}
+        <Pill text="Signed in" tone="positive" />
+        <button class="btn-quiet" onclick={() => app.mcp(["logout", s.name], `Signed ${s.name} out.`)}>Sign out</button>
+      {:else}
+        <button class="btn-primary" onclick={() => app.mcpLogin(s.name)}>Sign in</button>
+      {/if}
+      <button class="btn-quiet tone-negative" onclick={() => app.mcp(["remove", s.name, "--forget"], `Removed ${s.name}.`)}>Remove</button>
+    </div>
+  {/each}
+  {#if mcp?.candidates?.length}
+    <span class="t-meta-strong c-muted" style="padding-top:4px">In your normal setup</span>
+    {#each mcp.candidates as c (c.name)}
+      <div class="row" style="gap:10px;padding:4px 0">
+        <div class="col" style="gap:1px;flex:1;min-width:0">
+          <span class="t-body">{c.name}</span>
+          <span class="t-meta c-faint truncate">{c.address}</span>
+        </div>
+        <button class="btn-quiet" onclick={() => app.mcp(["share", c.name], `${c.name} now signs in once for every account. Sign it in next.`)}>Use for every account</button>
+      </div>
+    {/each}
+  {/if}
+  <div class="row" style="gap:8px;padding-top:4px">
+    <input class="field" style="width:120px" placeholder="name" bind:value={mcpName} />
+    <input class="field" style="flex:1" placeholder="https://example.com/mcp" bind:value={mcpUrl} />
+    <button class="btn-quiet" disabled={!mcpName.trim() || !mcpUrl.trim()} onclick={async () => { await app.mcp(["add", mcpName.trim(), mcpUrl.trim()], `Added ${mcpName.trim()}. Sign it in next.`); mcpName = ""; mcpUrl = ""; }}>Add</button>
+  </div>
+  <span class="t-meta c-faint">Needs Node.js. Chats already open get a new sign-in when they start again.</span>
 {/snippet}
 
 {#snippet herdr()}
