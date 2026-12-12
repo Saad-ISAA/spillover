@@ -154,14 +154,21 @@ extension AppModel {
                 case .closed:
                     await MainActor.run { self.finishMove(id, .closed, target: target, folder: cwd) }
                 case .ended(let hadBackgroundWork) where inHerdr:
+                    // Only an automatic move types "resume all work"; a chat the person moved is
+                    // left for them to continue.
                     let resumes = await MainActor.run { self.autoPolicy.resumeChats }
-                    let moved = await HerdrChats(env: env).continueMoved(request, resumeWork: hadBackgroundWork && resumes)
+                    let moved = await HerdrChats(env: env).continueMoved(
+                        request,
+                        resumeWork: ChatMover.tellsMovedChatToResume(automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: resumes))
                     let outcome: ChatMove.Phase
-                    if case .done = moved, hadBackgroundWork { outcome = .workStopped("resuming chats is off") } else { outcome = moved }
+                    if case .done = moved, hadBackgroundWork { outcome = .workStopped(automatic ? "resuming chats is off" : nil) } else { outcome = moved }
                     await MainActor.run { self.finishMove(id, outcome, target: target, folder: cwd) }
                 case .ended(let hadBackgroundWork) where hadBackgroundWork:
-                    let resumes = await MainActor.run { self.autoPolicy.resumeChats && ChatSender.isAllowed }
-                    var why: String? = "resuming chats is off"
+                    let resumes = await MainActor.run {
+                        ChatMover.tellsMovedChatToResume(
+                            automatic: automatic, hadBackgroundWork: true, resumeChats: self.autoPolicy.resumeChats && ChatSender.isAllowed)
+                    }
+                    var why: String? = automatic ? "resuming chats is off" : nil
                     if resumes {
                         let transcript = ConversationStore(env: env).transcript(id: id, cwd: cwd, in: target)
                         why = await Self.resumeMovedChat(conversationId: id, folder: cwd, transcript: transcript)

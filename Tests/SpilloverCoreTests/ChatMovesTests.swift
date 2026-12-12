@@ -286,4 +286,12 @@ final class ChatMovesTests: XCTestCase {
         XCTAssertEqual(ready.targetProfileId, Profile.defaultID)
         XCTAssertEqual(LimitResumeLog(env: box.env).entries()[id]?.outcome, "ready")
     }
+
+    func testOnlyAnAutomaticMoveTellsTheChatToResume() {
+        XCTAssertTrue(ChatMover.tellsMovedChatToResume(automatic: true, hadBackgroundWork: true, resumeChats: true))
+        // Moved by the person (from a window, the app or a mod): never typed into.
+        XCTAssertFalse(ChatMover.tellsMovedChatToResume(automatic: false, hadBackgroundWork: true, resumeChats: true))
+        XCTAssertFalse(ChatMover.tellsMovedChatToResume(automatic: true, hadBackgroundWork: false, resumeChats: true))
+        XCTAssertFalse(ChatMover.tellsMovedChatToResume(automatic: true, hadBackgroundWork: true, resumeChats: false))
+    }
 }

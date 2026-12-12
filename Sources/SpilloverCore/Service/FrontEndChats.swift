@@ -135,9 +135,11 @@ extension FrontEndCommands {
                 phase = .closed
             case .ended(let hadBackgroundWork) where inHerdr:
                 let chats = herdrChats ?? HerdrChats(env: env)
-                let restarted = await chats.continueMoved(request, resumeWork: hadBackgroundWork && tellsToResume)
+                // Only an automatic move types "resume all work": a chat the person moved is left
+                // for them to continue (after a limit, LimitStops resumes it, not this).
+                let restarted = await chats.continueMoved(request, resumeWork: ChatMover.tellsMovedChatToResume(automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: tellsToResume))
                 if case .done = restarted, hadBackgroundWork {
-                    phase = .workStopped("resuming chats is off")
+                    phase = .workStopped(automatic ? "resuming chats is off" : nil)
                 } else {
                     phase = restarted
                 }

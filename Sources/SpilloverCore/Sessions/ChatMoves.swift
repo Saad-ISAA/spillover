@@ -136,6 +136,13 @@ public struct ChatMover {
     /// Typed into a chat whose background work stopped with a move.
     public static let movedMessage = "The account switched. Please resume all work."
 
+    /// Pure rule (tested): whether a moved chat is told `movedMessage`. Only an automatic move
+    /// whose chat had background work, with resuming chats on: a chat the person moved
+    /// themselves is left for them to continue. (Resuming after a usage limit is LimitStops.)
+    public static func tellsMovedChatToResume(automatic: Bool, hadBackgroundWork: Bool, resumeChats: Bool) -> Bool {
+        automatic && hadBackgroundWork && resumeChats
+    }
+
     private let env: SBEnvironment
 
     public init(env: SBEnvironment) {
