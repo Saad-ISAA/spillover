@@ -104,6 +104,21 @@ final class ConversationTests: XCTestCase {
         let pendingTool = #"{"type":"assistant","message":{"stop_reason":null,"content":[{"type":"tool_use"}]}}"#
         XCTAssertEqual(ConversationActivity.state(tail: Data(pendingTool.utf8), quietFor: 3600), .busy)
         XCTAssertNil(ConversationActivity.state(tail: Data(#"{"type":"ai-title"}"#.utf8), quietFor: 10))
+
+        // Commands Claude Code runs itself (/reload-plugins) end no turn and start none.
+        let local = [
+            #"{"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}"#,
+            #"{"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            #"{"type":"user","message":{"content":"<command-name>/reload-plugins</command-name>"}}"#,
+            #"{"type":"system","subtype":"local_command","content":"Reloaded"}"#,
+        ].joined(separator: "\n")
+        XCTAssertEqual(ConversationActivity.state(tail: Data(local.utf8), quietFor: 10), .idle)
+        // A slash command that goes to the model (no local_command record) is a turn starting.
+        let prompt = [
+            #"{"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}"#,
+            #"{"type":"user","message":{"content":"<command-name>/review</command-name>"}}"#,
+        ].joined(separator: "\n")
+        XCTAssertEqual(ConversationActivity.state(tail: Data(prompt.utf8), quietFor: 10), .busy)
     }
 
     func testDivergedCopyIsKeptAndPartialLineDropped() throws {

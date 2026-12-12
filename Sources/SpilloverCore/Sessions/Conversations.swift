@@ -302,11 +302,27 @@ public enum ConversationActivity {
 
     /// Pure rule (tested). Nil when the tail holds no conversational record at all.
     static func state(tail: Data, quietFor: TimeInterval) -> State? {
+        // A command Claude Code ran itself (/reload-plugins, /usage) writes a user record and then
+        // a local_command record; nothing goes to the model, so neither is a turn.
+        var ranLocally = false
         for line in tail.split(separator: 0x0A).reversed() {
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                let type = obj["type"] as? String, type == "assistant" || type == "user"
+                let type = obj["type"] as? String
             else { continue }
+            if type == "system", obj["subtype"] as? String == "local_command" {
+                ranLocally = true
+                continue
+            }
+            guard type == "assistant" || type == "user" else { continue }
             let message = obj["message"] as? [String: Any]
+            if type == "user", obj["isMeta"] as? Bool == true { continue }
+            if type == "user", let text = message?["content"] as? String {
+                if text.hasPrefix("<local-command-") { continue }
+                if text.hasPrefix("<command-name>"), ranLocally {
+                    ranLocally = false
+                    continue
+                }
+            }
             if type == "assistant" {
                 let stop = message?["stop_reason"] as? String
                 if ["end_turn", "stop_sequence", "max_tokens"].contains(stop ?? "") {
