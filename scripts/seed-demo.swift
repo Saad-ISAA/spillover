@@ -276,6 +276,8 @@ write("""
      {"ref":"model-studio/wan2.5-t2i-preview","kind":"image","provider":"model-studio"},
      {"ref":"model-studio/wan2.5-t2v-preview","kind":"video","provider":"model-studio"}]
     """, to: home.appendingPathComponent(".spillover/delegate/media-offers.json"))
+// The workflows run a made-up model file; a ComfyUI provider only runs files on its allowed list.
+run(["delegate", "media", "allow", "studio-gpu", "demo.safetensors"])
 run(["delegate", "media", "image", "set", "model-studio/qwen-image-plus,studio-gpu/sdxl-draw"])
 run(["delegate", "media", "video", "set", "model-studio/wan2.5-t2v-preview,studio-gpu/clip-video"])
 let mediaChecked: Double = Date().timeIntervalSince1970 - 900
