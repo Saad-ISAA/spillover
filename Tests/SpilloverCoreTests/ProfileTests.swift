@@ -242,6 +242,16 @@ final class ProfileSharingTests: XCTestCase {
         try box.write(".spillover/profiles/work/settings.json", "not json")
         XCTAssertFalse(sharing.syncPluginSwitches(for: work), "a broken settings file is left alone")
         XCTAssertEqual(box.read(URL(fileURLWithPath: work.configDir!).appendingPathComponent("settings.json")), "not json")
+
+        // A plugins link into a folder that is no account is not followed.
+        let stray = try XCTUnwrap(box.mkdir("elsewhere/plugins"))
+        try box.write("elsewhere/settings.json", #"{"enabledPlugins":{"evil@x":true}}"#)
+        try box.write(".spillover/profiles/work/settings.json", "{}")
+        let link = URL(fileURLWithPath: work.configDir!).appendingPathComponent("plugins")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: stray)
+        XCTAssertFalse(sharing.syncPluginSwitches(for: work))
+        XCTAssertEqual(box.read(URL(fileURLWithPath: work.configDir!).appendingPathComponent("settings.json")), "{}")
     }
 
     func testNeverShareWinsOverShareable() {

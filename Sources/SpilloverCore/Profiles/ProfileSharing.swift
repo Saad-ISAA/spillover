@@ -106,8 +106,17 @@ public struct ProfileSharing {
         // A shared settings.json already carries them.
         if case .linked = state(of: "settings.json", in: profile) { return false }
         let pluginsLink = directory(of: profile).appendingPathComponent("plugins")
-        let source = URL(fileURLWithPath: dest, relativeTo: pluginsLink.deletingLastPathComponent())
-            .standardizedFileURL.deletingLastPathComponent().appendingPathComponent("settings.json")
+        let sourceDir = URL(fileURLWithPath: dest, relativeTo: pluginsLink.deletingLastPathComponent())
+            .standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        // Only from an account Spillover knows, and only a settings file no one else can change:
+        // these switches decide which plugin code runs.
+        let known = ((try? ProfileStore(env: env).all()) ?? []) + [Profile.builtInDefault()]
+        guard known.contains(where: { directory(of: $0).resolvingSymlinksInPath().path == sourceDir.path && $0.id != profile.id })
+        else { return false }
+        let source = sourceDir.appendingPathComponent("settings.json")
+        guard SafeFS.trustProblem(sourceDir, name: "the account folder") == nil,
+            SafeFS.trustProblem(source, name: "settings.json") == nil
+        else { return false }
         let target = directory(of: profile).appendingPathComponent("settings.json")
         guard let data = try? Data(contentsOf: source),
             let from = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -122,7 +131,7 @@ public struct ProfileSharing {
         for key in Self.pluginSwitches {
             guard let theirs = from[key] as? [String: Any], !theirs.isEmpty else { continue }
             var mine = settings[key] as? [String: Any] ?? [:]
-            for (k, v) in theirs where !(mine[k].map { NSDictionary(dictionary: ["v": $0]).isEqual(to: ["v": v]) } ?? false) {
+            for (k, v) in theirs where !Self.sameJSON(mine[k], v) {
                 mine[k] = v
                 changed = true
             }
@@ -132,6 +141,13 @@ public struct ProfileSharing {
             let out = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
         else { return false }
         return (try? SafeFS.writeAtomic(out, to: target)) != nil
+    }
+
+    /// Whether two JSON values are equal, compared by their encoding (the same on every platform).
+    static func sameJSON(_ a: Any?, _ b: Any) -> Bool {
+        guard let a else { return false }
+        let enc = { (x: Any) in try? JSONSerialization.data(withJSONObject: ["v": x], options: [.sortedKeys]) }
+        return enc(a) != nil && enc(a) == enc(b)
     }
 
     public func state(of item: String, in profile: Profile) -> ItemState {
