@@ -434,9 +434,11 @@ struct DelegatesView: View {
         }
     }
 
-    /// A ComfyUI server: an address and the workflow templates that run on it (no key, no chat models).
+    /// A ComfyUI server: an address, the workflow templates that run on it (no key, no chat models)
+    /// and every model file it has, with what delegates can do with it.
     private func serverCard(_ p: Delegates.ProviderStatus) -> some View {
         let templates = state?.media.templates.filter { $0.provider == p.name } ?? []
+        let models = state?.media.comfyModels.filter { $0.provider == p.name } ?? []
         return Panel(padding: 16) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -453,7 +455,8 @@ struct DelegatesView: View {
                     model.delegate(busy: "Checking \(p.name).") { d in
                         guard d.checkServer(p.name) else { throw Delegates.MediaError("\(p.name) did not answer at \(p.baseURL).") }
                         if !templates.isEmpty { d.checkMedia(templates.map(\.ref)) }
-                        return "\(p.name) answers."
+                        let found = d.refreshComfyModels(p.name)
+                        return "\(p.name) answers: \(Fmt.plural(found.count, "model")), \(found.filter { $0.status == .usable }.count) usable."
                     }
                 }
                 .buttonStyle(QuietButtonStyle())
@@ -467,7 +470,8 @@ struct DelegatesView: View {
                 ForEach(templates, id: \.name) { t in
                     HStack(spacing: 6) {
                         Text(t.name).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1)
-                        Text(t.kind == .image ? "image" : "video").font(TypeScale.meta).foregroundStyle(Ink.faint)
+                        Text(t.placeholders.contains("image") ? (t.kind == .image ? "image edit" : "video from image") : t.kind.rawValue)
+                            .font(TypeScale.meta).foregroundStyle(Ink.faint)
                     }
                     .padding(.horizontal, 8).frame(height: 24)
                     .background(Ink.sheet, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -477,6 +481,14 @@ struct DelegatesView: View {
                 if templates.isEmpty {
                     Text("No workflow templates yet. Export a workflow from ComfyUI with Export (API), then import it.")
                         .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                }
+            }
+            if !models.isEmpty {
+                Rule()
+                Text("Models on this server. Delegates run only the ticked ones; the rest are never loaded.")
+                    .font(TypeScale.meta.weight(.medium)).foregroundStyle(Ink.muted)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(models, id: \.file) { m in modelRow(p.name, m) }
                 }
             }
             if let i = importing, i.server == p.name {
@@ -491,6 +503,48 @@ struct DelegatesView: View {
                 }
                 Text("Put {{prompt}} where the text goes; {{width}}, {{height}}, {{seed}}, {{frames}}, {{seconds}} and {{image}} are filled in too.")
                     .font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
+        }
+    }
+
+    /// One model file: whether delegates may run it (ticked by the person), its status, and the
+    /// workflow that runs it (or an Import button for the server's own one).
+    private func modelRow(_ server: String, _ m: Delegates.ComfyModel) -> some View {
+        let (label, tone): (String, Tone) = {
+            if !m.allowed { return ("On the server, not used", .neutral) }
+            switch m.status {
+            case .usable: return ("Usable · \(m.kind?.rawValue ?? "")", .positive)
+            case .importable: return ("Workflow available · \(m.kind?.rawValue ?? "")", .neutral)
+            case .unused: return ("Not used by delegates · \(m.family ?? "other")", .neutral)
+            case .none: return ("No workflow yet", .warning)
+            }
+        }()
+        let allowed = Binding(
+            get: { m.allowed },
+            set: { on in
+                model.delegate(done: on ? "Delegates may now run \(m.file)." : "Delegates no longer run \(m.file).") {
+                    try $0.setAllowed(server, allow: on ? [m.file] : [], disallow: on ? [] : [m.file])
+                    return nil
+                }
+            })
+        return HStack(spacing: 8) {
+            Toggle("", isOn: allowed).toggleStyle(.checkbox).labelsHidden()
+                .help(m.allowed ? "Delegates may run this model" : "Tick to let delegates run this model")
+            Text(m.file).font(TypeScale.body).foregroundStyle(m.allowed ? Ink.text : Ink.muted).lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled)
+            Pill(text: label, tone: tone)
+            Text(m.status == .usable ? m.templates.joined(separator: ", ") : m.official.first ?? "")
+                .font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 8)
+            if m.status == .importable, let official = m.official.first {
+                Button("Import") {
+                    model.delegate(busy: "Importing \(official).") { d in
+                        let r = try d.importOfficialWorkflow(server: server, template: official, model: m.file)
+                        return "Saved \(r.template.ref). Add it under Images & video." + (r.notes.isEmpty ? "" : " " + r.notes.joined(separator: " "))
+                    }
+                }
+                .buttonStyle(QuietButtonStyle())
+                .help("Turn \(official), from \(server)'s own library, into a template for \(m.file)")
             }
         }
     }

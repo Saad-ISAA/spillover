@@ -130,6 +130,25 @@ extension Delegates {
         public let ref: String
         public let kind: MediaKind
         public let provider: String
+        /// Whether it takes an input image (`--image`), when known.
+        public var input: ImageInput?
+
+        public init(ref: String, kind: MediaKind, provider: String, input: ImageInput? = nil) {
+            self.ref = ref
+            self.kind = kind
+            self.provider = provider
+            self.input = input
+        }
+    }
+
+    /// What a model does with an input image: an edit, or a video's first frame.
+    public enum ImageInput: String, Codable, Equatable, Sendable {
+        /// A template made for one: it runs only with `--image`.
+        case needs
+        /// It works with one or without (a Model Studio model that a run with one showed).
+        case takes
+        /// A template that has no place for one.
+        case none
     }
 
     /// One model's images or videos over a period.
@@ -166,6 +185,10 @@ extension Delegates {
         public var templates: [WorkflowInfo] = []
         /// What the providers offered at the last look (`media available`), and every template.
         public var offered: [MediaOffer] = []
+        /// What each ref (listed or offered) does with an input image, where known.
+        public var imageInput: [String: ImageInput] = [:]
+        /// The models on each ComfyUI server as last seen, and whether delegates can use them.
+        public var comfyModels: [ComfyModel] = []
         /// The last 7 days, most made first.
         public var usage7Days: [MediaTotals] = []
 
@@ -193,6 +216,8 @@ extension Delegates {
     public var workflowsFolder: URL { folder.appendingPathComponent("workflows", isDirectory: true) }
     var mediaHealthFile: URL { folder.appendingPathComponent("media-health.json") }
     var mediaOffersFile: URL { folder.appendingPathComponent("media-offers.json") }
+    /// Model Studio refs that a run with an input image showed take one.
+    var mediaEditsFile: URL { folder.appendingPathComponent("media-edits.json") }
 
     // MARK: Reading
 
@@ -204,11 +229,95 @@ extension Delegates {
 
     /// The refs a run of `kind` tries, in order: failing ones last.
     public func mediaCandidates(_ kind: MediaKind) -> [String] {
-        Self.mediaCandidates(load().mediaList(kind), health: loadMediaHealth())
+        let config = load()
+        return Self.mediaCandidates(config.mediaList(kind).filter { isAllowed($0, config: config) }, health: loadMediaHealth())
+    }
+
+    // MARK: Allowed models
+
+    /// The model files a ComfyUI server may run: the person's list, or, when never set, the
+    /// files its templates already use.
+    public func allowedFiles(_ p: Provider) -> Set<String> {
+        if let list = p.allowed { return Set(list) }
+        return Set(workflows().filter { $0.provider == p.name }.flatMap { Self.mainFiles(in: template($0.name)?["workflow"] ?? [:]) })
+    }
+
+    /// The model files a template loads as its model (not encoders, VAEs or LoRAs).
+    static func mainFiles(in graph: Any) -> [String] {
+        guard let g = graph as? [String: Any] else { return [] }
+        return unique(g.values.compactMap { $0 as? [String: Any] }.flatMap { node -> [String] in
+            let inputs = node["inputs"] as? [String: Any] ?? [:]
+            return ComfyEditor.mainModelInputs.compactMap { inputs[$0] as? String }
+        }).sorted()
+    }
+
+    /// A ComfyUI ref runs only when every model file it loads is allowed; anything else is not
+    /// limited here.
+    func isAllowed(_ ref: String, config: Config) -> Bool {
+        guard let r = MediaRef(ref), let p = config.providers.first(where: { $0.name == r.provider }), p.kind == .comfyui else { return true }
+        let allowed = allowedFiles(p)
+        return Self.mainFiles(in: template(r.model)?["workflow"] ?? [:]).allSatisfy(allowed.contains)
+    }
+
+    /// Lets delegates run (or stops them running) model files on a ComfyUI server. Nothing is sent
+    /// to the server.
+    public func setAllowed(_ server: String, allow: [String] = [], disallow: [String] = []) throws {
+        for f in allow + disallow where !(Self.isSafeFileName(f) && Self.isModelFile(f)) { throw MediaError("'\(f)' is not a model file name.") }
+        let config = load()
+        guard let p = config.providers.first(where: { $0.name == server && $0.kind == .comfyui }) else {
+            throw MediaError("No ComfyUI server named '\(server)'.")
+        }
+        let current = allowedFiles(p)
+        try change { config in
+            guard let i = config.providers.firstIndex(where: { $0.name == server }) else { return }
+            config.providers[i].allowed = current.union(allow).subtracting(disallow).sorted()
+        }
+        if instructionsOn { _ = try? enableInstructions() }
+    }
+
+    /// The CLAUDE.md block for the settings now: only models that may run are named.
+    public func instructionsText() -> String {
+        var config = load()
+        if var media = config.media {
+            for k in MediaKind.allCases { media.set(k, media.list(k).filter { isAllowed($0, config: config) }) }
+            config.media = media
+        }
+        return Self.instructions(for: config, health: loadHealth(), mediaHealth: loadMediaHealth(), imageInput: mediaImageInput())
     }
 
     static func mediaCandidates(_ list: [String], health: [String: ModelHealth]) -> [String] {
         list.filter { health[$0]?.ok != false } + list.filter { health[$0]?.ok == false }
+    }
+
+    /// The refs a run tries, in order, given whether it has an input image: with one, only those
+    /// that may take it (a template made for one, a model known or not yet known to); without,
+    /// none that needs one.
+    public func mediaCandidates(_ kind: MediaKind, withImage: Bool) -> [String] {
+        let input = mediaImageInput()
+        return mediaCandidates(kind).filter { withImage ? input[$0] != ImageInput.none : input[$0] != .needs }
+    }
+
+    /// What each template and each Model Studio model known to take one does with an input image.
+    public func mediaImageInput() -> [String: ImageInput] {
+        var out: [String: ImageInput] = [:]
+        for ref in loadEdits() { out[ref] = .takes }
+        for t in workflows() { out[t.ref] = t.placeholders.contains("image") ? .needs : ImageInput.none }
+        return out
+    }
+
+    func loadEdits() -> [String] {
+        guard let data = try? Data(contentsOf: mediaEditsFile) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    /// Remembers that a Model Studio ref took an input image.
+    func recordEdit(_ ref: String) {
+        var refs = loadEdits()
+        guard !refs.contains(ref) else { return }
+        refs.append(ref)
+        try? SafeFS.ensureDir(folder)
+        if let data = try? JSONEncoder().encode(refs.sorted()) { try? SafeFS.writeAtomic(data, to: mediaEditsFile) }
+        if instructionsOn { _ = try? enableInstructions() }
     }
 
     /// The templates in the workflows folder, by name.
@@ -242,8 +351,8 @@ extension Delegates {
         var s = MediaState()
         s.image = config.mediaList(.image)
         s.video = config.mediaList(.video)
-        s.currentImage = Self.mediaCandidates(s.image, health: health).first
-        s.currentVideo = Self.mediaCandidates(s.video, health: health).first
+        s.currentImage = Self.mediaCandidates(s.image.filter { isAllowed($0, config: config) }, health: health).first
+        s.currentVideo = Self.mediaCandidates(s.video.filter { isAllowed($0, config: config) }, health: health).first
         s.health = health.keys.sorted().map {
             ModelHealthStatus(model: $0, ok: health[$0]!.ok, checkedAt: health[$0]!.checkedAt, answeredBy: nil)
         }
@@ -251,8 +360,12 @@ extension Delegates {
         let providers = Set(config.providers.map(\.name))
         let chat = Set(config.providers.filter { $0.kind != .comfyui }.map(\.name))
         let cached = loadOffers().filter { chat.contains($0.provider) }
-        s.offered = cached + s.templates.filter { providers.contains($0.provider) }.map { MediaOffer(ref: $0.ref, kind: $0.kind, provider: $0.provider) }
+        s.offered = cached + s.templates.filter { providers.contains($0.provider) && isAllowed($0.ref, config: config) }
+            .map { MediaOffer(ref: $0.ref, kind: $0.kind, provider: $0.provider) }
         s.usage7Days = Self.mediaUsage(ledger, since: since)
+        s.imageInput = mediaImageInput()
+        s.offered = s.offered.map { var o = $0; o.input = s.imageInput[o.ref]; return o }
+        s.comfyModels = comfyModels(config: config, facts: loadComfyFacts())
         return s
     }
 
@@ -283,10 +396,16 @@ extension Delegates {
         }
         if p.kind == .comfyui {
             guard let t = template(ref.model), let info = Self.workflowInfo(name: ref.model, template: t) else {
-                throw MediaError("No workflow template named '\(ref.model)'. Add one: spillover delegate media import-workflow <file> --name \(ref.model) --kind \(kind.rawValue) --server \(p.name)")
+                throw MediaError("No workflow template named '\(ref.model)'. See what \(p.name) can run: spillover delegate media models --server \(p.name)")
             }
             guard info.kind == kind else { throw MediaError("'\(ref.model)' makes \(info.kind == .image ? "images" : "video"), not \(kind == .image ? "images" : "video").") }
             guard info.provider == p.name else { throw MediaError("'\(ref.model)' runs on '\(info.provider)'. Use \(info.ref).") }
+            guard isAllowed(text, config: config) else {
+                let files = Self.mainFiles(in: t["workflow"] ?? [:]).filter { !allowedFiles(p).contains($0) }
+                throw MediaError(
+                    "'\(text)' runs \(files.joined(separator: ", ")), which \(p.name) does not let delegates use. Allow it: spillover delegate media allow \(p.name) \(files.joined(separator: ","))",
+                    retry: true)
+            }
         } else if Self.nativeBase(p.baseURL) == nil {
             throw MediaError("'\(p.name)' can't make images or video: only Model Studio (an address ending in /compatible-mode/v1) and ComfyUI servers can.")
         }
@@ -318,7 +437,7 @@ extension Delegates {
         var graph = obj
         if let inner = obj["workflow"] as? [String: Any] {
             graph = inner
-            for k in ["fps", "frames", "defaults"] where obj[k] != nil { out[k] = obj[k] }
+            for k in ["fps", "frames", "defaults", "source"] where obj[k] != nil { out[k] = obj[k] }
         }
         guard !graph.isEmpty, graph.values.allSatisfy({ ($0 as? [String: Any])?["class_type"] is String }) else {
             throw MediaError("\(file.path) is not an API-format workflow (each node needs a class_type).")
@@ -326,6 +445,7 @@ extension Delegates {
         out["kind"] = kind.rawValue
         out["provider"] = provider.name
         out["workflow"] = graph
+        try keepAllowedList(provider)
         try SafeFS.ensureDir(workflowsFolder)
         let written = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
         try SafeFS.writeAtomic(written, to: workflowsFolder.appendingPathComponent(name + ".json"))
@@ -368,16 +488,21 @@ extension Delegates {
             try? SafeFS.ensureDir(folder)
             try? SafeFS.writeAtomic(data, to: mediaOffersFile)
         }
+        refreshComfyModels()
         let names = Set(config.providers.map(\.name))
-        return offers + workflows().filter { names.contains($0.provider) }.map { MediaOffer(ref: $0.ref, kind: $0.kind, provider: $0.provider) }
+        let input = mediaImageInput()
+        return (offers + workflows().filter { names.contains($0.provider) && isAllowed($0.ref, config: config) }
+            .map { MediaOffer(ref: $0.ref, kind: $0.kind, provider: $0.provider) })
+            .map { var o = $0; o.input = input[o.ref]; return o }
     }
 
-    /// Checks each ref (default: both lists) without generating anything: a Model Studio model is
+    /// Checks each ref (default: both lists; allowed ones only) without generating anything: a Model Studio model is
     /// in its provider's models list; a ComfyUI server answers and has the template's model files.
     @discardableResult
     public func checkMedia(_ refs: [String]? = nil) -> [String: ModelHealth] {
         let config = load()
-        let list = refs ?? Self.unique(config.mediaList(.image) + config.mediaList(.video))
+        // A model delegates may not use is never touched, not even by a check.
+        let list = (refs ?? Self.unique(config.mediaList(.image) + config.mediaList(.video))).filter { isAllowed($0, config: config) }
         var listed: [String: [String]] = [:]
         var found: [String: ModelHealth] = [:]
         for r in list {
@@ -455,8 +580,14 @@ extension Delegates {
     public func generate(_ request: MediaRequest, now: Date = Date()) throws -> MediaResult {
         guard !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DelegateError.emptyTask }
         let config = load()
-        let chain = request.model.map { [$0] } ?? mediaCandidates(request.kind)
+        let chain = request.model.map { [$0] } ?? mediaCandidates(request.kind, withImage: request.image != nil)
         guard !chain.isEmpty else {
+            if request.image != nil, !mediaCandidates(request.kind).isEmpty {
+                throw MediaError("No \(request.kind == .image ? "image" : "video") model in the list takes an input image. Add one that does, or run without --image.")
+            }
+            if request.image == nil, !mediaCandidates(request.kind).isEmpty {
+                throw MediaError("Every \(request.kind == .image ? "image" : "video") model in the list needs an input image (--image).")
+            }
             throw MediaError("No \(request.kind == .image ? "image" : "video") models yet. Set some: spillover delegate media \(request.kind.rawValue) set provider/model,...")
         }
         if let image = request.image {
@@ -482,6 +613,7 @@ extension Delegates {
                     model: r, kind: request.kind, outcome: "success", duration: Date().timeIntervalSince(t0),
                     count: paths.count, seconds: request.kind == .video ? (request.seconds ?? defaultSeconds(p, ref)) : nil, error: nil)
                 recordMedia([r: ModelHealth(ok: true, checkedAt: Date().timeIntervalSince1970)])
+                if request.image != nil, p.kind != .comfyui { recordEdit(r) }
                 return MediaResult(
                     paths: paths, model: r, seconds: (Date().timeIntervalSince(started) * 10).rounded() / 10, skipped: skipped)
             } catch {
@@ -521,7 +653,11 @@ extension Delegates {
                 let reply = try http(
                     "POST", native + "/services/aigc/multimodal-generation/generation", key: key, json: body,
                     timeout: max(10, deadline.timeIntervalSinceNow))
-                guard reply.status == 200 else { throw Self.apiError(reply) }
+                guard reply.status == 200 else {
+                    let e = Self.apiError(reply)
+                    // With an input image, a refusal may be this model's: another may take it.
+                    throw input != nil && reply.status == 400 ? MediaError(e.message, retry: true) : e
+                }
                 let urls = Self.dashScopeImages(reply.body)
                 guard !urls.isEmpty else { throw MediaError("The model answered without an image.", retry: true, broken: true) }
                 for u in urls.prefix(left) { paths.append(try download(u, to: targets.next(ext: Self.ext(u, kind: .image)), deadline: deadline)) }
@@ -619,7 +755,7 @@ extension Delegates {
         }
         let defaults = t["defaults"] as? [String: Any] ?? [:]
         var values: [String: Any] = [
-            "prompt": req.prompt, "negative": "",
+            "prompt": req.prompt, "negative": defaults["negative"] as? String ?? "",
             "width": req.width ?? Self.number(defaults["width"]).map(Int.init) ?? (req.kind == .image ? 1024 : 832),
             "height": req.height ?? Self.number(defaults["height"]).map(Int.init) ?? (req.kind == .image ? 1024 : 480),
         ]
@@ -944,19 +1080,26 @@ extension Delegates {
     // MARK: Instructions
 
     /// The images and video part of the CLAUDE.md block (empty when no list is set).
-    static func mediaInstructions(for config: Config, health: [String: ModelHealth]) -> String {
+    static func mediaInstructions(for config: Config, health: [String: ModelHealth], imageInput: [String: ImageInput] = [:]) -> String {
         let image = working(config.mediaList(.image), health: health)
         let video = working(config.mediaList(.video), health: health)
         guard !image.isEmpty || !video.isEmpty else { return "" }
+        let plain = { (list: [String]) in list.filter { imageInput[$0] != .needs } }
+        let taking = { (list: [String]) in list.filter { imageInput[$0] == .needs || imageInput[$0] == .takes } }
         var commands: [String] = []
         var models: [String] = []
         if !image.isEmpty {
             commands.append("    spillover delegate image \"prompt\" [-o PATH|DIR] [--size WxH] [-n N] [--image IN]")
-            models.append("Images use " + image.joined(separator: ", then ") + ".")
+            if !plain(image).isEmpty { models.append("Images use " + plain(image).joined(separator: ", then ") + ".") }
+            models.append(
+                taking(image).isEmpty
+                    ? "None of them is known to edit an image (--image IN)."
+                    : "Edits (--image IN) use " + taking(image).joined(separator: ", then ") + ".")
         }
         if !video.isEmpty {
             commands.append("    spillover delegate video \"prompt\" [-o PATH|DIR] [--image START] [--seconds N] [-t SECS]")
-            models.append("Video (it takes minutes) uses " + video.joined(separator: ", then ") + ".")
+            if !plain(video).isEmpty { models.append("Video (it takes minutes) uses " + plain(video).joined(separator: ", then ") + ".") }
+            if !taking(video).isEmpty { models.append("Video from a start image (--image START) uses " + taking(video).joined(separator: ", then ") + ".") }
         }
         return """
 
@@ -1070,6 +1213,22 @@ extension Delegates {
         switch u.scheme?.lowercased() {
         case "https": return true
         case "http": return isLocalHost(raw)
+        default: return false
+        }
+    }
+
+    /// An address a key may be sent to: https anywhere, plain http only on this machine or a
+    /// tailnet (a *.ts.net name or 100.64.0.0/10), whose traffic is encrypted end to end.
+    static func isKeySafeAddress(_ s: String) -> Bool {
+        guard let u = URLComponents(string: s), let raw = u.host, !raw.isEmpty, u.query == nil, u.user == nil else { return false }
+        switch u.scheme?.lowercased() {
+        case "https": return true
+        case "http":
+            let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            if host == "localhost" || host == "::1" || (host.hasSuffix(".ts.net") && host.count > 7) { return true }
+            let parts = host.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            guard parts.count == 4, parts.allSatisfy({ $0 != nil && (0...255).contains($0!) }) else { return false }
+            return parts[0]! == 127 || (parts[0]! == 100 && (64...127).contains(parts[1]!))
         default: return false
         }
     }

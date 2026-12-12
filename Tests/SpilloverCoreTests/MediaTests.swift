@@ -84,6 +84,7 @@ final class MediaTests: XCTestCase {
         let url = box.home.appendingPathComponent("export.json")
         try JSONSerialization.data(withJSONObject: file).write(to: url)
         try d.importWorkflow(from: url, name: name, kind: kind, server: "comfy")
+        try d.setAllowed("comfy", allow: ["base-model.safetensors"])
     }
 
     private func ledgerRows(_ d: Delegates) -> [[String: Any]] {
@@ -160,9 +161,9 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(state.media.templates.map(\.ref), ["comfy/draw"])
         XCTAssertEqual(state.media.templates.first?.placeholders, ["height", "prompt", "seed", "width"])
 
-        // A ComfyUI server takes no chat models, and may use plain http.
+        // A ComfyUI server takes no chat models. Plain http is only for servers on local networks.
         XCTAssertThrowsError(try d.setModels("comfy", ["chat-c"]))
-        XCTAssertThrowsError(try d.addProvider(name: "lan", kind: .openai, baseURL: "http://comfy.local:8188"))
+        XCTAssertThrowsError(try d.addProvider(name: "far", kind: .openai, baseURL: "http://models.example.com/v1"))
 
         // Removing a provider takes its refs out of the lists.
         try d.removeProvider("studio")

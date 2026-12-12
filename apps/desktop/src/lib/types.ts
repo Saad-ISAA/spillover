@@ -225,6 +225,8 @@ export interface DelegateProvider {
   hasKey: boolean;
   /** ComfyUI only: the workflow templates that run on it. */
   templates?: string[];
+  /** ComfyUI only: the model files delegates may run there. */
+  allowed?: string[];
 }
 
 export type MediaKind = "image" | "video";
@@ -237,10 +239,31 @@ export interface MediaTemplate {
   placeholders: string[];
 }
 
+/** What a model does with an input image (`--image`): needs one (an edit template), takes one, or has no place for one. */
+export type ImageInput = "needs" | "takes" | "none";
+
 export interface MediaOffer {
   ref: string;
   kind: MediaKind;
   provider: string;
+  input?: ImageInput;
+}
+
+/** A model file on a ComfyUI server and what delegates can do with it. */
+export interface ComfyModel {
+  file: string;
+  folder: string;
+  provider: string;
+  status: "usable" | "importable" | "unused" | "none";
+  kind?: MediaKind;
+  /** Usable: the templates that run it. */
+  templates: string[];
+  /** The server's own library workflows that load it, best first. */
+  official: string[];
+  /** The library's category of the first: image, video, audio, 3d, ... */
+  family?: string;
+  /** Whether the person lets delegates run it; one that is not is never picked, checked or run. */
+  allowed: boolean;
 }
 
 export interface MediaTotals {
@@ -263,6 +286,10 @@ export interface MediaState {
   health: DelegateModelHealth[];
   templates: MediaTemplate[];
   offered: MediaOffer[];
+  /** What each ref does with an input image, where known. */
+  imageInput?: Record<string, ImageInput>;
+  /** Every ComfyUI server's model files as last seen. */
+  comfyModels?: ComfyModel[];
   /** Last 7 days, most made first. */
   usage7Days: MediaTotals[];
 }

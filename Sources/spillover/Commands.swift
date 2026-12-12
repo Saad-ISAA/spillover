@@ -434,7 +434,7 @@ struct Commands {
             case "off":
                 Out.line(try d.disableInstructions() ? "Removed the delegate block from ~/.claude/CLAUDE.md." : "Already off.")
             case "preview":
-                Out.line(Delegates.instructions(for: d.config(), health: d.loadHealth(), mediaHealth: d.loadMediaHealth()))
+                Out.line(d.instructionsText())
             case nil, "status":
                 Out.line(d.instructionsOn ? "on" : "off")
                 if d.state().instructionsConflict {
@@ -497,7 +497,10 @@ struct Commands {
         }
         request.prompt = words.joined(separator: " ")
         guard !request.prompt.trimmingCharacters(in: .whitespaces).isEmpty else { throw CLIError.usage(usage) }
-        if !json { Out.err("Making \(kind == .image ? "the image" : "the video") with \(request.model ?? d.mediaCandidates(kind).first ?? "nothing")…") }
+        if !json {
+            let first = request.model ?? d.mediaCandidates(kind, withImage: request.image != nil).first ?? "nothing"
+            Out.err("\(request.image != nil && kind == .image ? "Editing the image" : kind == .image ? "Making the image" : "Making the video") with \(first)…")
+        }
         let result = try d.generate(request)
         if json {
             try Out.json(result)
@@ -514,7 +517,10 @@ struct Commands {
             spillover delegate media image|video set <provider/model>[,...]
             spillover delegate media available [--json]
             spillover delegate media check [--json]
+            spillover delegate media models [--server <name>] [--json]
+            spillover delegate media allow|disallow <server> <model file>[,...]
             spillover delegate media import-workflow <file> --name <name> --kind image|video [--server <name|url>]
+            spillover delegate media import-workflow --from-server <name> --template <library name> [--name <name>] [--kind image|video] [--model <file>] [--fast]
             spillover delegate media remove-workflow <name>
             """
         switch args.positional(2) {
@@ -561,6 +567,57 @@ struct Commands {
                 return
             }
             Out.table([["MODEL", "RESULT"]] + found.keys.sorted().map { [$0, found[$0]!.ok ? "ok" : "not available"] })
+        case "models":
+            let rows = d.refreshComfyModels(args.option("server"))
+            if args.flag("json") {
+                try Out.json(rows)
+                return
+            }
+            guard !rows.isEmpty else {
+                Out.line("No ComfyUI server answered with its models.")
+                return
+            }
+            Out.table([["MODEL", "SERVER", "ALLOWED", "STATUS", "WORKFLOW"]] + rows.map { m in
+                let status: String
+                switch m.status {
+                case .usable: status = "usable (\(m.kind?.rawValue ?? "?"))"
+                case .importable: status = "can import (\(m.kind?.rawValue ?? "?"))"
+                case .unused: status = "not used by delegates (\(m.family ?? "other"))"
+                case .none: status = "no workflow yet"
+                }
+                let workflow = m.status == .usable ? m.templates.joined(separator: ", ") : m.official.prefix(3).joined(separator: ", ")
+                return [m.file, m.provider, m.allowed ? "yes" : "no", status, workflow.isEmpty ? "-" : workflow]
+            })
+            if rows.contains(where: { !$0.allowed }) {
+                Out.line("\nModels not allowed are on the server but never run. Allow one: spillover delegate media allow <server> <file>")
+            }
+            if rows.contains(where: { $0.status == .importable }) {
+                Out.line("\nImport one: spillover delegate media import-workflow --from-server <server> --template <workflow>")
+            }
+        case "allow", "disallow":
+            guard let server = args.positional(3), let raw = args.positional(4) else { throw CLIError.usage(usage) }
+            let files = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if args.positional(2) == "allow" { try d.setAllowed(server, allow: files) } else { try d.setAllowed(server, disallow: files) }
+            let p = d.config().providers.first { $0.name == server }
+            let now = p.map { d.allowedFiles($0).sorted() } ?? []
+            Out.line("\(server) lets delegates run: " + (now.isEmpty ? "nothing" : now.joined(separator: ", ")))
+        case "import-workflow" where args.option("from-server") != nil:
+            guard let official = args.option("template") else { throw CLIError.usage(usage) }
+            var kind: Delegates.MediaKind?
+            if let k = args.option("kind") {
+                guard let parsed = Delegates.MediaKind(rawValue: k) else { throw CLIError.usage(usage) }
+                kind = parsed
+            }
+            let r = try d.importOfficialWorkflow(
+                server: args.option("from-server"), template: official, name: args.option("name"), kind: kind,
+                model: args.option("model"), fast: args.flag("fast"))
+            if args.flag("json") {
+                try Out.json(r)
+                return
+            }
+            for n in r.notes { Out.err(n) }
+            Out.line("Saved the template '\(r.template.name)' (\(r.template.kind.rawValue) with \(r.model), on \(r.template.provider)). Use it as \(r.template.ref).")
+            Out.line("Placeholders: " + (r.template.placeholders.isEmpty ? "none" : r.template.placeholders.joined(separator: ", ")))
         case "import-workflow":
             guard let file = args.positional(3), let name = args.option("name"),
                 let kind = args.option("kind").flatMap(Delegates.MediaKind.init(rawValue:))
@@ -585,7 +642,11 @@ struct Commands {
         let s = d.state().media
         let health = Dictionary(uniqueKeysWithValues: s.health.map { ($0.model, $0.ok) })
         func names(_ list: [String]) -> String {
-            list.isEmpty ? "none" : list.map { health[$0] == false ? "\($0) (failing)" : $0 }.joined(separator: ", ")
+            list.isEmpty ? "none" : list.map { ref in
+                let notes = [health[ref] == false ? "failing" : nil, s.imageInput[ref] == .needs ? "needs --image" : s.imageInput[ref] == .takes ? "takes --image" : nil]
+                    .compactMap { $0 }
+                return notes.isEmpty ? ref : "\(ref) (\(notes.joined(separator: ", ")))"
+            }.joined(separator: ", ")
         }
         Out.table([["KIND", "MODELS, IN ORDER", "NOW"], ["image", names(s.image), s.currentImage ?? "-"], ["video", names(s.video), s.currentVideo ?? "-"]])
         if !s.templates.isEmpty {

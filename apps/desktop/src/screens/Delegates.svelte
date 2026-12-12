@@ -5,7 +5,7 @@
   import { app } from "../lib/app.svelte";
   import { fmt } from "../lib/fmt";
   import type {
-    DelegateClaude, DelegateFrequency, DelegateGatewayStatus, DelegateModelHealth, DelegateProvider, DelegateTier, Tone,
+    ComfyModel, DelegateClaude, DelegateFrequency, DelegateGatewayStatus, DelegateModelHealth, DelegateProvider, DelegateTier, Tone,
   } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Pill from "../components/Pill.svelte";
@@ -139,6 +139,35 @@
   let templateName = $state("");
   let templateKind = $state<"image" | "video">("image");
   const templates = (server: string) => (d?.media?.templates ?? []).filter((t) => t.provider === server);
+  const serverModels = (server: string) => (d?.media?.comfyModels ?? []).filter((m) => m.provider === server);
+  const templateNote = (t: { kind: string; placeholders: string[] }) =>
+    t.placeholders.includes("image") ? (t.kind === "image" ? "image edit" : "video from image") : t.kind;
+  function modelStatus(m: ComfyModel): [string, Tone] {
+    if (!m.allowed) return ["On the server, not used", "neutral"];
+    switch (m.status) {
+      case "usable": return [`Usable · ${m.kind ?? ""}`, "positive"];
+      case "importable": return [`Workflow available · ${m.kind ?? ""}`, "neutral"];
+      case "unused": return [`Not used by delegates · ${m.family || "other"}`, "neutral"];
+      default: return ["No workflow yet", "warning"];
+    }
+  }
+
+  async function setAllowed(server: string, m: ComfyModel, on: boolean) {
+    await run(["media", on ? "allow" : "disallow", server, m.file], on ? `Delegates may now run ${m.file}.` : `Delegates no longer run ${m.file}.`);
+  }
+
+  async function importOfficial(server: string, m: ComfyModel) {
+    const official = m.official[0];
+    if (!official) return;
+    const out = await run(["media", "import-workflow", "--from-server", server, "--template", official, "--model", m.file, "--json"], undefined, `Importing ${official}.`);
+    if (out === undefined) return;
+    try {
+      const r = JSON.parse(out) as { template: { name: string }; notes: string[] };
+      app.show("success", `Saved ${server}/${r.template.name}. Add it under Images & video.${r.notes.length ? " " + r.notes.join(" ") : ""}`);
+    } catch {
+      app.show("success", `Imported ${official}.`);
+    }
+  }
 
   async function chooseWorkflow(server: string) {
     const file = await app.chooseFile("Choose a workflow exported from ComfyUI with Export (API)", ["json"]);
@@ -157,6 +186,7 @@
   }
 
   async function checkServer(server: string) {
+    await run(["media", "models", "--server", server, "--json"], undefined, `Reading ${server}'s models.`);
     const out = await run(["media", "check", "--json"], undefined, `Checking ${server}.`);
     if (out === undefined) return;
     try {
@@ -447,11 +477,31 @@
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           {#each templates(p.name) as t (t.name)}
-            <span class="mchip plain" title="Placeholders: {t.placeholders.join(', ') || 'none'}"><span class="mname">{t.name}</span><span class="t-meta c-faint">{t.kind}</span></span>
+            <span class="mchip plain" title="Placeholders: {t.placeholders.join(', ') || 'none'}"><span class="mname">{t.name}</span><span class="t-meta c-faint">{templateNote(t)}</span></span>
           {:else}
             <span class="t-meta c-faint">No workflow templates yet. Export a workflow from ComfyUI with Export (API), then import it.</span>
           {/each}
         </div>
+        {#if serverModels(p.name).length}
+          <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
+            <span class="t-meta c-muted">Models on this server. Delegates run only the ticked ones; the rest are never loaded.</span>
+            {#each serverModels(p.name) as m (m.file)}
+              {@const [label, tone] = modelStatus(m)}
+              <div class="row" style="gap:8px;align-items:center;min-width:0">
+                <input type="checkbox" checked={m.allowed} disabled={busy !== undefined} aria-label="Let delegates run {m.file}"
+                  title={m.allowed ? "Delegates may run this model" : "Tick to let delegates run this model"}
+                  onchange={(e) => setAllowed(p.name, m, (e.currentTarget as HTMLInputElement).checked)} />
+                <span class="truncate selectable" class:c-muted={!m.allowed} style="min-width:0">{m.file}</span>
+                <Pill text={label} {tone} />
+                <span class="t-meta c-faint truncate" style="flex:1;min-width:0">{m.status === "usable" ? m.templates.join(", ") : (m.official[0] ?? "")}</span>
+                {#if m.status === "importable" && m.official[0]}
+                  <button class="btn-quiet" disabled={busy !== undefined} onclick={() => importOfficial(p.name, m)}
+                    title="Turn {m.official[0]}, from {p.name}'s own library, into a template for {m.file}">Import</button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
         {#if importing?.server === p.name}
           <div class="row" style="gap:8px;align-items:center">
             <span class="t-meta c-muted truncate" style="max-width:200px" title={importing.file}>{importing.file.split("/").pop()}</span>

@@ -31,6 +31,20 @@
   const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const tip = (ref: string) => { const h = health(ref); return !h ? "Not checked yet" : `${h.ok ? "Working" : "Failed"}, ${clock(h.checkedAt)}`; };
 
+  /** What a model does with an input image, when known. */
+  function inputNote(k: MediaKind, ref: string) {
+    const i = media?.imageInput?.[ref];
+    if (i === "needs") return k === "image" ? "edits only" : "from an image only";
+    if (i === "takes") return k === "image" ? "edits too" : "from an image too";
+    return undefined;
+  }
+  /** Which of the list takes an input image: a run with one uses the first of these that works. */
+  function editLine(k: MediaKind, refs: string[]) {
+    const taking = refs.filter((r) => media?.imageInput?.[r] === "needs" || media?.imageInput?.[r] === "takes");
+    const what = k === "image" ? "Edits (--image)" : "From a start image (--image)";
+    return taking.length ? `${what}: ${taking.join(", then ")}. A run with an image uses the first of these that works.` : `${what}: none of these is known to take an image yet.`;
+  }
+
   async function set(k: MediaKind, refs: string[], done: string) {
     busy = true;
     try { await app.delegate(["media", k, "set", refs.join(",")], done); } finally { busy = false; }
@@ -103,11 +117,13 @@
         <span class="t-meta c-faint">Now: none</span>
       {/if}
     </div>
+    <span class="t-meta c-faint">{editLine(k, refs)}</span>
     <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
       {#each refs as ref, i (ref)}
         <span class="mchip" title={tip(ref)}>
           <span class="hdot {tone(ref)}"></span>
           <span class="mname">{ref}</span>
+          {#if inputNote(k, ref)}<span class="t-meta c-faint">{inputNote(k, ref)}</span>{/if}
           <button class="mbtn" aria-label="Move {ref} earlier" disabled={i === 0 || busy} onclick={() => set(k, move(refs, i, -1), "Order changed.")}>‹</button>
           <button class="mbtn" aria-label="Move {ref} later" disabled={i === refs.length - 1 || busy} onclick={() => set(k, move(refs, i, 1), "Order changed.")}>›</button>
           <button class="mbtn" aria-label="Remove {ref}" disabled={busy} onclick={() => set(k, refs.filter((x) => x !== ref), `${ref} removed.`)}>×</button>
@@ -119,7 +135,7 @@
         items={() => {
           const free = (media?.offered ?? []).filter((o) => o.kind === k && !refs.includes(o.ref)).map((o) => o.ref);
           if (!free.length) return [note(media?.offered.length ? "Every model offered is in the list." : "Nothing found yet. Look for models, or import a workflow.")];
-          return free.map((ref) => action(ref, () => set(k, [...refs, ref], `${title(k)} now can use ${ref}.`)));
+          return free.map((ref) => action(inputNote(k, ref) ? `${ref} (${inputNote(k, ref)})` : ref, () => set(k, [...refs, ref], `${title(k)} now can use ${ref}.`)));
         }} />
     </div>
     <div class="col try">

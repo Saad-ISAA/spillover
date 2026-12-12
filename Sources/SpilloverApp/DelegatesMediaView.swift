@@ -62,6 +62,15 @@ struct DelegatesMediaTab: View {
         return (h.ok ? "Working" : "Failed") + ", \(time)"
     }
 
+    /// What a model does with an input image, when known: "edits" or "needs an image".
+    private func inputNote(_ kind: Delegates.MediaKind, _ ref: String) -> String? {
+        switch media.imageInput[ref] {
+        case .needs: return kind == .image ? "edits only" : "from an image only"
+        case .takes: return kind == .image ? "edits too" : "from an image too"
+        default: return nil
+        }
+    }
+
     private func set(_ kind: Delegates.MediaKind, _ list: [String], _ done: String) {
         model.delegate(done: done) { try $0.setMedia(kind, list); return nil }
     }
@@ -72,6 +81,7 @@ struct DelegatesMediaTab: View {
         return HStack(spacing: 5) {
             dot(ref)
             Text(ref).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+            if let note = inputNote(kind, ref) { Text(note).font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1) }
             chipButton("chevron.left", "Move \(ref) earlier", disabled: i == 0) { set(kind, moved(-1), "Order changed.") }
             chipButton("chevron.right", "Move \(ref) later", disabled: i == list.count - 1) { set(kind, moved(1), "Order changed.") }
             chipButton("xmark", "Remove \(ref)", disabled: false) { set(kind, list.filter { $0 != ref }, "\(ref) removed.") }
@@ -111,6 +121,7 @@ struct DelegatesMediaTab: View {
                     Text("Now: none").font(TypeScale.meta).foregroundStyle(Ink.faint)
                 }
             }
+            Text(editLine(kind, list)).font(TypeScale.meta).foregroundStyle(Ink.faint)
             FlowRow(spacing: 6) {
                 ForEach(Array(list.indices), id: \.self) { i in chip(kind, list, i) }
                 if list.isEmpty { Text("None").font(TypeScale.meta).foregroundStyle(Ink.faint).frame(height: 24) }
@@ -119,12 +130,23 @@ struct DelegatesMediaTab: View {
                     if free.isEmpty {
                         return [.note(media.offered.isEmpty ? "Nothing found yet. Look for models, or import a workflow." : "Every model offered is in the list.")]
                     }
-                    return free.map { ref in .action(ref) { set(kind, list + [ref], "\(kind.title) now can use \(ref).") } }
+                    return free.map { ref in
+                        .action(ref + (inputNote(kind, ref).map { " (\($0))" } ?? "")) { set(kind, list + [ref], "\(kind.title) now can use \(ref).") }
+                    }
                 }
             }
             Rule()
             tryRow(kind, disabled: list.isEmpty)
         }
+    }
+
+    /// Which of the list takes an input image (`--image`): the first that does is used for one.
+    private func editLine(_ kind: Delegates.MediaKind, _ list: [String]) -> String {
+        let taking = list.filter { media.imageInput[$0] == .needs || media.imageInput[$0] == .takes }
+        let what = kind == .image ? "Edits (--image)" : "From a start image (--image)"
+        return taking.isEmpty
+            ? "\(what): none of these is known to take an image yet."
+            : "\(what): \(taking.joined(separator: ", then ")). A run with an image uses the first of these that works."
     }
 
     // MARK: Try it

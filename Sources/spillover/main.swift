@@ -43,7 +43,7 @@ let help = """
       spillover delegate image "<prompt>" [-o PATH|DIR] [--size WxH] [-n N] [--image IN] [--model REF] [--json]
       spillover delegate video "<prompt>" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]
                                           Make images or a video; prints the saved files' paths
-      spillover delegate media [image|video set <provider/model>,...|available|check|import-workflow <file> --name N --kind image|video --server S]
+      spillover delegate media [image|video set <provider/model>,...|available|check|models|import-workflow <file> --name N --kind image|video --server S|import-workflow --from-server S --template T]
       spillover delegate gateway start|stop|restart|status|check [model]|logs|install
                                               (check with no model checks every tier model)
       spillover delegate providers [--json]   Providers, models, which have a key
