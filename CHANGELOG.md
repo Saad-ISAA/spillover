@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.25 (2026-12-13)
 
+- Overview, Usage and Delegates are redesigned. Overview opens with totals (tokens today and over
+  7 days, chats running, work delegated) and ends with a 14-day chart of where the tokens went,
+  delegated work included. Usage moves second in the sidebar, gains an "All accounts" view with a
+  7, 14 or 30 day range, and a Delegated tab (requests, tokens and failures by model). Delegates
+  is split into Routing, Providers, Claude's instructions and Gateway tabs. Charts use colours
+  checked for colour-blind readers, with hover readouts and legends, in both apps.
 - Delegates make images and video too. `spillover delegate image "<prompt>"` and `spillover
   delegate video "<prompt>"` save the files (in `./generated/` unless `-o` says otherwise) and
   print their paths; `--image` gives an image to edit or a video's first frame. Two kinds of
@@ -21,7 +27,16 @@
   runs). The block "Let Claude delegate" writes in CLAUDE.md names the working models and is
   rewritten when that changes. The tiles at the top of the page are all one size.
   Command line: `spillover delegate tier heavy a,b --night c,d`, and `spillover delegate gateway
-  check` with no model checks every tier model.
+  check` with no model checks every model the gateway serves, six at a time, so the Providers
+  tab shows each one's state after one press.
+- Usage loads in seconds: each session log is read once and then only for what it added (an index
+  under `~/.spillover/cache`). It used to take about a minute with many chats.
+- Accounts that share another account's plugins now also have them turned on. Before, each
+  account kept its own `settings.json`, so the shared plugins were off. Each chat launch copies
+  the plugin switches from the source account (an account Spillover knows, with a settings file
+  only you can change); the account's other settings and its own extra plugins stay.
+- Moving a chat no longer waits ten minutes when its last step was a command Claude Code ran
+  itself, such as `/reload-plugins` or `/usage`.
 
 ## 0.1.24 (2026-12-12)
 

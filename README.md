@@ -123,6 +123,7 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 - **Pick a model per kind of work**: Quick (reading, summaries), Standard (drafts, first reviews) and Heavy (multi-file work), each with an optional night model and an optional Claude subagent (Haiku, Sonnet or Opus) for work that needs the chat's context.
 - One switch adds a short block to Claude's global instructions, with a preview of the exact text and a "how often" setting (rarely, balanced, often); it follows your settings as you change them.
 - Requests and tokens per day and per model, on the page and as a card on the Overview.
+- **Images and video** too: `spillover delegate image "<prompt>"` and `spillover delegate video "<prompt>"` use Model Studio's image and video models or a ComfyUI server of your own (each workflow you import is a model), and save the files where Claude can look at them.
 
 ### Herdr terminals
 
@@ -156,9 +157,9 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 | --- | --- |
 | ![Accounts: each Claude login with its limits and assigned folders](docs/screenshots/accounts-light.png) | ![Folders: each project folder and the account it uses](docs/screenshots/folders-light.png) |
 | **Sessions** | **Usage** |
-| ![Sessions: every running chat and its account, with a move button for one on an old account](docs/screenshots/sessions-dark.png) | ![Usage: tokens per day, by model and by folder, and the limit history](docs/screenshots/usage-light.png) |
+| ![Sessions: every running chat and its account, with a move button for one on an old account](docs/screenshots/sessions-dark.png) | ![Usage: tokens per day for every account, by model and by folder, and delegated work](docs/screenshots/usage-light.png) |
 | **MCP servers** | |
-| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | ![Delegates: which model does what, how often Claude delegates, providers and usage](docs/screenshots/delegates-light.png) |
+| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | ![Delegates: each kind of work with its models by day and at night, which models answer, and images and video](docs/screenshots/delegates-light.png) |
 
 All screenshots use made-up sample data (`scripts/seed-demo.swift`).
 
