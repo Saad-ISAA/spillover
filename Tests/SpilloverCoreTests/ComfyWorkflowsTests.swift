@@ -417,7 +417,10 @@ final class ComfyWorkflowsTests: XCTestCase {
         try d.addProvider(name: "studio", kind: .openai, baseURL: studio, models: ["chat-a"])
         try d.setKey("studio", key: "pk-test-0123456789")
         func template(_ name: String, image: Bool) throws {
-            var graph: [String: Any] = ["1": ["class_type": "Text", "inputs": ["text": "{{prompt}}"]]]
+            var graph: [String: Any] = [
+                "1": ["class_type": "Text", "inputs": ["text": "{{prompt}}"]],
+                "3": ["class_type": "UNETLoader", "inputs": ["unet_name": "\(name).safetensors"]],
+            ]
             if image { graph["2"] = ["class_type": "LoadImage", "inputs": ["image": "{{image}}"]] }
             let url = box.home.appendingPathComponent("\(name).json")
             try JSONSerialization.data(withJSONObject: ["workflow": graph]).write(to: url)
@@ -425,6 +428,7 @@ final class ComfyWorkflowsTests: XCTestCase {
         }
         try template("draw", image: false)
         try template("edit", image: true)
+        try d.setAllowed("comfy", allow: ["draw.safetensors", "edit.safetensors"])
         try d.setMedia(.image, ["comfy/draw", "studio/img-a", "comfy/edit"])
         XCTAssertEqual(d.mediaCandidates(.image, withImage: true), ["studio/img-a", "comfy/edit"])
         XCTAssertEqual(d.mediaCandidates(.image, withImage: false), ["comfy/draw", "studio/img-a"])
@@ -478,10 +482,21 @@ final class ComfyWorkflowsTests: XCTestCase {
         XCTAssertTrue(Delegates.isKeySafeAddress("https://api.example.com/v1"))
         XCTAssertTrue(Delegates.isKeySafeAddress("http://127.0.0.1:9090/v1"))
         XCTAssertTrue(Delegates.isKeySafeAddress("http://box.example.ts.net:9090/v1"))
-        XCTAssertTrue(Delegates.isKeySafeAddress("http://100.70.1.2:9090/v1"))
+        XCTAssertFalse(Delegates.isKeySafeAddress("http://100.70.1.2:9090/v1"), "carriers use 100.64/10 too")
         XCTAssertFalse(Delegates.isKeySafeAddress("http://192.168.1.20:9090/v1"), "a plain LAN would carry the key unencrypted")
         XCTAssertFalse(Delegates.isKeySafeAddress("http://10.0.0.5:9090/v1"))
         XCTAssertFalse(Delegates.isKeySafeAddress("http://box.lan:9090/v1"))
         XCTAssertFalse(Delegates.isKeySafeAddress("http://.ts.net/v1"))
+    }
+
+    func testAnAllowCheckFailsClosedWhenItCantTellTheModel() {
+        let plain: [String: Any] = ["1": ["class_type": "UNETLoader", "inputs": ["unet_name": "a.safetensors"]]]
+        XCTAssertEqual(Delegates.mainFilesIfPlain(in: plain), ["a.safetensors"])
+        let linked: [String: Any] = [
+            "1": ["class_type": "UNETLoader", "inputs": ["unet_name": ["2", 0]]],
+            "3": ["class_type": "CheckpointLoaderSimple", "inputs": ["ckpt_name": "b.safetensors"]],
+        ]
+        XCTAssertNil(Delegates.mainFilesIfPlain(in: linked), "a model chosen by a link can't be checked")
+        XCTAssertEqual(Delegates.mainFilesIfPlain(in: [String: Any]()), [], "no model named: the caller refuses it")
     }
 }

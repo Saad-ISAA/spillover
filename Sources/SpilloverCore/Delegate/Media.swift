@@ -251,12 +251,29 @@ extension Delegates {
         }).sorted()
     }
 
-    /// A ComfyUI ref runs only when every model file it loads is allowed; anything else is not
+    /// A ComfyUI ref runs only when it names at least one model file, every one of them allowed,
+    /// and none comes from a link Spillover can't read (fails closed). Anything else is not
     /// limited here.
     func isAllowed(_ ref: String, config: Config) -> Bool {
         guard let r = MediaRef(ref), let p = config.providers.first(where: { $0.name == r.provider }), p.kind == .comfyui else { return true }
-        let allowed = allowedFiles(p)
-        return Self.mainFiles(in: template(r.model)?["workflow"] ?? [:]).allSatisfy(allowed.contains)
+        guard let files = Self.mainFilesIfPlain(in: template(r.model)?["workflow"] ?? [:]), !files.isEmpty else { return false }
+        return files.allSatisfy(allowedFiles(p).contains)
+    }
+
+    /// `mainFiles`, or nil when a model input is not a plain file name (such as a link to
+    /// another node), so what it loads can't be known before it runs.
+    static func mainFilesIfPlain(in graph: Any) -> [String]? {
+        guard let g = graph as? [String: Any] else { return nil }
+        var files: [String] = []
+        for case let node as [String: Any] in g.values {
+            let inputs = node["inputs"] as? [String: Any] ?? [:]
+            for key in ComfyEditor.mainModelInputs {
+                guard let value = inputs[key] else { continue }
+                guard let file = value as? String else { return nil }
+                files.append(file)
+            }
+        }
+        return unique(files).sorted()
     }
 
     /// Lets delegates run (or stops them running) model files on a ComfyUI server. Nothing is sent
@@ -1218,17 +1235,18 @@ extension Delegates {
     }
 
     /// An address a key may be sent to: https anywhere, plain http only on this machine or a
-    /// tailnet (a *.ts.net name or 100.64.0.0/10), whose traffic is encrypted end to end.
+    /// tailnet name (*.ts.net), whose traffic Tailscale encrypts end to end.
     static func isKeySafeAddress(_ s: String) -> Bool {
         guard let u = URLComponents(string: s), let raw = u.host, !raw.isEmpty, u.query == nil, u.user == nil else { return false }
         switch u.scheme?.lowercased() {
         case "https": return true
         case "http":
             let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            // A bare 100.64.0.0/10 address is not taken: carriers use that range too, unencrypted.
             if host == "localhost" || host == "::1" || (host.hasSuffix(".ts.net") && host.count > 7) { return true }
             let parts = host.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
             guard parts.count == 4, parts.allSatisfy({ $0 != nil && (0...255).contains($0!) }) else { return false }
-            return parts[0]! == 127 || (parts[0]! == 100 && (64...127).contains(parts[1]!))
+            return parts[0]! == 127
         default: return false
         }
     }

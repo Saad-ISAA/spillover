@@ -159,7 +159,11 @@ extension Delegates {
 
     /// The library's workflows and their categories, from `/templates/index.json`.
     static func library(_ body: String) -> [(name: String, family: String)]? {
-        guard let cats = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [Any] else { return nil }
+        // An index is a few hundred kB; a server's answer is untrusted, so it is capped, and so is
+        // the number of workflows read from it (each one is fetched).
+        guard body.utf8.count <= 4 << 20,
+            let cats = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [Any]
+        else { return nil }
         var out: [(String, String)] = []
         for case let cat as [String: Any] in cats {
             let family = (cat["type"] as? String ?? "").lowercased()
@@ -168,7 +172,7 @@ extension Delegates {
                 out.append((name, family.allSatisfy { $0.isLetter || $0.isNumber } ? family : ""))
             }
         }
-        return out
+        return Array(out.prefix(1500))
     }
 
     /// Fetches every workflow of a library in one curl run (several at a time, each at most 8 MB)
