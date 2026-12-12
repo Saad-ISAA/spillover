@@ -441,7 +441,15 @@ public struct Delegates {
         let version = load().litellmVersion
         // --clear: a venv left by an earlier, failed install (or another Python) starts afresh.
         let made = runner.run(python, ["-m", "venv", "--clear", venv.path], env: env.processEnv, timeout: 600)
-        guard made.succeeded else { throw DelegateError.installFailed(hide(String(made.stderr.suffix(300)))) }
+        guard made.succeeded else {
+            let said = made.stderr + made.stdout
+            if said.contains("ensurepip") {
+                // Debian and Ubuntu ship venv support as a separate package.
+                let name = (python as NSString).lastPathComponent
+                throw DelegateError.installFailed("\(name) can't make a virtual environment. Install its venv package (on Debian or Ubuntu: sudo apt install \(name)-venv), then try again.")
+            }
+            throw DelegateError.installFailed(hide(String(said.suffix(300))))
+        }
         let pip = venv.appendingPathComponent("bin/python").path
         let result = runner.run(
             pip,

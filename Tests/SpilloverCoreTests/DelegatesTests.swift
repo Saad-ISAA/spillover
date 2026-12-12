@@ -567,6 +567,20 @@ final class DelegatesTests: XCTestCase {
         XCTAssertFalse(Delegates.isModel("=b"))
     }
 
+    func testAMissingVenvPackageSaysWhatToInstall() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        runner.handler = { _, args in
+            args.contains("venv")
+                ? CommandResult(status: 1, stdout: "The virtual environment was not created successfully because ensurepip is not available.")
+                : CommandResult(status: 0)
+        }
+        XCTAssertThrowsError(try d.installGateway()) { error in
+            XCTAssertTrue("\(error)".contains("-venv"), "\(error)")
+        }
+    }
+
     func testTheAgentGetsOnlyAShellEnvironmentAndTheGatewayKey() {
         let e = Delegates.childEnvironment(
             base: ["PATH": "/bin", "HOME": "/h", "LC_ALL": "C", "GITHUB_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "s", "ANTHROPIC_API_KEY": "k"],
