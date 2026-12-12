@@ -25,6 +25,9 @@ struct DelegatesView: View {
     @State private var gateway: Delegates.GatewayStatus?
     @State private var gatewayVersion: String?
     @State private var logText = ""
+    @State private var importing: (server: String, file: String)?
+    @State private var templateName = ""
+    @State private var templateKind = Delegates.MediaKind.image
 
     private var state: Delegates.State? { model.delegateState }
 
@@ -39,6 +42,7 @@ struct DelegatesView: View {
             PageTabs(options: DelegatesTab.allCases.map { ($0, $0.title) }, selection: $model.delegatesTab)
             switch model.delegatesTab {
             case .routing: routingTab
+            case .media: DelegatesMediaTab()
             case .providers: providersTab
             case .instructions: instructionsTab
             case .gateway: gatewayTab
@@ -425,7 +429,96 @@ struct DelegatesView: View {
                 Button("Add provider") { adding = true }.buttonStyle(LinkButtonStyle())
             }
         }
-        ForEach(providers, id: \.name) { p in providerCard(p) }
+        ForEach(providers, id: \.name) { p in
+            if p.kind == .comfyui { serverCard(p) } else { providerCard(p) }
+        }
+    }
+
+    /// A ComfyUI server: an address and the workflow templates that run on it (no key, no chat models).
+    private func serverCard(_ p: Delegates.ProviderStatus) -> some View {
+        let templates = state?.media.templates.filter { $0.provider == p.name } ?? []
+        return Panel(padding: 16) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(p.name).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
+                        Pill(text: "Images & video")
+                    }
+                    Text("ComfyUI server · \(p.baseURL)")
+                        .font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button("Check") {
+                    model.delegate(busy: "Checking \(p.name).") { d in
+                        guard d.checkServer(p.name) else { throw Delegates.MediaError("\(p.name) did not answer at \(p.baseURL).") }
+                        if !templates.isEmpty { d.checkMedia(templates.map(\.ref)) }
+                        return "\(p.name) answers."
+                    }
+                }
+                .buttonStyle(QuietButtonStyle())
+                Button("Import workflow…") { chooseWorkflow(for: p.name) }.buttonStyle(QuietButtonStyle())
+                Button("Remove") {
+                    model.delegate(done: "Removed \(p.name).") { try $0.removeProvider(p.name); return nil }
+                }
+                .buttonStyle(QuietButtonStyle(tone: .negative))
+            }
+            FlowRow(spacing: 6) {
+                ForEach(templates, id: \.name) { t in
+                    HStack(spacing: 6) {
+                        Text(t.name).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1)
+                        Text(t.kind == .image ? "image" : "video").font(TypeScale.meta).foregroundStyle(Ink.faint)
+                    }
+                    .padding(.horizontal, 8).frame(height: 24)
+                    .background(Ink.sheet, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Ink.border))
+                    .help("Placeholders: " + (t.placeholders.isEmpty ? "none" : t.placeholders.joined(separator: ", ")))
+                }
+                if templates.isEmpty {
+                    Text("No workflow templates yet. Export a workflow from ComfyUI with Export (API), then import it.")
+                        .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                }
+            }
+            if let i = importing, i.server == p.name {
+                HStack(spacing: 8) {
+                    Text(Fmt.shortFolder(i.file)).font(TypeScale.meta).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 200, alignment: .leading)
+                    TextField("template name", text: $templateName, onCommit: saveWorkflow).textFieldStyle(.spillover).frame(width: 180)
+                    Segmented(options: [(Delegates.MediaKind.image, "Image"), (.video, "Video")], selection: $templateKind)
+                    Button("Save", action: saveWorkflow).buttonStyle(PrimaryButtonStyle())
+                        .disabled(templateName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Cancel") { importing = nil }.buttonStyle(QuietButtonStyle())
+                }
+                Text("Put {{prompt}} where the text goes; {{width}}, {{height}}, {{seed}}, {{frames}}, {{seconds}} and {{image}} are filled in too.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
+        }
+    }
+
+    private func chooseWorkflow(for server: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.json]
+        panel.prompt = "Choose"
+        panel.message = "Choose a workflow exported from ComfyUI with Export (API)."
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importing = (server, url.path)
+        templateName = url.deletingPathExtension().lastPathComponent.lowercased()
+            .map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "-" }.reduce("") { $0 + String($1) }
+        templateKind = templateName.contains("video") ? .video : .image
+    }
+
+    private func saveWorkflow() {
+        guard let i = importing else { return }
+        let name = templateName.trimmingCharacters(in: .whitespaces), kind = templateKind
+        importing = nil
+        model.delegate { d in
+            let info = try d.importWorkflow(from: URL(fileURLWithPath: i.file), name: name, kind: kind, server: i.server)
+            return "Saved \(info.ref). Add it under Images & video."
+                + (info.placeholders.contains("prompt") ? "" : " It has no {{prompt}}, so every run makes the same thing.")
+        }
     }
 
     private func providerCard(_ p: Delegates.ProviderStatus) -> some View {
@@ -505,16 +598,22 @@ struct DelegatesView: View {
             Text("Add a provider").font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
             HStack(spacing: 8) {
                 TextField("name, e.g. model-studio", text: $name).textFieldStyle(.spillover).frame(width: 180)
-                Dropdown(title: kind == .openai ? "OpenAI-compatible" : "Anthropic-compatible", look: .chip) {
+                Dropdown(title: kind == .openai ? "OpenAI-compatible" : kind == .anthropic ? "Anthropic-compatible" : "ComfyUI server", look: .chip) {
                     [
                         .action("OpenAI-compatible", checked: kind == .openai) { kind = .openai },
                         .action("Anthropic-compatible", checked: kind == .anthropic) { kind = .anthropic },
+                        .action("ComfyUI server", checked: kind == .comfyui) { kind = .comfyui },
                     ]
                 }
-                TextField("https://example.com/v1", text: $address).textFieldStyle(.spillover)
+                TextField(kind == .comfyui ? "http://host:8188" : "https://example.com/v1", text: $address).textFieldStyle(.spillover)
             }
             HStack(spacing: 8) {
-                TextField("models, comma separated", text: $modelsText, onCommit: add).textFieldStyle(.spillover)
+                if kind == .comfyui {
+                    Text("Images and video from your own workflows. Import them after adding.").font(TypeScale.meta).foregroundStyle(Ink.faint)
+                    Spacer()
+                } else {
+                    TextField("models, comma separated", text: $modelsText, onCommit: add).textFieldStyle(.spillover)
+                }
                 Button("Add", action: add).buttonStyle(PrimaryButtonStyle())
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -536,8 +635,8 @@ struct DelegatesView: View {
     private func add() {
         let n = name.trimmingCharacters(in: .whitespaces), a = address.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, !a.isEmpty else { return }
-        let k = kind, list = parse(modelsText)
-        model.delegate(done: "Added \(n). Set its key next.") { try $0.addProvider(name: n, kind: k, baseURL: a, models: list); return nil }
+        let k = kind, list = k == .comfyui ? [] : parse(modelsText)
+        model.delegate(done: k == .comfyui ? "Added \(n). Import a workflow next." : "Added \(n). Set its key next.") { try $0.addProvider(name: n, kind: k, baseURL: a, models: list); return nil }
         name = ""
         address = ""
         modelsText = ""

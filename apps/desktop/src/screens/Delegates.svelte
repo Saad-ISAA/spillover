@@ -16,8 +16,9 @@
   import StatTile from "../components/StatTile.svelte";
   import Tabs from "../components/Tabs.svelte";
   import Dropdown, { action, note } from "../components/Dropdown.svelte";
+  import DelegatesMedia from "./DelegatesMedia.svelte";
 
-  type Tab = "routing" | "providers" | "instructions" | "gateway";
+  type Tab = "routing" | "media" | "providers" | "instructions" | "gateway";
   const tab = $derived(app.tab("delegates", "routing") as Tab);
 
   const d = $derived(app.state?.delegate);
@@ -27,7 +28,7 @@
   let busy = $state<string | undefined>(undefined);
   let checkResult = $state<string | undefined>(undefined);
   let name = $state("");
-  let kind = $state<"openai" | "anthropic">("openai");
+  let kind = $state<"openai" | "anthropic" | "comfyui">("openai");
   let address = $state("");
   let modelsText = $state("");
   let keying = $state<string | undefined>(undefined);
@@ -36,7 +37,7 @@
   let editText = $state("");
   let adding = $state(false);
 
-  const kindTitle = (k: string) => (k === "openai" ? "OpenAI-compatible" : "Anthropic-compatible");
+  const kindTitle = (k: string) => (k === "openai" ? "OpenAI-compatible" : k === "comfyui" ? "ComfyUI server" : "Anthropic-compatible");
   const parse = (t: string) => t.split(",").map((m) => m.trim()).filter(Boolean);
 
   async function run(args: string[], done?: string, working?: string, stdin?: string) {
@@ -123,12 +124,48 @@
     const n = name.trim(), a = address.trim();
     if (!n || !a) return;
     const args = ["provider", "add", n, kind, a];
-    if (modelsText.trim()) args.push("--models", parse(modelsText).join(","));
+    if (kind !== "comfyui" && modelsText.trim()) args.push("--models", parse(modelsText).join(","));
+    const server = kind === "comfyui";
     name = "";
     address = "";
     modelsText = "";
     adding = false;
-    await run(args, `Added ${n}. Set its key next.`);
+    await run(args, server ? `Added ${n}. Import a workflow next.` : `Added ${n}. Set its key next.`);
+  }
+
+  // MARK: ComfyUI servers
+
+  let importing = $state<{ server: string; file: string } | undefined>(undefined);
+  let templateName = $state("");
+  let templateKind = $state<"image" | "video">("image");
+  const templates = (server: string) => (d?.media?.templates ?? []).filter((t) => t.provider === server);
+
+  async function chooseWorkflow(server: string) {
+    const file = await app.chooseFile("Choose a workflow exported from ComfyUI with Export (API)", ["json"]);
+    if (!file) return;
+    importing = { server, file };
+    templateName = (file.split("/").pop() ?? "").replace(/\.json$/i, "").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    templateKind = templateName.includes("video") ? "video" : "image";
+  }
+
+  async function saveWorkflow() {
+    if (!importing) return;
+    const { server, file } = importing;
+    importing = undefined;
+    const out = await run(["media", "import-workflow", file, "--name", templateName.trim(), "--kind", templateKind, "--server", server]);
+    if (out !== undefined) app.show("success", `Saved ${server}/${templateName.trim()}. Add it under Images & video.`);
+  }
+
+  async function checkServer(server: string) {
+    const out = await run(["media", "check", "--json"], undefined, `Checking ${server}.`);
+    if (out === undefined) return;
+    try {
+      const mine = (JSON.parse(out) as { model: string; ok: boolean }[]).filter((r) => r.model.startsWith(server + "/"));
+      const ok = mine.filter((r) => r.ok).length;
+      app.show(ok === mine.length ? "success" : "error", mine.length ? `${ok} of ${mine.length} templates of ${server} ready.` : `Checked ${server}.`);
+    } catch {
+      app.show("success", `Checked ${server}.`);
+    }
   }
 
   function preset() {
@@ -331,7 +368,7 @@
   </div>
 
   <Tabs label="Delegates" value={tab} onchange={(v) => (app.tabs.delegates = v)}
-    options={[{ value: "routing", title: "Routing" }, { value: "providers", title: "Providers" }, { value: "instructions", title: "Claude's instructions" }, { value: "gateway", title: "Gateway" }]} />
+    options={[{ value: "routing", title: "Routing" }, { value: "media", title: "Images & video" }, { value: "providers", title: "Providers" }, { value: "instructions", title: "Claude's instructions" }, { value: "gateway", title: "Gateway" }]} />
 
   {#if tab === "routing"}
     <span class="t-body c-muted">Each kind of work runs on the first working model in its list. Night models take over inside the night window.</span>
@@ -355,6 +392,8 @@
         <span class="t-body tnum">{d?.nightStart ?? "17:00"}–{d?.nightEnd ?? "03:00"}</span>
       {/if}
     </div>
+  {:else if tab === "media"}
+    <DelegatesMedia />
   {:else if tab === "providers"}
     <div class="row" style="gap:8px">
       <button class="btn-quiet" onclick={() => (adding = !adding)}>{adding ? "Close" : "Add provider"}</button>
@@ -367,12 +406,20 @@
         <div class="row" style="gap:8px">
           <input class="field" style="width:180px" placeholder="name, e.g. model-studio" bind:value={name} />
           <Dropdown title={kindTitle(kind)} look="chip"
-            items={() => [action("OpenAI-compatible", () => (kind = "openai"), kind === "openai"), action("Anthropic-compatible", () => (kind = "anthropic"), kind === "anthropic")]} />
-          <input class="field" style="flex:1" placeholder="https://example.com/v1" bind:value={address} />
+            items={() => [
+              action("OpenAI-compatible", () => (kind = "openai"), kind === "openai"),
+              action("Anthropic-compatible", () => (kind = "anthropic"), kind === "anthropic"),
+              action("ComfyUI server", () => (kind = "comfyui"), kind === "comfyui"),
+            ]} />
+          <input class="field" style="flex:1" placeholder={kind === "comfyui" ? "http://host:8188" : "https://example.com/v1"} bind:value={address} />
         </div>
-        <div class="row" style="gap:8px">
-          <input class="field" style="flex:1" placeholder="models, comma separated" bind:value={modelsText}
-            onkeydown={(e) => { if (e.key === "Enter") void add(); }} />
+        <div class="row" style="gap:8px;align-items:center">
+          {#if kind === "comfyui"}
+            <span class="t-meta c-faint" style="flex:1">Images and video from your own workflows. Import them after adding.</span>
+          {:else}
+            <input class="field" style="flex:1" placeholder="models, comma separated" bind:value={modelsText}
+              onkeydown={(e) => { if (e.key === "Enter") void add(); }} />
+          {/if}
           <button class="btn-primary" disabled={!name.trim() || !address.trim()} onclick={add}>Add</button>
         </div>
         <div class="row" style="gap:8px;align-items:center">
@@ -387,6 +434,38 @@
     {/if}
 
     {#each providers as p (p.name)}
+      {#if p.kind === "comfyui"}
+      <div class="panel col" style="padding:14px 16px;gap:10px">
+        <div class="row" style="gap:12px;align-items:center">
+          <div class="col" style="gap:2px;flex:1;min-width:0">
+            <span class="row" style="gap:8px;align-items:center"><span class="t-strong">{p.name}</span><Pill text="Images & video" tone="neutral" /></span>
+            <span class="t-meta c-faint truncate selectable">ComfyUI server · {p.baseURL}</span>
+          </div>
+          <button class="btn-quiet" disabled={busy !== undefined} onclick={() => checkServer(p.name)}>Check</button>
+          <button class="btn-quiet" onclick={() => chooseWorkflow(p.name)}>Import workflow…</button>
+          <button class="btn-quiet tone-negative" onclick={() => run(["provider", "remove", p.name], `Removed ${p.name}.`)}>Remove</button>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          {#each templates(p.name) as t (t.name)}
+            <span class="mchip plain" title="Placeholders: {t.placeholders.join(', ') || 'none'}"><span class="mname">{t.name}</span><span class="t-meta c-faint">{t.kind}</span></span>
+          {:else}
+            <span class="t-meta c-faint">No workflow templates yet. Export a workflow from ComfyUI with Export (API), then import it.</span>
+          {/each}
+        </div>
+        {#if importing?.server === p.name}
+          <div class="row" style="gap:8px;align-items:center">
+            <span class="t-meta c-muted truncate" style="max-width:200px" title={importing.file}>{importing.file.split("/").pop()}</span>
+            <input class="field" style="width:180px" placeholder="template name" bind:value={templateName}
+              onkeydown={(e) => { if (e.key === "Enter") void saveWorkflow(); }} />
+            <Segmented options={[{ value: "image", title: "Image" }, { value: "video", title: "Video" }]} value={templateKind}
+              onchange={(v) => (templateKind = v as "image" | "video")} />
+            <button class="btn-primary" disabled={!templateName.trim()} onclick={saveWorkflow}>Save</button>
+            <button class="btn-quiet" onclick={() => (importing = undefined)}>Cancel</button>
+          </div>
+          <span class="t-meta c-faint">Put {"{{prompt}}"} where the text goes; {"{{width}}"}, {"{{height}}"}, {"{{seed}}"}, {"{{frames}}"}, {"{{seconds}}"} and {"{{image}}"} are filled in too.</span>
+        {/if}
+      </div>
+      {:else}
       <div class="panel col" style="padding:14px 16px;gap:10px">
         <div class="row" style="gap:12px;align-items:center">
           <div class="col" style="gap:2px;flex:1;min-width:0">
@@ -422,6 +501,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     {/each}
   {:else if tab === "instructions"}
     <div class="panel col" style="gap:14px">

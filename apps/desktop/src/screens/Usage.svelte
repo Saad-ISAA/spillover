@@ -239,6 +239,36 @@
       </div>
     </div>
 
+    {@const made = dg?.media?.usage7Days ?? []}
+    {#if made.length || dg?.media?.image.length || dg?.media?.video.length}
+      {@const images = made.filter((m) => m.kind === "image").reduce((n, m) => n + m.made, 0)}
+      {@const videos = made.filter((m) => m.kind === "video").reduce((n, m) => n + m.made, 0)}
+      <ChartCard title="Images and video, last 7 days">
+        {#snippet trailing()}<button class="btn-link" onclick={() => { app.tabs.delegates = "media"; app.section = "delegates"; }}>Change in Delegates</button>{/snippet}
+        {#if made.length === 0}
+          <span class="t-body c-muted">None made in the last 7 days.</span>
+        {:else}
+          <div class="col" style="gap:10px">
+            <span class="t-body c-muted">{fmt.plural(images, "image")} and {fmt.plural(videos, "video")} made off your Claude limits.</span>
+            <table class="usage">
+              <thead><tr><th>Model</th><th>Kind</th><th>Made</th><th>Failed</th><th>Time each</th></tr></thead>
+              <tbody>
+                {#each made as m (m.kind + m.model)}
+                  <tr>
+                    <td class="model"><span class="truncate">{m.model}</span></td>
+                    <td>{m.kind === "image" ? "Image" : "Video"}</td>
+                    <td>{m.made}</td>
+                    <td style:color={m.failures > 0 ? "var(--negative)" : undefined}>{m.failures}</td>
+                    <td>{m.runs > m.failures ? `${Math.round(m.generationSeconds / Math.max(1, m.runs))}s` : "–"}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </ChartCard>
+    {/if}
+
     {#if rows.length > 0}
       <div class="panel col" style="gap:10px">
         <button class="disclose" aria-expanded={showTable} onclick={() => (showTable = !showTable)}>{showTable ? "▾" : "▸"} {showTable ? "Hide table" : "Show table"}</button>

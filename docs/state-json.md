@@ -175,6 +175,15 @@ first) and `usageByDay` (oldest first, each `day`, `requests` and `tokens`) cove
 seconds) and `answeredBy` (set when the gateway quietly answered with another model). A run uses
 the first model of its list that is not failing.
 
+A provider's `kind` can also be `comfyui`: a ComfyUI server, with no key and no chat models; its
+`templates` lists the workflow templates that run on it. `media` holds images and video: `image`
+and `video` (the lists, as `provider/model` refs, in the order a run tries them), `currentImage`
+and `currentVideo` (what a run started now would use), `health` (`model` is the ref, `ok`,
+`checkedAt`), `templates` (each `name`, `kind` (`image` or `video`), `provider` and
+`placeholders`), `offered` (each `ref`, `kind` and `provider`: what the providers offered at the
+last `spillover delegate media available`, plus every template) and `usage7Days` (per model, most
+made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `generationSeconds`).
+
 ## Other read commands
 
 | Command | Output |
@@ -187,6 +196,8 @@ the first model of its list that is not failing.
 | `spillover profile sharing <id> --json` | The configuration items an account can link from the normal setup: `item`, `label`, `state` (`absent`, `local`, `linked`), `available` (present in the normal setup) and `suggested` (linked by default for a new account). |
 | `spillover route which <folder> --json` | `folder` and its `resolution`, as above. |
 | `spillover profile create <name> --json` | After creating: `id`, `name`, `configDir`. |
+| `spillover delegate media available --json` | Asks each Model Studio provider for its models list and prints the image and video models it offers, plus every workflow template: `ref`, `kind`, `provider`. Remembered for `state`. |
+| `spillover delegate media check --json` | Checks each ref of both lists without making anything (Model Studio: listed by the provider; ComfyUI: the server answers and has the template's model files): `model`, `ok`, `checkedAt`. |
 
 ## Commands that change things
 
@@ -207,6 +218,8 @@ the first model of its list that is not failing.
 | Terminals | `spillover install --shell`, `spillover uninstall --shell` |
 | Limit tracking | `spillover install --statusline --profile <id>`, `spillover uninstall --statusline --profile <id>` |
 | Background limits refresh (Linux) | `spillover install --usage-timer`, `spillover uninstall --usage-timer` |
+| Images and video | `spillover delegate media image\|video set <provider/model>,...`; `spillover delegate media import-workflow <file> --name <name> --kind image\|video --server <name>`; `spillover delegate media remove-workflow <name>`; a ComfyUI server: `spillover delegate provider add <name> comfyui <url>` |
+| Make an image or a video | `spillover delegate image\|video "<prompt>" -o <file or folder> --json` (`--image <file>`, `--size WxH`, `-n N`, `--seconds N`, `--model <ref>`, `-t <seconds>`): prints `paths`, `model`, `seconds` (taken) and `skipped` (models that failed first, each `model` and `error`). |
 | Undo everything | `spillover uninstall` |
 | Open a folder in an editor | `spillover open <folder> --editor <id>` |
 | A terminal on an account | `spillover-launch --account-shell <id> [folder]`, run in a terminal window: the launcher (the only program that replaces itself with another) starts a login shell on that account, in the folder or the home folder |

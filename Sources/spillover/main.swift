@@ -40,10 +40,14 @@ let help = """
       spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
                                               Run a headless agent on another provider's model
                                               (read-only unless -w Edit/Write, -x Bash)
+      spillover delegate image "<prompt>" [-o PATH|DIR] [--size WxH] [-n N] [--image IN] [--model REF] [--json]
+      spillover delegate video "<prompt>" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]
+                                          Make images or a video; prints the saved files' paths
+      spillover delegate media [image|video set <provider/model>,...|available|check|import-workflow <file> --name N --kind image|video --server S]
       spillover delegate gateway start|stop|restart|status|check [model]|logs|install
                                               (check with no model checks every tier model)
       spillover delegate providers [--json]   Providers, models, which have a key
-      spillover delegate provider add <name> <openai|anthropic> <url> --models a,b
+      spillover delegate provider add <name> <openai|anthropic|comfyui> <url> --models a,b
       spillover delegate provider add <name> --preset model-studio --models a,b
       spillover delegate provider models|remove <name> ...
       spillover delegate key <provider>       Save its key (read from stdin; never shown)

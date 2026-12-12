@@ -116,6 +116,26 @@ fn reveal(path: String) -> Result<(), String> {
     platform::reveal(&path)
 }
 
+/// Opens a file Spillover made (an image or a video) in its default app.
+#[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    platform::open(&path)
+}
+
+/// A generated image as a data URL for its thumbnail; None for anything that is not a
+/// PNG, JPEG or WebP image under 20 MB.
+#[tauri::command]
+fn image_preview(path: String) -> Option<String> {
+    let p = std::path::Path::new(&path);
+    if std::fs::metadata(p).ok()?.len() > 20 << 20 {
+        return None;
+    }
+    match p.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => platform::data_url(p),
+        _ => None,
+    }
+}
+
 /// The icon of an installed editor (`code`, `cursor`, ...), as a data URL, or of the terminal
 /// when `editor` is empty. None when the app is not installed.
 #[tauri::command]
@@ -230,6 +250,8 @@ pub fn run() {
             open_terminal,
             open_account_shell,
             reveal,
+            open_file,
+            image_preview,
             app_icon,
             launch_options,
             show_main,

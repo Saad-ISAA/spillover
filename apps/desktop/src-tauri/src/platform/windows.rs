@@ -15,6 +15,10 @@ pub fn open_terminal(argv: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn open(path: &str) -> Result<(), String> {
+    Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn reveal(path: &str) -> Result<(), String> {
     Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

@@ -8,6 +8,7 @@ import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
+  MediaKind, MediaResult,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -669,6 +670,28 @@ class AppState {
   async openInEditor(folder: string, editor = "code") {
     const out = await cli(["open", folder, "--editor", editor]);
     if (!out.ok) this.show("error", failure(out));
+  }
+
+  async chooseFile(title: string, extensions: string[]): Promise<string | undefined> {
+    const picked = await openDialog({ directory: false, multiple: false, title, filters: [{ name: "Files", extensions }] });
+    return typeof picked === "string" ? picked : undefined;
+  }
+
+  /** Makes images or a video (`spillover delegate image|video --json`). Throws with the CLI's message. */
+  async generate(kind: MediaKind, prompt: string, output: string): Promise<MediaResult> {
+    const out = await cli(["delegate", kind, "-o", output, "--json", "--", prompt]);
+    await this.refreshState();
+    if (!out.ok) throw new Error(failure(out));
+    return JSON.parse(out.stdout) as MediaResult;
+  }
+
+  /** A generated image as a data URL, for its thumbnail. */
+  async imagePreview(path: string): Promise<string | undefined> {
+    try { return (await invoke<string | null>("image_preview", { path })) ?? undefined; } catch { return undefined; }
+  }
+
+  async openFile(path: string) {
+    try { await invoke("open_file", { path }); } catch (e) { this.show("error", String(e)); }
   }
 
   async reveal(path: string) {

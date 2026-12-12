@@ -290,6 +290,7 @@ spillover stopped                    # chats stopped by a limit, and when each r
 spillover mcp list                   # MCP servers given to every account
 spillover mcp folder ~/Code/app      # which MCP servers chats in that folder get
 spillover delegate "summarise src/"  # run a task on another provider's model
+spillover delegate image "a red kite" # make an image there; prints the saved file's path
 spillover doctor                     # read-only health checks
 spillover help                       # everything else
 ```

@@ -47,11 +47,12 @@ enum UsageTab: String, CaseIterable, Hashable {
 
 /// The Delegates page's tabs.
 enum DelegatesTab: String, CaseIterable, Hashable {
-    case routing, providers, instructions, gateway
+    case routing, media, providers, instructions, gateway
 
     var title: String {
         switch self {
         case .routing: return "Routing"
+        case .media: return "Images & video"
         case .providers: return "Providers"
         case .instructions: return "Claude's instructions"
         case .gateway: return "Gateway"

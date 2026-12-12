@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Delegates make images and video too. `spillover delegate image "<prompt>"` and `spillover
+  delegate video "<prompt>"` save the files (in `./generated/` unless `-o` says otherwise) and
+  print their paths; `--image` gives an image to edit or a video's first frame. Two kinds of
+  provider serve them: Model Studio (its image and video models, through its native API) and
+  ComfyUI servers of your own, whose "models" are workflow templates you import
+  (`spillover delegate media import-workflow <file> --name <name> --kind image|video --server
+  <name>`). Each kind has its own ordered list (`spillover delegate media image set a,b`); the
+  first that works is used and one that fails moves last. `spillover delegate media check` checks
+  them without making anything. Media models stay out of the gateway and the chat model lists.
+  The page has a new tab, Images & video, with both lists and a Try it row; ComfyUI servers have
+  their own card under Providers; Usage shows the images and videos made, by model. When a list
+  is set, the CLAUDE.md block says how to use the two commands.
 - Delegates: each tier now takes several models, in order, by day and at night. Spillover checks
   which of them really answer ("Check models", and every 30 minutes while the app is open). A
   model the gateway quietly replaced with a fallback counts as not working. A run uses the first

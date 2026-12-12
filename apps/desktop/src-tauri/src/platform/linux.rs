@@ -58,6 +58,17 @@ pub fn open_terminal(argv: &[String]) -> Result<(), String> {
 }
 
 /// Opens the folder (or the folder holding a file) in the file manager.
+/// Opens a file in its default app.
+pub fn open(path: &str) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open the file: {e}"))
+}
+
 pub fn reveal(path: &str) -> Result<(), String> {
     let p = Path::new(path);
     let folder = match p.parent() {

@@ -219,10 +219,60 @@ export interface McpLoginsState {
 
 export interface DelegateProvider {
   name: string;
-  kind: "openai" | "anthropic";
+  kind: "openai" | "anthropic" | "comfyui";
   baseURL: string;
   models: string[];
   hasKey: boolean;
+  /** ComfyUI only: the workflow templates that run on it. */
+  templates?: string[];
+}
+
+export type MediaKind = "image" | "video";
+
+/** A ComfyUI workflow template. */
+export interface MediaTemplate {
+  name: string;
+  kind: MediaKind;
+  provider: string;
+  placeholders: string[];
+}
+
+export interface MediaOffer {
+  ref: string;
+  kind: MediaKind;
+  provider: string;
+}
+
+export interface MediaTotals {
+  model: string;
+  kind: MediaKind;
+  day?: string;
+  made: number;
+  runs: number;
+  failures: number;
+  videoSeconds: number;
+  generationSeconds: number;
+}
+
+/** Images and video: `delegate.media` in the state. */
+export interface MediaState {
+  image: string[];
+  video: string[];
+  currentImage?: string;
+  currentVideo?: string;
+  health: DelegateModelHealth[];
+  templates: MediaTemplate[];
+  offered: MediaOffer[];
+  /** Last 7 days, most made first. */
+  usage7Days: MediaTotals[];
+}
+
+/** What `spillover delegate image|video --json` prints. */
+export interface MediaResult {
+  paths: string[];
+  model: string;
+  seconds: number;
+  skipped: { model: string; error: string }[];
 }
 
 export interface DelegateTotals {
@@ -259,6 +309,8 @@ export interface DelegateState {
   usageByDay: DelegateDayTotals[];
   /** What the last check or run found, per model. */
   modelHealth: DelegateModelHealth[];
+  /** Missing from versions before images and video. */
+  media?: MediaState;
 }
 
 export interface DelegateModelHealth {

@@ -10,6 +10,10 @@ pub fn open_terminal(argv: &[String]) -> Result<(), String> {
     Err(format!("Run this in Terminal: {}", argv.join(" ")))
 }
 
+pub fn open(path: &str) -> Result<(), String> {
+    Command::new("open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn reveal(path: &str) -> Result<(), String> {
     Command::new("open").args(["-R", path]).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

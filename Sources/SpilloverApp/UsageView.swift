@@ -336,7 +336,63 @@ struct UsageView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
 
+        mediaPanel
         table(rows)
+    }
+
+    /// Images and videos made in the range, by model. Shown once any were made or a list is set.
+    @ViewBuilder private var mediaPanel: some View {
+        let since = Days.key(Days.start(model.reportDays, now: model.now))
+        let rows = model.delegateMedia.filter { ($0.day ?? "") >= since }
+        var byModel: [String: Delegates.MediaTotals] = [:]
+        let _ = rows.forEach { r in
+            var t = byModel[r.kind.rawValue + "|" + r.model] ?? Delegates.MediaTotals(model: r.model, kind: r.kind)
+            t.made += r.made
+            t.runs += r.runs
+            t.failures += r.failures
+            t.videoSeconds += r.videoSeconds
+            t.generationSeconds += r.generationSeconds
+            byModel[r.kind.rawValue + "|" + r.model] = t
+        }
+        let totals = byModel.values.sorted { ($0.kind.rawValue, $1.made, $0.model) < ($1.kind.rawValue, $0.made, $1.model) }
+        let lists = model.delegateState?.media
+        if !rows.isEmpty || !(lists?.image.isEmpty ?? true) || !(lists?.video.isEmpty ?? true) {
+            Panel(padding: 20) {
+                SectionHeader(title: "Images and video", font: TypeScale.section) {
+                    Button("Change in Delegates") {
+                        model.delegatesTab = .media
+                        model.selectedSection = .delegates
+                    }
+                    .buttonStyle(LinkButtonStyle())
+                }
+                if totals.isEmpty {
+                    Text("None made in the last \(model.reportDays) days.").font(TypeScale.body).foregroundStyle(Ink.muted)
+                } else {
+                    let images = totals.filter { $0.kind == .image }.map(\.made).reduce(0, +)
+                    let videos = totals.filter { $0.kind == .video }.map(\.made).reduce(0, +)
+                    let seconds = totals.map(\.videoSeconds).reduce(0, +)
+                    Text("\(Fmt.plural(images, "image")) and \(Fmt.plural(videos, "video"))\(seconds > 0 ? " (\(Int(seconds.rounded()))s of video)" : "") made off your Claude limits.")
+                        .font(TypeScale.body).foregroundStyle(Ink.muted)
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                        GridRow {
+                            ForEach(["Model", "Kind", "Made", "Failed", "Time each"], id: \.self) { h in
+                                Text(h).font(TypeScale.metaStrong).foregroundStyle(Ink.muted)
+                                    .gridColumnAlignment(h == "Model" || h == "Kind" ? .leading : .trailing)
+                            }
+                        }
+                        ForEach(totals, id: \.model) { t in
+                            GridRow {
+                                Text(t.model).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+                                Text(t.kind == .image ? "Image" : "Video").font(TypeScale.body).foregroundStyle(Ink.muted)
+                                cell("\(t.made)")
+                                cell("\(t.failures)", tone: t.failures > 0 ? .negative : .neutral)
+                                cell(t.runs - t.failures > 0 ? "\(Int((t.generationSeconds / Double(max(1, t.runs))).rounded()))s" : "–")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var tiersNow: some View {

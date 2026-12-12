@@ -15,7 +15,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
-/// Encodes a PNG or SVG file as a data URL for an <img>.
+/// Encodes an SVG, PNG, JPEG or WebP file as a data URL for an <img>.
 #[allow(dead_code)]
 pub(crate) fn data_url(path: &std::path::Path) -> Option<String> {
     use base64::Engine;
@@ -23,6 +23,8 @@ pub(crate) fn data_url(path: &std::path::Path) -> Option<String> {
     let mime = match path.extension()?.to_str()? {
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
         _ => return None,
     };
     Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))

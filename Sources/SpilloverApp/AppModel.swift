@@ -81,6 +81,8 @@ final class AppModel: ObservableObject {
     @Published var delegateState: Delegates.State?
     /// Every delegated request in the ledger, per day and model, oldest first.
     @Published var delegateUsage: [Delegates.UsageRow] = []
+    /// Images and videos made, per model and day.
+    @Published var delegateMedia: [Delegates.MediaTotals] = []
     /// What the Delegates page is doing that takes a while (installing the gateway), or nil.
     @Published var delegateBusy: String?
     /// Chats being paused at a cap right now (by conversation id).
@@ -238,9 +240,11 @@ final class AppModel: ObservableObject {
             let delegates = Delegates(env: env)
             let state = delegates.state()
             let usage = delegates.usage()
+            let media = delegates.mediaRows()
             await MainActor.run {
                 self.delegateState = state
                 self.delegateUsage = usage
+                self.delegateMedia = media
             }
         }
     }

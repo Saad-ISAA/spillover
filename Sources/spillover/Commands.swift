@@ -203,7 +203,13 @@ struct Commands {
     /// `raw` is everything after `delegate`, for the getopts-style run options (-d -m -w -x -T -t).
     func delegate(_ raw: [String], _ args: Args) throws {
         let delegates = Delegates(env: env)
-        let admin = ["gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "usage", "import", "instructions"]
+        let admin = [
+            "gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "usage", "import", "instructions", "media",
+        ]
+        if let first = raw.first, let kind = Delegates.MediaKind(rawValue: first) {
+            try generate(kind, Array(raw.dropFirst()), delegates)
+            return
+        }
         if let first = raw.first, admin.contains(first) {
             try delegateAdmin(first, args, delegates)
             return
@@ -278,7 +284,7 @@ struct Commands {
             let providers = d.providers()
             if providers.isEmpty {
                 Out.line("No providers yet. Add one:")
-                Out.line("  spillover delegate provider add <name> openai|anthropic <url> --models a,b")
+                Out.line("  spillover delegate provider add <name> openai|anthropic|comfyui <url> --models a,b")
                 for p in Delegates.presets {
                     Out.line("  spillover delegate provider add <name> --preset \(p.id) --models a,b   (\(p.title))")
                 }
@@ -286,14 +292,18 @@ struct Commands {
                 return
             }
             Out.table([["NAME", "KIND", "KEY", "ADDRESS", "MODELS"]]
-                + providers.map { [$0.name, $0.kind.rawValue, $0.hasKey ? "set" : "missing", $0.baseURL, $0.models.joined(separator: ", ")] })
+                + providers.map {
+                    $0.kind == .comfyui
+                        ? [$0.name, $0.kind.rawValue, "-", $0.baseURL, $0.templates.isEmpty ? "(no templates)" : "templates: " + $0.templates.joined(separator: ", ")]
+                        : [$0.name, $0.kind.rawValue, $0.hasKey ? "set" : "missing", $0.baseURL, $0.models.joined(separator: ", ")]
+                })
             Out.line()
             printTiers(d)
         case "provider":
             let action = args.positional(2)
             guard let name = args.positional(3) else {
                 throw CLIError.usage(
-                    "spillover delegate provider add <name> <openai|anthropic> <url> --models a,b\n"
+                    "spillover delegate provider add <name> <openai|anthropic|comfyui> <url> --models a,b\n"
                         + "spillover delegate provider add <name> --preset <id> --models a,b\n"
                         + "spillover delegate provider models <name> a,b\n"
                         + "spillover delegate provider remove <name>")
@@ -309,12 +319,14 @@ struct Commands {
                     (kind, url) = (p.kind, p.baseURL)
                 } else {
                     guard let k = args.positional(4).flatMap(Delegates.Kind.init(rawValue:)), let u = args.positional(5) else {
-                        throw CLIError.usage("spillover delegate provider add <name> <openai|anthropic> <url> --models a,b")
+                        throw CLIError.usage("spillover delegate provider add <name> <openai|anthropic|comfyui> <url> --models a,b")
                     }
                     (kind, url) = (k, u)
                 }
                 try d.addProvider(name: name, kind: kind, baseURL: url, models: list("models"))
-                Out.line("Added '\(name)'. Next: spillover delegate key \(name)   (the key is read from standard input)")
+                Out.line(kind == .comfyui
+                    ? "Added '\(name)'. Next: spillover delegate media import-workflow <file> --name <name> --kind image|video --server \(name)"
+                    : "Added '\(name)'. Next: spillover delegate key \(name)   (the key is read from standard input)")
             case "models":
                 let models = args.positional(4).map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } } ?? list("models")
                 try d.setModels(name, models.filter { !$0.isEmpty })
@@ -325,7 +337,9 @@ struct Commands {
             default:
                 throw CLIError.usage("spillover delegate provider add|models|remove <name> ...")
             }
-            if d.gatewayStatus().running { Out.line("Restart the gateway to use it: spillover delegate gateway restart") }
+            if d.gatewayStatus().running, d.config().providers.first(where: { $0.name == name })?.kind != .comfyui {
+                Out.line("Restart the gateway to use it: spillover delegate gateway restart")
+            }
         case "key":
             guard let provider = args.positional(2) else { throw CLIError.usage("spillover delegate key <provider>   (key on standard input)") }
             var key = ""
@@ -420,7 +434,7 @@ struct Commands {
             case "off":
                 Out.line(try d.disableInstructions() ? "Removed the delegate block from ~/.claude/CLAUDE.md." : "Already off.")
             case "preview":
-                Out.line(Delegates.instructions(for: d.config(), health: d.loadHealth()))
+                Out.line(Delegates.instructions(for: d.config(), health: d.loadHealth(), mediaHealth: d.loadMediaHealth()))
             case nil, "status":
                 Out.line(d.instructionsOn ? "on" : "off")
                 if d.state().instructionsConflict {
@@ -429,8 +443,155 @@ struct Commands {
             default:
                 throw CLIError.usage("spillover delegate instructions on|off|preview")
             }
+        case "media":
+            try delegateMedia(args, d)
         default:
-            throw CLIError.usage("spillover delegate gateway|providers|provider|key|tier|frequency|usage|import|instructions")
+            throw CLIError.usage("spillover delegate image|video|gateway|providers|provider|key|tier|frequency|usage|import|instructions|media")
+        }
+    }
+
+    /// `spillover delegate image|video "<prompt>" ...`: prints the saved files' paths, one per line.
+    private func generate(_ kind: Delegates.MediaKind, _ raw: [String], _ d: Delegates) throws {
+        let usage = kind == .image
+            ? "spillover delegate image \"<prompt>\" [-o PATH|DIR] [--size WxH] [-n N] [--image IN] [--model REF] [-t SECS] [--json]"
+            : "spillover delegate video \"<prompt>\" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]"
+        var request = Delegates.MediaRequest(kind: kind, prompt: "", directory: FileManager.default.currentDirectoryPath)
+        var words: [String] = []
+        var json = false
+        var i = 0
+        func value() throws -> String {
+            i += 1
+            guard i < raw.count else { throw CLIError.usage(usage) }
+            return raw[i]
+        }
+        while i < raw.count {
+            switch raw[i] {
+            case "-o", "--output": request.output = try value()
+            case "-m", "--model": request.model = try value()
+            case "--image", "-i": request.image = try value()
+            case "--json": json = true
+            case "--size" where kind == .image, "-s" where kind == .image:
+                let parts = try value().lowercased().split(separator: "x").compactMap { Int($0) }
+                guard parts.count == 2, parts.allSatisfy({ (64...4096).contains($0) }) else {
+                    throw CLIError.usage("--size takes a size like 1024x1024.")
+                }
+                (request.width, request.height) = (parts[0], parts[1])
+            case "-n" where kind == .image:
+                guard let n = Int(try value()), (1...8).contains(n) else { throw CLIError.usage("-n takes 1 to 8.") }
+                request.count = n
+            case "--seconds" where kind == .video:
+                guard let s = Double(try value()), s > 0, s <= 60 else { throw CLIError.usage("--seconds takes 1 to 60.") }
+                request.seconds = s
+            case "-t", "--timeout":
+                guard let secs = TimeInterval(try value()), secs > 0 else { throw CLIError.usage(usage) }
+                request.timeout = secs
+            case "--":
+                words += raw[(i + 1)...]
+                i = raw.count
+            case let other where other.hasPrefix("-") && other.count > 1:
+                throw CLIError.usage("Unknown option '\(other)'.\n\(usage)")
+            case let word:
+                words.append(word)
+            }
+            i += 1
+        }
+        request.prompt = words.joined(separator: " ")
+        guard !request.prompt.trimmingCharacters(in: .whitespaces).isEmpty else { throw CLIError.usage(usage) }
+        if !json { Out.err("Making \(kind == .image ? "the image" : "the video") with \(request.model ?? d.mediaCandidates(kind).first ?? "nothing")…") }
+        let result = try d.generate(request)
+        if json {
+            try Out.json(result)
+            return
+        }
+        for s in result.skipped { Out.err("Skipped \(s.model): \(s.error)") }
+        for p in result.paths { Out.line(p) }
+        Out.err("Made with \(result.model) in \(Int(result.seconds.rounded()))s.")
+    }
+
+    private func delegateMedia(_ args: Args, _ d: Delegates) throws {
+        let usage = """
+            spillover delegate media [--json]
+            spillover delegate media image|video set <provider/model>[,...]
+            spillover delegate media available [--json]
+            spillover delegate media check [--json]
+            spillover delegate media import-workflow <file> --name <name> --kind image|video [--server <name|url>]
+            spillover delegate media remove-workflow <name>
+            """
+        switch args.positional(2) {
+        case nil, "list":
+            let s = d.state().media
+            if args.flag("json") {
+                try Out.json(s)
+                return
+            }
+            printMedia(d)
+        case "image", "video":
+            let kind = Delegates.MediaKind(rawValue: args.positional(2)!)!
+            guard args.positional(3) == "set" else {
+                Out.line(d.config().mediaList(kind).joined(separator: "\n"))
+                return
+            }
+            let refs = (args.positional(4) ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            try d.setMedia(kind, refs)
+            printMedia(d)
+        case "available":
+            let offers = d.availableMedia()
+            if args.flag("json") {
+                try Out.json(offers)
+                return
+            }
+            guard !offers.isEmpty else {
+                Out.line("Nothing offered yet: add a Model Studio provider, or a ComfyUI server with a workflow template.")
+                return
+            }
+            Out.table([["KIND", "MODEL"]] + offers.map { [$0.kind.rawValue, $0.ref] })
+        case "check":
+            let found = d.checkMedia()
+            if args.flag("json") {
+                struct Checked: Encodable {
+                    let model: String
+                    let ok: Bool
+                    let checkedAt: Double
+                }
+                try Out.json(found.keys.sorted().map { Checked(model: $0, ok: found[$0]!.ok, checkedAt: found[$0]!.checkedAt) })
+                return
+            }
+            guard !found.isEmpty else {
+                Out.line("No image or video models to check.")
+                return
+            }
+            Out.table([["MODEL", "RESULT"]] + found.keys.sorted().map { [$0, found[$0]!.ok ? "ok" : "not available"] })
+        case "import-workflow":
+            guard let file = args.positional(3), let name = args.option("name"),
+                let kind = args.option("kind").flatMap(Delegates.MediaKind.init(rawValue:))
+            else { throw CLIError.usage(usage) }
+            let info = try d.importWorkflow(
+                from: URL(fileURLWithPath: absolute(file)), name: name, kind: kind, server: args.option("server"))
+            Out.line("Saved the template '\(info.name)' (\(info.kind.rawValue), on \(info.provider)). Use it as \(info.ref).")
+            if !info.placeholders.contains("prompt") {
+                Out.err("It has no {{prompt}} placeholder, so every run makes the same thing. Put {{prompt}} where the text goes.")
+            }
+            Out.line("Placeholders: " + (info.placeholders.isEmpty ? "none" : info.placeholders.joined(separator: ", ")))
+        case "remove-workflow":
+            guard let name = args.positional(3) else { throw CLIError.usage(usage) }
+            try d.removeWorkflow(name)
+            Out.line("Removed the template '\(name)'.")
+        default:
+            throw CLIError.usage(usage)
+        }
+    }
+
+    private func printMedia(_ d: Delegates) {
+        let s = d.state().media
+        let health = Dictionary(uniqueKeysWithValues: s.health.map { ($0.model, $0.ok) })
+        func names(_ list: [String]) -> String {
+            list.isEmpty ? "none" : list.map { health[$0] == false ? "\($0) (failing)" : $0 }.joined(separator: ", ")
+        }
+        Out.table([["KIND", "MODELS, IN ORDER", "NOW"], ["image", names(s.image), s.currentImage ?? "-"], ["video", names(s.video), s.currentVideo ?? "-"]])
+        if !s.templates.isEmpty {
+            Out.line()
+            Out.table([["TEMPLATE", "KIND", "SERVER", "PLACEHOLDERS"]]
+                + s.templates.map { [$0.ref, $0.kind.rawValue, $0.provider, $0.placeholders.joined(separator: ", ")] })
         }
     }
 

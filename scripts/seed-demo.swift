@@ -258,6 +258,41 @@ for daysAgo in 0..<30 {
         }
     }
 }
+// Images and video: a ComfyUI server with two workflow templates, Model Studio's media models
+// as its models list offered them, both lists, a week of runs and their last checks.
+run(["delegate", "provider", "add", "studio-gpu", "comfyui", "http://comfy.local:8188"])
+func template(_ kind: String, _ node: String) -> String {
+    """
+    {"kind": "\(kind)", "provider": "studio-gpu", "workflow": {
+      "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "demo.safetensors"}},
+      "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}", "clip": ["1", 1]}},
+      "3": {"class_type": "\(node)", "inputs": {"width": "{{width}}", "height": "{{height}}", "seed": "{{seed}}"}}}}
+    """
+}
+write(template("image", "KSampler"), to: home.appendingPathComponent(".spillover/delegate/workflows/sdxl-draw.json"))
+write(template("video", "VideoSampler"), to: home.appendingPathComponent(".spillover/delegate/workflows/clip-video.json"))
+write("""
+    [{"ref":"model-studio/qwen-image-plus","kind":"image","provider":"model-studio"},
+     {"ref":"model-studio/wan2.5-t2i-preview","kind":"image","provider":"model-studio"},
+     {"ref":"model-studio/wan2.5-t2v-preview","kind":"video","provider":"model-studio"}]
+    """, to: home.appendingPathComponent(".spillover/delegate/media-offers.json"))
+run(["delegate", "media", "image", "set", "model-studio/qwen-image-plus,studio-gpu/sdxl-draw"])
+run(["delegate", "media", "video", "set", "model-studio/wan2.5-t2v-preview,studio-gpu/clip-video"])
+let mediaChecked: Double = Date().timeIntervalSince1970 - 900
+write("""
+    {"model-studio/qwen-image-plus":{"checkedAt":\(mediaChecked),"ok":true},"studio-gpu/sdxl-draw":{"checkedAt":\(mediaChecked),"ok":true},
+     "model-studio/wan2.5-t2v-preview":{"checkedAt":\(mediaChecked),"ok":true},"studio-gpu/clip-video":{"checkedAt":\(mediaChecked),"ok":false}}
+    """, to: home.appendingPathComponent(".spillover/delegate/media-health.json"))
+for daysAgo in 0..<7 {
+    for (i, ref) in ["model-studio/qwen-image-plus", "studio-gpu/sdxl-draw", "model-studio/wan2.5-t2v-preview"].enumerated()
+    where (daysAgo + i) % 2 == 0 {
+        let ts = stamp.string(from: Date().addingTimeInterval(-Double(daysAgo * 86_400 + i * 900)))
+        let video = ref.contains("t2v")
+        ledger += video
+            ? "{\"ts\": \"\(ts)\", \"model\": \"\(ref)\", \"outcome\": \"success\", \"call_type\": \"video_generation\", \"videos\": 1, \"video_seconds\": 5, \"duration_s\": 212}\n"
+            : "{\"ts\": \"\(ts)\", \"model\": \"\(ref)\", \"outcome\": \"success\", \"call_type\": \"image_generation\", \"images\": \(1 + daysAgo % 3), \"duration_s\": \(30 + i * 40)}\n"
+    }
+}
 write(ledger, to: home.appendingPathComponent(".spillover/delegate/usage.jsonl"))
 // What the last model check found: one model the gateway quietly replaced.
 let checked: Double = Date().timeIntervalSince1970 - 600
