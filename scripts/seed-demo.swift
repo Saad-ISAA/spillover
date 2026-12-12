@@ -236,9 +236,9 @@ run(["delegate", "provider", "add", "lab-gpu", "openai", "https://llm.example.co
 run(["delegate", "key", "model-studio"], input: "sk-demo-not-a-real-key\n")
 run(["delegate", "key", "lab-gpu"], input: "sk-demo-not-a-real-key\n")
 run(["delegate", "default", "qwen3-max", "--night", "deepseek-v3.2", "--window", "17:00-03:00"])
-run(["delegate", "tier", "quick", "gpt-oss-120b", "--claude", "haiku"])
+run(["delegate", "tier", "quick", "gpt-oss-120b,deepseek-v3.2", "--claude", "haiku"])
 run(["delegate", "tier", "standard", "--claude", "sonnet"])
-run(["delegate", "tier", "heavy", "qwen3-coder-plus", "--night", "deepseek-v3.2", "--claude", "sonnet"])
+run(["delegate", "tier", "heavy", "qwen3-coder-plus,qwen3-max", "--night", "deepseek-v3.2,qwen3-coder-plus", "--claude", "sonnet"])
 run(["delegate", "instructions", "on"])
 var ledger = ""
 let stamp = ISO8601DateFormatter()
@@ -256,6 +256,13 @@ for daysAgo in 0..<7 {
     }
 }
 write(ledger, to: home.appendingPathComponent(".spillover/delegate/usage.jsonl"))
+// What the last model check found: one model the gateway quietly replaced.
+let checked: Double = Date().timeIntervalSince1970 - 600
+write("""
+    {"deepseek-v3.2":{"checkedAt":\(checked),"ok":true},"gpt-oss-120b":{"checkedAt":\(checked),"ok":true},
+     "qwen3-coder-plus":{"checkedAt":\(checked),"ok":true},
+     "qwen3-max":{"answeredBy":"qwen3-coder-plus","checkedAt":\(checked),"ok":false}}
+    """, to: home.appendingPathComponent(".spillover/delegate/health.json"))
 // A stand-in gateway, so the page shows one installed and running: an empty litellm, the
 // version stamp, and launchd's pid (always alive). Nothing is started.
 let delegateDir = home.appendingPathComponent(".spillover/delegate")

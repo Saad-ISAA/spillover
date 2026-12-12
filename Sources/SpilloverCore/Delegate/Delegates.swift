@@ -92,17 +92,49 @@ public struct Delegates {
         case haiku, sonnet, opus
     }
 
-    /// One tier's settings. A tier without a model uses Standard's.
+    /// One tier's settings: models in the order to try them, by day and at night. A tier with
+    /// no models of its own uses Standard's.
     public struct Route: Codable, Equatable, Sendable {
-        public var model: String?
-        public var nightModel: String?
+        public var models: [String] = []
+        public var nightModels: [String] = []
         public var claude: ClaudeModel?
 
-        public init(model: String? = nil, nightModel: String? = nil, claude: ClaudeModel? = nil) {
-            self.model = model
-            self.nightModel = nightModel
+        public init(models: [String] = [], nightModels: [String] = [], claude: ClaudeModel? = nil) {
+            self.models = models
+            self.nightModels = nightModels
             self.claude = claude
         }
+
+        public var model: String? { models.first }
+        public var nightModel: String? { nightModels.first }
+
+        enum CodingKeys: String, CodingKey { case models, nightModels, claude, model, nightModel }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            // 0.1.24 kept one model and one night model.
+            models = try c.decodeIfPresent([String].self, forKey: .models)
+                ?? (try c.decodeIfPresent(String.self, forKey: .model)).map { [$0] } ?? []
+            nightModels = try c.decodeIfPresent([String].self, forKey: .nightModels)
+                ?? (try c.decodeIfPresent(String.self, forKey: .nightModel)).map { [$0] } ?? []
+            claude = try c.decodeIfPresent(ClaudeModel.self, forKey: .claude)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            if !models.isEmpty { try c.encode(models, forKey: .models) }
+            if !nightModels.isEmpty { try c.encode(nightModels, forKey: .nightModels) }
+            try c.encodeIfPresent(claude, forKey: .claude)
+        }
+    }
+
+    /// What the last check or run found about one model.
+    public struct ModelHealth: Codable, Equatable, Sendable {
+        public var ok: Bool
+        /// Seconds since 1970.
+        public var checkedAt: Double
+        /// The model that really answered, when the gateway handed the request to another one.
+        public var answeredBy: String?
     }
 
     public struct Config: Codable, Equatable, Sendable {
@@ -124,10 +156,13 @@ public struct Delegates {
 
         public init() {}
 
-        /// A tier's own settings (Standard's models come from the default and night model).
+        /// A tier's own settings. Standard's lists fall back to the default and night model.
         public func route(_ tier: Tier) -> Route {
             var r = tiers?[tier.rawValue] ?? Route()
-            if tier == .standard { (r.model, r.nightModel) = (defaultModel, nightModel) }
+            if tier == .standard {
+                if r.models.isEmpty, let d = defaultModel { r.models = [d] }
+                if r.nightModels.isEmpty, let n = nightModel { r.nightModels = [n] }
+            }
             return r
         }
 
@@ -199,7 +234,10 @@ public struct Delegates {
         public let tier: Tier
         public let title: String
         public let useFor: String
-        /// Its own model; nil uses Standard's.
+        /// Its own models in order (empty: Standard's), by day and at night.
+        public let models: [String]
+        public let nightModels: [String]
+        /// The first of each list.
         public let model: String?
         public let nightModel: String?
         public let claude: ClaudeModel?
@@ -249,6 +287,15 @@ public struct Delegates {
         /// The last 7 days, per model (most requests first) and per day (oldest first).
         public let usageByModel: [ModelTotals]
         public let usageByDay: [DayTotals]
+        /// What the last check or run found, per model.
+        public let modelHealth: [ModelHealthStatus]
+    }
+
+    public struct ModelHealthStatus: Encodable, Equatable, Sendable {
+        public let model: String
+        public let ok: Bool
+        public let checkedAt: Double
+        public let answeredBy: String?
     }
 
     public struct Request: Sendable {
@@ -354,6 +401,7 @@ public struct Delegates {
     var loggerFile: URL { folder.appendingPathComponent("usage_logger.py") }
     public var ledger: URL { folder.appendingPathComponent("usage.jsonl") }
     var pidFile: URL { folder.appendingPathComponent("gateway.pid") }
+    public var healthFile: URL { folder.appendingPathComponent("health.json") }
     public var logFile: URL { folder.appendingPathComponent("gateway.log") }
     var venv: URL { folder.appendingPathComponent("venv", isDirectory: true) }
     var litellmBinary: URL { venv.appendingPathComponent("bin/litellm") }
@@ -376,8 +424,7 @@ public struct Delegates {
 
     /// The model a run started at `date` uses: the override, else the night or day default.
     public func currentModel(at date: Date = Date()) -> String? {
-        if let forced = env.processEnv[Self.modelOverride], !forced.isEmpty { return forced }
-        return Self.model(at: date, config: load())
+        model(for: .standard, at: date)
     }
 
     public var isInstalled: Bool {
@@ -394,6 +441,7 @@ public struct Delegates {
     /// Cheap: files and the process table only.
     public func state(now: Date = Date()) -> State {
         let config = load()
+        let health = loadHealth()
         let rows = Self.summarize(readLedgerTail(), since: nil)
         let today = Self.day(now)
         let weekStart = Self.day(now.addingTimeInterval(-6 * 86400))
@@ -408,20 +456,29 @@ public struct Delegates {
             tiers: Tier.allCases.map { t in
                 let r = config.route(t)
                 return TierStatus(
-                    tier: t, title: t.title, useFor: t.useFor, model: r.model, nightModel: r.nightModel, claude: r.claude,
-                    currentModel: model(for: t, at: now))
+                    tier: t, title: t.title, useFor: t.useFor, models: r.models, nightModels: r.nightModels,
+                    model: r.model, nightModel: r.nightModel, claude: r.claude, currentModel: model(for: t, at: now))
             },
             frequency: config.howOften,
-            instructionsPreview: Self.instructions(for: config),
+            instructionsPreview: Self.instructions(for: config, health: health),
             instructionsConflict: Self.hasOwnDelegationSection((try? String(contentsOf: claudeMd, encoding: .utf8)) ?? ""),
             usageByModel: Self.byModel(rows.filter { $0.day >= weekStart }),
-            usageByDay: Self.byDay(rows, days: (0..<7).reversed().map { Self.day(now.addingTimeInterval(-Double($0) * 86400)) }))
+            usageByDay: Self.byDay(rows, days: (0..<7).reversed().map { Self.day(now.addingTimeInterval(-Double($0) * 86400)) }),
+            modelHealth: health.keys.sorted().map {
+                ModelHealthStatus(model: $0, ok: health[$0]!.ok, checkedAt: health[$0]!.checkedAt, answeredBy: health[$0]!.answeredBy)
+            })
     }
 
     /// The model a run of `tier` started at `date` uses (the override wins).
     public func model(for tier: Tier, at date: Date = Date()) -> String? {
-        if let forced = env.processEnv[Self.modelOverride], !forced.isEmpty { return forced }
-        return Self.model(for: tier, at: date, config: load())
+        candidates(for: tier, at: date).first
+    }
+
+    /// The models a run of `tier` tries, in order: the override alone, else the tier's list for the
+    /// time of day with models that failed their last check moved to the end.
+    public func candidates(for tier: Tier, at date: Date = Date()) -> [String] {
+        if let forced = env.processEnv[Self.modelOverride], !forced.isEmpty { return [forced] }
+        return Self.candidates(for: tier, at: date, config: load(), health: loadHealth())
     }
 
     /// Requests per model per local day, oldest first; `since` is a day (YYYY-MM-DD).
@@ -480,39 +537,60 @@ public struct Delegates {
             config.defaultModel = model
             if clearNight { config.nightModel = nil }
             if let night { config.nightModel = night }
+            var tiers = config.tiers ?? [:]
+            var r = tiers[Tier.standard.rawValue] ?? Route()
+            r.models = [model] + r.models.filter { $0 != model }
+            if clearNight { r.nightModels = [] }
+            if let night { r.nightModels = [night] + r.nightModels.filter { $0 != night } }
+            tiers[Tier.standard.rawValue] = r
+            config.tiers = tiers
             if let nightStart { config.nightStart = nightStart }
             if let nightEnd { config.nightEnd = nightEnd }
         }
     }
 
-    /// Changes one tier. `useStandard` takes away its own models (Quick and Heavy only).
+    /// Changes one tier. `models` and `night` replace its lists (in the order to try them);
+    /// `useStandard` takes away its own models (Quick and Heavy only).
     public func setTier(
-        _ tier: Tier, model: String? = nil, useStandard: Bool = false, night: String? = nil, clearNight: Bool = false,
+        _ tier: Tier, models: [String]? = nil, useStandard: Bool = false, night: [String]? = nil, clearNight: Bool = false,
         claude: ClaudeModel? = nil, clearClaude: Bool = false
     ) throws {
         try change { config in
-            for m in [model, night].compactMap({ $0 }) where !config.models.contains(m) { throw DelegateError.unknownModel(m) }
+            for m in (models ?? []) + (night ?? []) where !config.models.contains(m) { throw DelegateError.unknownModel(m) }
             var tiers = config.tiers ?? [:]
-            var r = tiers[tier.rawValue] ?? Route()
-            if tier == .standard {
-                if let model { config.defaultModel = model }
-                if clearNight { config.nightModel = nil }
-                if let night { config.nightModel = night }
-                (r.model, r.nightModel) = (nil, nil)
-            } else {
-                if useStandard { (r.model, r.nightModel) = (nil, nil) }
-                if let model { r.model = model }
-                if clearNight { r.nightModel = nil }
-                if let night {
-                    guard r.model != nil else { throw DelegateError.nightNeedsModel(tier.rawValue) }
-                    r.nightModel = night
-                }
+            var r = config.route(tier)
+            if useStandard, tier != .standard { r.models = []; r.nightModels = [] }
+            if let models {
+                if tier == .standard, models.isEmpty { throw DelegateError.noModels }
+                r.models = Self.unique(models)
+                if r.models.isEmpty { r.nightModels = [] }
+            }
+            if clearNight { r.nightModels = [] }
+            if let night, !night.isEmpty {
+                guard !r.models.isEmpty else { throw DelegateError.nightNeedsModel(tier.rawValue) }
+                r.nightModels = Self.unique(night)
             }
             if clearClaude { r.claude = nil }
             if let claude { r.claude = claude }
+            if tier == .standard { (config.defaultModel, config.nightModel) = (r.models.first, r.nightModels.first) }
             tiers[tier.rawValue] = r == Route() ? nil : r
             config.tiers = tiers.isEmpty ? nil : tiers
         }
+    }
+
+    /// Sets a tier from single models (the command line's `default`, and older callers).
+    public func setTier(
+        _ tier: Tier, model: String?, useStandard: Bool = false, night: String? = nil, clearNight: Bool = false,
+        claude: ClaudeModel? = nil, clearClaude: Bool = false
+    ) throws {
+        try setTier(
+            tier, models: model.map { [$0] }, useStandard: useStandard, night: night.map { [$0] }, clearNight: clearNight,
+            claude: claude, clearClaude: clearClaude)
+    }
+
+    static func unique(_ list: [String]) -> [String] {
+        var seen = Set<String>()
+        return list.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     public func setFrequency(_ frequency: Frequency) throws {
@@ -699,20 +777,82 @@ public struct Delegates {
     }
 
     /// One tiny real request through the gateway (to `model`, default: the current model).
-    /// Returns the model it asked and whether the round trip worked.
+    /// Returns the model it asked and whether that model itself answered. The result is recorded.
     public func checkGateway(model: String? = nil) -> (model: String, ok: Bool) {
         let m = model ?? currentModel() ?? ""
-        guard isAnswering(), let curl = tool("curl"), let key = loadKeys()[Self.gatewayKeyName] else { return (m, false) }
-        let body = Self.json(["model": m, "max_tokens": 8, "messages": [["role": "user", "content": "hi"]]] as [String: Any])
+        let h = probe(m)
+        record([m: h])
+        return (m, h.ok)
+    }
+
+    /// Checks every model the tiers use (or `models`) and records what each did. A model counts as
+    /// working only when it answered itself: the gateway can quietly hand a request to a fallback.
+    @discardableResult
+    public func checkModels(_ models: [String]? = nil) -> [String: ModelHealth] {
+        let config = load()
+        let list = models ?? Self.unique(Tier.allCases.flatMap { config.route($0).models + config.route($0).nightModels })
+        var found: [String: ModelHealth] = [:]
+        for m in list { found[m] = probe(m) }
+        record(found)
+        return found
+    }
+
+    /// What the last checks and runs found, per model.
+    public func loadHealth() -> [String: ModelHealth] {
+        guard let data = try? Data(contentsOf: healthFile) else { return [:] }
+        return (try? JSONDecoder().decode([String: ModelHealth].self, from: data)) ?? [:]
+    }
+
+    /// Saves `found` into the health record and, when which models work changed, rewrites the
+    /// CLAUDE.md block so it names the working ones.
+    func record(_ found: [String: ModelHealth]) {
+        guard !found.isEmpty else { return }
+        let before = loadHealth()
+        var after = before
+        for (k, v) in found { after[k] = v }
+        try? SafeFS.ensureDir(folder)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(after) { try? SafeFS.writeAtomic(data, to: healthFile) }
+        let changed = found.contains { before[$0.key]?.ok != $0.value.ok }
+        if changed, instructionsOn { _ = try? enableInstructions() }
+    }
+
+    private func probe(_ model: String) -> ModelHealth {
+        let now = Date().timeIntervalSince1970
+        guard !model.isEmpty, isAnswering(), let curl = tool("curl"), let key = loadKeys()[Self.gatewayKeyName] else {
+            return ModelHealth(ok: false, checkedAt: now)
+        }
+        let body = Self.json(["model": model, "max_tokens": 8, "messages": [["role": "user", "content": "hi"]]] as [String: Any])
         // The key goes on standard input (a curl config), never on the command line.
         let r = runner.run(
             curl,
             [
-                "-sf", "-m", "60", "-K", "-", "http://127.0.0.1:\(Self.port)/v1/messages",
+                "-s", "-m", "60", "-K", "-", "-D", "-", "http://127.0.0.1:\(Self.port)/v1/messages",
                 "-H", "anthropic-version: 2023-06-01", "-H", "Content-Type: application/json", "-d", body,
             ],
             env: nil, timeout: 70, stdin: Data("header = \"x-api-key: \(key)\"\n".utf8))
-        return (m, r.succeeded)
+        let v = Self.probeVerdict(model: model, output: r.succeeded ? r.stdout : "")
+        return ModelHealth(ok: v.ok, checkedAt: now, answeredBy: v.answeredBy)
+    }
+
+    /// Reads curl's `-D -` output (headers, a blank line, the body). The model worked when the
+    /// status is 200, the gateway tried no fallback, and the body names the model that was asked.
+    static func probeVerdict(model: String, output: String) -> (ok: Bool, answeredBy: String?) {
+        let text = output.replacingOccurrences(of: "\r\n", with: "\n")
+        guard let split = text.range(of: "\n\n") else { return (false, nil) }
+        let headers = text[..<split.lowerBound].split(separator: "\n").map(String.init)
+        let body = String(text[split.upperBound...])
+        guard let statusLine = headers.first, statusLine.split(separator: " ").dropFirst().first == "200" else { return (false, nil) }
+        var fallbacks = 0
+        for h in headers.dropFirst() {
+            let parts = h.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0].lowercased() == "x-litellm-attempted-fallbacks" { fallbacks = Int(parts[1]) ?? 0 }
+        }
+        let answered = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])?["model"] as? String
+        let same = answered.map { $0 == model || $0.hasSuffix("/" + model) || model.hasSuffix("/" + $0) } ?? true
+        if fallbacks > 0 || !same { return (false, answered) }
+        return (true, nil)
     }
 
     /// The gateway log's last lines, with keys taken out.
@@ -728,10 +868,12 @@ public struct Delegates {
     public func delegate(_ request: Request, now: Date = Date()) throws -> CommandResult {
         guard !request.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DelegateError.emptyTask }
         let config = load()
-        guard let model = request.model ?? self.model(for: request.tier ?? .standard, at: now) else {
-            throw DelegateError.noModels
+        let chain = request.model.map { [$0] } ?? candidates(for: request.tier ?? .standard, at: now)
+        guard let first = chain.first else { throw DelegateError.noModels }
+        for model in chain where !(config.models.contains(model) || Self.aliasIds.contains(model)) {
+            throw DelegateError.unknownModel(model)
         }
-        guard config.models.contains(model) || Self.aliasIds.contains(model) else { throw DelegateError.unknownModel(model) }
+        _ = first
         let dir = URL(fileURLWithPath: (request.directory as NSString).expandingTildeInPath).standardized
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
@@ -740,13 +882,22 @@ public struct Delegates {
         guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw DelegateError.claudeMissing }
         try startGateway()
         guard let key = try ensureGatewayKey()[Self.gatewayKeyName] else { throw DelegateError.noKeys }
-        let args = Self.childArguments(
-            task: request.task, model: model, directory: dir.path, settings: childSettingsFile.path,
-            write: request.write, bash: request.bash, tools: request.tools)
-        let childEnv = Self.childEnvironment(
-            base: env.processEnv, port: Self.port, gatewayKey: key, model: model, maxContext: config.maxContextTokens)
-        var result = runner.run(claude, args, env: childEnv, timeout: request.timeout, stdin: nil, directory: dir)
-        result.stderr = hide(result.stderr)
+        var result = CommandResult(status: 1)
+        for (i, model) in chain.enumerated() {
+            let args = Self.childArguments(
+                task: request.task, model: model, directory: dir.path, settings: childSettingsFile.path,
+                write: request.write, bash: request.bash, tools: request.tools)
+            let childEnv = Self.childEnvironment(
+                base: env.processEnv, port: Self.port, gatewayKey: key, model: model, maxContext: config.maxContextTokens)
+            result = runner.run(claude, args, env: childEnv, timeout: request.timeout, stdin: nil, directory: dir)
+            result.stderr = hide(result.stderr)
+            // A failed run moves on only when the model itself is found not answering (a task that
+            // failed on its own merits is not retried), and only before anything could be written.
+            guard !result.succeeded, !result.timedOut, i < chain.count - 1, !request.write, !request.bash else { break }
+            let h = probe(model)
+            record([model: h])
+            if h.ok { break }
+        }
         return result
     }
 
@@ -758,7 +909,7 @@ public struct Delegates {
     public func enableInstructions() throws -> Bool {
         let existing = (try? String(contentsOf: claudeMd, encoding: .utf8)) ?? ""
         guard Self.markersAreBalanced(existing) else { throw DelegateError.unbalancedMarkers(claudeMd.path) }
-        let updated = Self.insertingBlock(Self.instructions(for: load()), into: existing)
+        let updated = Self.insertingBlock(Self.instructions(for: load(), health: loadHealth()), into: existing)
         guard updated != existing else { return false }
         try write(updated, backingUp: existing)
         return true
@@ -778,10 +929,10 @@ public struct Delegates {
     // MARK: Rules (tested)
 
     /// The block for an empty setup.
-    public static var instructions: String { instructions(for: Config()) }
+    public static var instructions: String { instructions(for: Config(), health: [:]) }
 
     /// The block "Let Claude delegate" writes for these settings.
-    public static func instructions(for config: Config) -> String {
+    public static func instructions(for config: Config, health: [String: ModelHealth] = [:]) -> String {
         let when: String
         switch config.howOften {
         case .rarely:
@@ -805,7 +956,12 @@ public struct Delegates {
         var rows = ["| Tier | Use it for | Command | Or a Claude subagent |", "|---|---|---|---|"]
         for t in Tier.allCases {
             let r = config.route(t)
-            let model = r.model.map { " (\($0)" + (r.nightModel.map { ", \($0) at night" } ?? "") + ")" } ?? ""
+            let own = r.models.isEmpty ? config.route(.standard) : r
+            let day = working(own.models, health: health)
+            let night = working(own.nightModels, health: health)
+            let model = day.isEmpty
+                ? ""
+                : " (" + day.joined(separator: ", then ") + (night.isEmpty ? "" : "; at night " + night.joined(separator: ", then ")) + ")"
             let sub = r.claude.map { "`model: \"\($0.rawValue)\"`" } ?? "-"
             rows.append("| \(t.title) | \(t.useFor) | `spillover delegate --tier \(t.rawValue) \"task\"`\(model) | \(sub) |")
         }
@@ -866,23 +1022,38 @@ public struct Delegates {
         }
     }
 
-    /// The model a run of `tier` uses at `date`: its own (night model inside the night window),
-    /// else Standard's.
-    static func model(for tier: Tier, at date: Date, config: Config, timeZone: TimeZone = .current) -> String? {
-        let own = config.route(tier)
-        let r = own.model != nil ? own : config.route(.standard)
-        guard let day = r.model ?? config.models.first else { return nil }
-        guard let night = r.nightModel, isNight(date, start: config.nightStart, end: config.nightEnd, timeZone: timeZone)
-        else { return day }
-        return night
+    /// The model a run of `tier` uses at `date`.
+    static func model(
+        for tier: Tier, at date: Date, config: Config, health: [String: ModelHealth] = [:], timeZone: TimeZone = .current
+    ) -> String? {
+        candidates(for: tier, at: date, config: config, health: health, timeZone: timeZone).first
     }
 
-    /// The model for `date`: the night model inside the night window, else the default.
+    /// The default (Standard's) model at `date`.
     static func model(at date: Date, config: Config, timeZone: TimeZone = .current) -> String? {
-        guard let day = config.defaultModel ?? config.models.first else { return nil }
-        guard let night = config.nightModel, isNight(date, start: config.nightStart, end: config.nightEnd, timeZone: timeZone)
-        else { return day }
-        return night
+        model(for: .standard, at: date, config: config, timeZone: timeZone)
+    }
+
+    /// The models a run of `tier` tries at `date`: its own lists, else Standard's; the night list
+    /// inside the night window when it has one; models whose last check failed go last.
+    static func candidates(
+        for tier: Tier, at date: Date, config: Config, health: [String: ModelHealth] = [:], timeZone: TimeZone = .current
+    ) -> [String] {
+        let own = config.route(tier)
+        let r = own.models.isEmpty ? config.route(.standard) : own
+        var list = r.models
+        if !r.nightModels.isEmpty, isNight(date, start: config.nightStart, end: config.nightEnd, timeZone: timeZone) {
+            list = r.nightModels + r.models.filter { !r.nightModels.contains($0) }
+        }
+        if list.isEmpty, let first = config.models.first { list = [first] }
+        let failing = list.filter { health[$0]?.ok == false }
+        return list.filter { health[$0]?.ok != false } + failing
+    }
+
+    /// The models of `list` that are not known to fail, in order (all of them when every one fails).
+    static func working(_ list: [String], health: [String: ModelHealth]) -> [String] {
+        let ok = list.filter { health[$0]?.ok != false }
+        return ok.isEmpty ? list : ok
     }
 
     /// Whether `date` falls in [start, end) local time; a window whose end is before its start
@@ -1412,8 +1583,8 @@ public struct Delegates {
         if let n = config.nightModel, !known.contains(n) { config.nightModel = nil }
         if var tiers = config.tiers {
             for (k, var r) in tiers {
-                if let m = r.model, !known.contains(m) { (r.model, r.nightModel) = (nil, nil) }
-                if let n = r.nightModel, !known.contains(n) { r.nightModel = nil }
+                r.models = r.models.filter(known.contains)
+                r.nightModels = r.models.isEmpty ? [] : r.nightModels.filter(known.contains)
                 tiers[k] = r == Route() ? nil : r
             }
             config.tiers = tiers.isEmpty ? nil : tiers

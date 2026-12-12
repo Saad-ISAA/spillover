@@ -40,13 +40,14 @@ let help = """
       spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
                                               Run a headless agent on another provider's model
                                               (read-only unless -w Edit/Write, -x Bash)
-      spillover delegate gateway start|stop|restart|status|check|logs|install
+      spillover delegate gateway start|stop|restart|status|check [model]|logs|install
+                                              (check with no model checks every tier model)
       spillover delegate providers [--json]   Providers, models, which have a key
       spillover delegate provider add <name> <openai|anthropic> <url> --models a,b
       spillover delegate provider add <name> --preset model-studio --models a,b
       spillover delegate provider models|remove <name> ...
       spillover delegate key <provider>       Save its key (read from stdin; never shown)
-      spillover delegate tier quick|standard|heavy [<model>|standard] [--night <model>|none] [--claude haiku|sonnet|opus|none]
+      spillover delegate tier quick|standard|heavy [<model>[,<model>...]|standard] [--night <model>[,...]|none] [--claude haiku|sonnet|opus|none]
                                           Which model each kind of work uses
       spillover delegate frequency rarely|balanced|often
                                           How strongly Claude is told to delegate

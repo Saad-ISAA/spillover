@@ -164,12 +164,16 @@ Claude delegate" block is in `~/.claude/CLAUDE.md`), and `usageToday` and `usage
 `requests`, `failures`, `inputTokens` and `outputTokens`.
 
 `tiers` lists the kinds of work, each `tier` (`quick`, `standard` or `heavy`), `title`, `useFor`,
-`model` (null when it follows Standard's; Standard's is `defaultModel`), `nightModel`, `claude`
+`models` and `nightModels` (in the order a run tries them; empty when it follows Standard's),
+`model` and `nightModel` (the first of each, or null), `claude`
 (`haiku`, `sonnet`, `opus` or null: the Claude subagent the instructions suggest instead) and
 `currentModel`. `frequency` is `rarely`, `balanced` or `often`. `instructionsPreview` is the exact
 block "Let Claude delegate" writes for these settings; `instructionsConflict` is true when
 `~/.claude/CLAUDE.md` also has a delegation section of its own. `usageByModel` (most requests
 first) and `usageByDay` (oldest first, each `day`, `requests` and `tokens`) cover the last 7 days.
+`modelHealth` lists what the last check or run found per model: `model`, `ok`, `checkedAt` (epoch
+seconds) and `answeredBy` (set when the gateway quietly answered with another model). A run uses
+the first model of its list that is not failing.
 
 ## Other read commands
 

@@ -257,6 +257,17 @@ export interface DelegateState {
   usageByModel: DelegateModelTotals[];
   /** Last 7 days, oldest first. */
   usageByDay: DelegateDayTotals[];
+  /** What the last check or run found, per model. */
+  modelHealth: DelegateModelHealth[];
+}
+
+export interface DelegateModelHealth {
+  model: string;
+  ok: boolean;
+  /** Seconds since 1970. */
+  checkedAt: number;
+  /** The model that really answered, when the gateway handed the request to another one. */
+  answeredBy?: string;
 }
 
 export type DelegateTierName = "quick" | "standard" | "heavy";
@@ -267,7 +278,10 @@ export interface DelegateTier {
   tier: DelegateTierName;
   title: string;
   useFor: string;
-  /** Its own model; absent means it uses Standard's. */
+  /** Its own models in order, by day and at night; empty means it uses Standard's. */
+  models: string[];
+  nightModels: string[];
+  /** The first of each list. */
   model?: string;
   nightModel?: string;
   claude?: DelegateClaude;

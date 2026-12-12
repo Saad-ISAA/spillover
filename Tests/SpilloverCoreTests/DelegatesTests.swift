@@ -475,11 +475,13 @@ final class DelegatesTests: XCTestCase {
         let d = Delegates(env: env, runner: runner)
         try configured(d)
         _ = try d.delegate(.init(task: "t", directory: box.home.path))  // makes the gateway key
+        runner.handler = { exe, _ in CommandResult(status: 0, stdout: exe.hasSuffix("/curl") ? self.reply("alpha-2") : "") }
         let result = d.checkGateway(model: "alpha-2")
         XCTAssertEqual(result.model, "alpha-2")
         XCTAssertTrue(result.ok)
         let call = try XCTUnwrap(runner.calls.last { $0.executable.hasSuffix("/curl") })
         XCTAssertTrue(call.args.contains("http://127.0.0.1:\(Delegates.port)/v1/messages"))
+        XCTAssertTrue(call.args.contains("-D"), "headers are read to spot a fallback")
         XCTAssertFalse(call.args.joined().contains("sk-spillover-"))
         XCTAssertTrue(String(decoding: call.stdin ?? Data(), as: UTF8.self).contains("x-api-key: sk-spillover-"))
     }
@@ -598,8 +600,8 @@ final class DelegatesTests: XCTestCase {
         XCTAssertEqual(Delegates.model(for: .heavy, at: noon, config: c, timeZone: utc), "alpha-1", "no model of its own: Standard's")
         XCTAssertEqual(c.route(.quick).claude, .haiku)
         // A night model belongs to a tier with its own model; Standard's night model is the default's.
-        XCTAssertThrowsError(try d.setTier(.heavy, night: "alpha-2"))
-        try d.setTier(.standard, night: "alpha-2")
+        XCTAssertThrowsError(try d.setTier(.heavy, night: ["alpha-2"]))
+        try d.setTier(.standard, night: ["alpha-2"])
         let late = ISO8601DateFormatter().date(from: "2026-12-12T20:00:00Z")!
         XCTAssertEqual(Delegates.model(for: .heavy, at: late, config: d.config(), timeZone: utc), "alpha-2")
         XCTAssertEqual(Delegates.model(for: .quick, at: late, config: d.config(), timeZone: utc), "alpha-2", "its own, no night model")
@@ -640,6 +642,106 @@ final class DelegatesTests: XCTestCase {
         try d.disableInstructions()
         try d.setFrequency(.balanced)
         XCTAssertFalse(box.read(d.claudeMd).contains(Delegates.startMarker))
+    }
+
+    /// curl's `-D -` output for a reply from `answeredBy`, with `fallbacks` tries at other models.
+    private func reply(_ answeredBy: String, fallbacks: Int = 0) -> String {
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-litellm-attempted-fallbacks: \(fallbacks)\r\n\r\n"
+            + "{\"model\":\"\(answeredBy)\",\"content\":[]}"
+    }
+
+    func testATierKeepsAnOrderedListByDayAndAtNight() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setTier(.heavy, models: ["alpha-2", "alpha-1", "alpha-2"], night: ["alpha-1"])
+        let r = d.config().route(.heavy)
+        XCTAssertEqual(r.models, ["alpha-2", "alpha-1"], "duplicates go")
+        XCTAssertEqual(r.nightModels, ["alpha-1"])
+        let utc = TimeZone(identifier: "UTC")!
+        let noon = ISO8601DateFormatter().date(from: "2026-12-12T12:00:00Z")!
+        let late = ISO8601DateFormatter().date(from: "2026-12-12T20:00:00Z")!
+        XCTAssertEqual(Delegates.candidates(for: .heavy, at: noon, config: d.config(), timeZone: utc), ["alpha-2", "alpha-1"])
+        XCTAssertEqual(Delegates.candidates(for: .heavy, at: late, config: d.config(), timeZone: utc), ["alpha-1", "alpha-2"],
+            "at night the night list first, then the day list")
+        // Standard's first models stay the default and night model.
+        try d.setTier(.standard, models: ["alpha-1", "alpha-2"], night: ["alpha-2"])
+        XCTAssertEqual(d.config().defaultModel, "alpha-1")
+        XCTAssertEqual(d.config().nightModel, "alpha-2")
+        XCTAssertThrowsError(try d.setTier(.standard, models: []))
+    }
+
+    func testSettingsFromTheOneModelVersionStillRead() throws {
+        let json = #"{"model":"alpha-2","nightModel":"alpha-1","claude":"haiku"}"#
+        let r = try JSONDecoder().decode(Delegates.Route.self, from: Data(json.utf8))
+        XCTAssertEqual(r, Delegates.Route(models: ["alpha-2"], nightModels: ["alpha-1"], claude: .haiku))
+        let back = String(decoding: try JSONEncoder().encode(r), as: UTF8.self)
+        XCTAssertTrue(back.contains("\"models\"") && !back.contains("\"model\""))
+    }
+
+    func testAModelTheGatewayQuietlyReplacedCountsAsFailing() {
+        XCTAssertTrue(Delegates.probeVerdict(model: "alpha-1", output: reply("alpha-1")).ok)
+        XCTAssertTrue(Delegates.probeVerdict(model: "alpha-1", output: reply("acme/alpha-1")).ok)
+        let swapped = Delegates.probeVerdict(model: "alpha-1", output: reply("alpha-2"))
+        XCTAssertFalse(swapped.ok)
+        XCTAssertEqual(swapped.answeredBy, "alpha-2")
+        XCTAssertFalse(Delegates.probeVerdict(model: "alpha-1", output: reply("alpha-1", fallbacks: 1)).ok)
+        XCTAssertFalse(Delegates.probeVerdict(model: "alpha-1", output: "HTTP/1.1 500 Internal\r\n\r\n{}").ok)
+        XCTAssertFalse(Delegates.probeVerdict(model: "alpha-1", output: "").ok)
+    }
+
+    func testRunsSkipFailingModelsAndTheBlockNamesWorkingOnes() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setTier(.quick, models: ["alpha-1", "alpha-2"])
+        try d.enableInstructions()
+        XCTAssertTrue(box.read(d.claudeMd).contains("(alpha-1, then alpha-2)"))
+        _ = try d.delegate(.init(task: "t", directory: box.home.path))  // makes the gateway key
+        // alpha-1 is quietly answered by alpha-2.
+        runner.handler = { exe, args in
+            guard exe.hasSuffix("/curl") else { return CommandResult(status: 0) }
+            guard let body = args.last(where: { $0.hasPrefix("{") }) else { return CommandResult(status: 0) }
+            return CommandResult(status: 0, stdout: self.reply("alpha-2", fallbacks: body.contains("alpha-1") ? 1 : 0))
+        }
+        let found = d.checkModels()
+        XCTAssertEqual(found["alpha-1"]?.ok, false)
+        XCTAssertEqual(found["alpha-2"]?.ok, true)
+        XCTAssertEqual(d.model(for: .quick), "alpha-2")
+        XCTAssertEqual(d.candidates(for: .quick), ["alpha-2", "alpha-1"], "a failing model is tried last")
+        XCTAssertTrue(box.read(d.claudeMd).contains("(alpha-2)"), "the block follows what works")
+        XCTAssertEqual(d.state().modelHealth.map(\.model), ["alpha-1", "alpha-2"])
+    }
+
+    func testARunMovesOnWhenItsModelStopsAnswering() throws {
+        let (box, env, runner, claude) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setTier(.quick, models: ["alpha-1", "alpha-2"])
+        _ = try d.delegate(.init(task: "t", directory: box.home.path))
+        runner.handler = { exe, args in
+            if exe.hasSuffix("/curl") {
+                guard let body = args.last(where: { $0.hasPrefix("{") }) else { return CommandResult(status: 0) }
+                return CommandResult(status: 0, stdout: self.reply(body.contains("alpha-1") ? "alpha-2" : "alpha-2", fallbacks: body.contains("alpha-1") ? 1 : 0))
+            }
+            if exe == claude { return CommandResult(status: args.contains("alpha-1") ? 1 : 0, stdout: "done") }
+            return CommandResult(status: 0)
+        }
+        var quick = Delegates.Request(task: "t", directory: box.home.path)
+        quick.tier = .quick
+        let r = try d.delegate(quick)
+        XCTAssertEqual(r.status, 0)
+        let models = runner.calls.filter { $0.executable == claude }.suffix(2).compactMap { c in c.args.firstIndex(of: "--model").map { c.args[$0 + 1] } }
+        XCTAssertEqual(models, ["alpha-1", "alpha-2"])
+        XCTAssertEqual(d.loadHealth()["alpha-1"]?.ok, false)
+        // A task that failed with a working model is not run again.
+        runner.handler = { exe, _ in exe == claude ? CommandResult(status: 1) : CommandResult(status: 0, stdout: self.reply("alpha-2")) }
+        let before = runner.calls.count
+        _ = try d.delegate(quick)
+        XCTAssertEqual(runner.calls[before...].filter { $0.executable == claude }.count, 1)
     }
 
     func testAHandWrittenDelegationSectionIsNoticed() {

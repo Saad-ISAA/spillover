@@ -1,9 +1,10 @@
 <script lang="ts">
   // Delegates: bounded work handed to models on other providers, through a local gateway, so it
   // runs off the Claude limits. Keys go to an owner-only file and are never shown again.
+  import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
   import { fmt } from "../lib/fmt";
-  import type { DelegateClaude, DelegateFrequency, DelegateProvider, DelegateTier } from "../lib/types";
+  import type { DelegateClaude, DelegateFrequency, DelegateModelHealth, DelegateProvider, DelegateTier } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Pill from "../components/Pill.svelte";
   import Notice from "../components/Notice.svelte";
@@ -40,11 +41,50 @@
     }
   }
 
-  async function check() {
-    checkResult = undefined;
-    const out = await run(["gateway", "check"], undefined, "Checking the gateway.");
-    checkResult = out === undefined ? "failed" : `ok: ${out.trim().replace(/^OK\s+/, "")}`;
+  // Checks every tier model, which takes about a round trip each, and shows the count in the tile.
+  let checking = $state(false);
+  async function checkModels(silent = false) {
+    if (checking) return;
+    checking = true;
+    if (!silent) checkResult = undefined;
+    try {
+      const out = await app.delegate(["gateway", "check", "--json"]);
+      if (out === undefined) {
+        if (!silent) checkResult = "Check failed";
+        return;
+      }
+      try {
+        const r = Object.values(JSON.parse(out) as Record<string, { ok: boolean }>);
+        checkResult = `${r.filter((x) => x.ok).length} of ${r.length} models answering`;
+      } catch {
+        checkResult = "Checked";
+      }
+    } finally {
+      checking = false;
+    }
   }
+
+  const HALF_HOUR = 30 * 60;
+  const lastChecked = () => Math.max(0, ...(d?.modelHealth ?? []).map((h) => h.checkedAt));
+  const canAutoCheck = () => !!d?.gatewayRunning && busy === undefined && !checking;
+  onMount(() => {
+    // Once soon after the page appears when nothing was checked lately, then every 30 minutes.
+    const first = setTimeout(() => {
+      if (canAutoCheck() && Date.now() / 1000 - lastChecked() > HALF_HOUR) void checkModels(true);
+    }, 3000);
+    const every = setInterval(() => { if (canAutoCheck()) void checkModels(true); }, HALF_HOUR * 1000);
+    return () => { clearTimeout(first); clearInterval(every); };
+  });
+
+  const health = (m: string): DelegateModelHealth | undefined => d?.modelHealth?.find((h) => h.model === m);
+  const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  function healthTip(m: string) {
+    const h = health(m);
+    if (!h) return "Not checked yet";
+    if (h.ok) return `Answering, checked ${clock(h.checkedAt)}`;
+    return `Not answering${h.answeredBy ? ` (the gateway used ${h.answeredBy} instead)` : ""}, checked ${clock(h.checkedAt)}`;
+  }
+  const healthTone = (m: string) => { const h = health(m); return !h ? "grey" : h.ok ? "ok" : "bad"; };
 
   async function saveKey(p: DelegateProvider) {
     const k = key;
@@ -90,7 +130,6 @@
   };
   const claudeChoices: DelegateClaude[] = ["haiku", "sonnet", "opus"];
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-  const ownModel = (t: DelegateTier) => (t.tier === "standard" ? (t.model ?? d?.defaultModel) : t.model);
   const days = $derived(d?.usageByDay ?? []);
   const peak = $derived(Math.max(1, ...days.map((x) => x.requests)));
 
@@ -98,44 +137,76 @@
   let showPreview = $state(false);
 
   const tier = (t: DelegateTier, rest: string[], done: string) => run(["tier", t.tier, ...rest], done);
-  const setModel = (t: DelegateTier, m: string | undefined) =>
-    m === undefined
-      ? tier(t, ["standard"], `${t.title} now follows Standard.`)
-      : tier(t, [m], `${t.title} now uses ${m}.`);
-  const setNight = (t: DelegateTier, m: string | undefined) =>
-    tier(t, ["--night", m ?? "none"], m ? `${t.title} uses ${m} at night.` : `No night model for ${t.title}.`);
+  const csv = (l: string[]) => l.join(",");
+  // Standard always has a list; Quick and Heavy have their own only when theirs is not empty.
+  const dayList = (t: DelegateTier) => (t.tier === "standard" && t.models.length === 0 && d?.defaultModel ? [d.defaultModel] : t.models);
+  const usesStandard = (t: DelegateTier) => t.tier !== "standard" && t.models.length === 0;
+  const setDay = (t: DelegateTier, list: string[], done: string) =>
+    list.length === 0 && t.tier !== "standard" ? tier(t, ["standard"], `${t.title} now follows Standard.`) : tier(t, [csv(list)], done);
+  const setNight = (t: DelegateTier, list: string[], done: string) =>
+    tier(t, ["--night", list.length ? csv(list) : "none"], done);
+  const move = (l: string[], i: number, by: number) => {
+    const c = [...l];
+    [c[i], c[i + by]] = [c[i + by], c[i]];
+    return c;
+  };
   const setClaude = (t: DelegateTier, c: DelegateClaude | undefined) =>
     tier(t, ["--claude", c ?? "none"], c ? `${t.title} can use a ${cap(c)} subagent.` : `No Claude subagent for ${t.title}.`);
 </script>
 
+{#snippet modelList(t: DelegateTier, night: boolean)}
+  {@const own = t.tier === "standard" || t.models.length > 0}
+  {@const list = night ? t.nightModels : usesStandard(t) ? (standard ? dayList(standard) : []) : dayList(t)}
+  {@const grey = night ? !own : usesStandard(t)}
+  {@const off = night && !own}
+  <div class="col" style="gap:3px;min-width:0" style:opacity={grey ? 0.55 : 1}>
+    <span class="t-meta c-faint">{night ? "At night" : "By day"}</span>
+    <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+      {#each list as m, i (m)}
+        <span class="mchip" title={healthTip(m)}>
+          <span class="hdot {healthTone(m)}"></span>
+          <span class="mname">{m}</span>
+          {#if !grey}
+            <button class="mbtn" aria-label="Move {m} earlier" disabled={i === 0 || busy !== undefined}
+              onclick={() => (night ? setNight(t, move(list, i, -1), `Night order changed for ${t.title}.`) : setDay(t, move(list, i, -1), `Order changed for ${t.title}.`))}>‹</button>
+            <button class="mbtn" aria-label="Move {m} later" disabled={i === list.length - 1 || busy !== undefined}
+              onclick={() => (night ? setNight(t, move(list, i, 1), `Night order changed for ${t.title}.`) : setDay(t, move(list, i, 1), `Order changed for ${t.title}.`))}>›</button>
+            <button class="mbtn" aria-label="Remove {m}" disabled={busy !== undefined || (!night && t.tier === "standard" && list.length <= 1)}
+              onclick={() => (night ? setNight(t, list.filter((x) => x !== m), `${m} removed from ${t.title} at night.`) : setDay(t, list.filter((x) => x !== m), `${m} removed from ${t.title}.`))}>×</button>
+          {/if}
+        </span>
+      {:else}
+        <span class="t-meta c-faint">{night ? (own ? "None" : "Give this tier its own models first") : "None"}</span>
+      {/each}
+      {#if !off}
+        {@const mine = grey ? [] : list}
+        <Dropdown title="Add model" look="chip" help={night ? "Add a model for the night window" : "Add a model"}
+          items={() => {
+            const free = models.filter((m) => !mine.includes(m));
+            if (!free.length) return [note(models.length ? "Every model is already in the list." : "Add a provider with models first.")];
+            return free.map((m) => action(m, () => (night ? setNight(t, [...mine, m], `${t.title} uses ${m} at night.`) : setDay(t, [...mine, m], `${t.title} now uses ${m}.`))));
+          }} />
+      {/if}
+      {#if !night && !usesStandard(t) && t.tier !== "standard"}
+        <button class="btn-link" disabled={busy !== undefined} onclick={() => setDay(t, [], "")}>Use Standard's models</button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet tierRow(t: DelegateTier)}
-  {@const own = ownModel(t)}
   <div class="col" style="gap:8px">
     <div class="row" style="align-items:baseline;gap:8px">
       <span class="t-strong">{t.title}</span>
       <span class="t-meta c-faint">{t.useFor}</span>
       <span class="spacer"></span>
-      {#if t.currentModel}<span class="t-meta c-muted">now: {t.currentModel}</span>{/if}
+      {#if t.currentModel}<span class="t-meta c-muted">Now: {t.currentModel}</span>{/if}
     </div>
-    <div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
-      <div class="col" style="gap:3px">
-        <span class="t-meta c-faint">Model</span>
-        <Dropdown title={own ?? (t.tier === "standard" ? "Choose a model" : "Same as Standard")} look="chip"
-          items={() => [
-            ...(t.tier === "standard" ? [] : [action("Same as Standard", () => setModel(t, undefined), t.model === undefined)]),
-            ...(models.length ? models.map((m) => action(m, () => setModel(t, m), m === own)) : [note("Add a provider with models first.")]),
-          ]} />
-      </div>
-      <div class="col" style="gap:3px" style:opacity={own ? 1 : 0.5}>
-        <span class="t-meta c-faint">At night</span>
-        <Dropdown title={t.nightModel ?? "None"} look="chip" help={own ? "The model used in the night window" : "Give this tier its own model first"}
-          items={() => !own ? [note("Give this tier its own model first.")] : [
-            action("None", () => setNight(t, undefined), t.nightModel === undefined),
-            ...models.map((m) => action(m, () => setNight(t, m), m === t.nightModel)),
-          ]} />
-      </div>
-      <div class="col" style="gap:3px">
-        <span class="t-meta c-faint">Or a Claude subagent</span>
+    {@render modelList(t, false)}
+    {@render modelList(t, true)}
+    <div class="col" style="gap:3px">
+      <span class="t-meta c-faint">Or a Claude subagent</span>
+      <div class="row">
         <Dropdown title={t.claude ? cap(t.claude) : "None"} look="chip"
           items={() => [
             action("None", () => setClaude(t, undefined), t.claude === undefined),
@@ -147,15 +218,15 @@
 {/snippet}
 
 {#snippet tile(label: string, value: string, small = false)}
-  <div class="panel col" style="padding:14px;gap:6px;flex:1;min-width:0">
+  <div class="panel col tile">
     <span class="t-meta c-muted">{label}</span>
     <span class={small ? "t-strong truncate" : "t-strong fig"} style={small ? "" : "font-size:22px"}>{value}</span>
   </div>
 {/snippet}
 
 <Page title="Delegates" subtitle="Hand bounded work to models on other providers, so it runs off your Claude limits.">
-  <div class="row" style="gap:12px;align-items:stretch">
-    <div class="panel col" style="padding:14px;gap:6px;flex:1;min-width:0">
+  <div class="tiles">
+    <div class="panel col tile">
       <span class="t-meta c-muted">Gateway</span>
       <div class="row" style="gap:6px;align-items:center"><StatusDot tone={gatewayTone} /><span class="t-strong">{busy ?? gatewayWord}</span></div>
       <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -167,10 +238,10 @@
             onclick={() => run(["gateway", "start"], "Gateway started.", "Starting the gateway.")}>Start</button>
           <button class="btn-quiet" disabled={busy !== undefined || !d.gatewayRunning}
             onclick={() => { checkResult = undefined; void run(["gateway", "stop"], "Gateway stopped.", "Stopping the gateway."); }}>Stop</button>
-          <button class="btn-quiet" disabled={busy !== undefined || !d.gatewayRunning} onclick={check}>Check</button>
+          <button class="btn-quiet" disabled={busy !== undefined || checking || !d.gatewayRunning} onclick={() => checkModels()}>{checking ? "Checking..." : "Check models"}</button>
         {/if}
       </div>
-      {#if checkResult}<div><Pill text={checkResult} tone={checkResult.startsWith("ok") ? "positive" : "negative"} /></div>{/if}
+      {#if checkResult}<span class="t-meta truncate" class:c-muted={checkResult !== "Check failed"} title={checkResult} style:color={checkResult === "Check failed" ? "var(--negative)" : undefined}>{checkResult}</span>{/if}
     </div>
     {@render tile("Requests today", String(d?.usageToday.requests ?? 0))}
     {@render tile("Tokens, 7 days", fmt.tokens(tokens7))}
@@ -312,6 +383,19 @@
 </Page>
 
 <style>
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+  .tile { padding: 14px; gap: 6px; height: 148px; box-sizing: border-box; overflow: hidden; min-width: 0; }
+  .mchip {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 8px; max-width: 100%;
+    font-size: var(--t-body); color: var(--text); background: var(--sheet);
+    border: 1px solid var(--border); border-radius: 7px;
+  }
+  .mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+  .hdot.ok { background: var(--positive); }
+  .hdot.bad { background: var(--negative); }
+  .mbtn { background: none; border: 0; padding: 0 3px; color: var(--muted); font-size: 13px; line-height: 1; cursor: default; }
+  .mbtn:disabled { opacity: 0.3; }
   .link { background: none; border: 0; padding: 0; color: var(--data); font-size: var(--t-meta); font-weight: 500; cursor: default; }
   .preview {
     margin: 0; padding: 10px; height: 180px; overflow: auto; white-space: pre-wrap;

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Delegates: each tier now takes several models, in order, by day and at night. Spillover checks
+  which of them really answer ("Check models", and every 30 minutes while the app is open). A
+  model the gateway quietly replaced with a fallback counts as not working. A run uses the first
+  working model, and if its model stops answering mid-way it moves to the next one (read-only
+  runs). The block "Let Claude delegate" writes in CLAUDE.md names the working models and is
+  rewritten when that changes. The tiles at the top of the page are all one size.
+  Command line: `spillover delegate tier heavy a,b --night c,d`, and `spillover delegate gateway
+  check` with no model checks every tier model.
+
 ## 0.1.24 (2026-12-12)
 
 - Delegates, redesigned around what you choose: which model does which kind of work. Three tiers

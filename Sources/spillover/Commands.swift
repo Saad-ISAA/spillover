@@ -359,7 +359,7 @@ struct Commands {
                 printTiers(d)
                 return
             }
-            let tierUsage = "spillover delegate tier quick|standard|heavy [<model>|standard] [--night <model>|none] [--claude haiku|sonnet|opus|none]"
+            let tierUsage = "spillover delegate tier quick|standard|heavy [<model>[,<model>...]|standard] [--night <model>[,<model>...]|none] [--claude haiku|sonnet|opus|none]"
             guard let tier = Delegates.Tier(rawValue: raw) else { throw CLIError.usage(tierUsage) }
             let model = args.positional(3)
             let night = args.option("night")
@@ -370,10 +370,13 @@ struct Commands {
                 guard let c = Delegates.ClaudeModel(rawValue: claude) else { throw CLIError.usage(tierUsage) }
                 sub = c
             }
+            func list(_ raw: String?) -> [String]? {
+                raw.map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            }
             let useStandard = model == "standard"
             try d.setTier(
-                tier, model: useStandard ? nil : model, useStandard: useStandard,
-                night: night == "none" ? nil : night, clearNight: night == "none",
+                tier, models: useStandard ? nil : list(model), useStandard: useStandard,
+                night: night == "none" ? nil : list(night), clearNight: night == "none",
                 claude: sub, clearClaude: claude == "none")
             printTiers(d)
         case "frequency":
@@ -417,7 +420,7 @@ struct Commands {
             case "off":
                 Out.line(try d.disableInstructions() ? "Removed the delegate block from ~/.claude/CLAUDE.md." : "Already off.")
             case "preview":
-                Out.line(Delegates.instructions(for: d.config()))
+                Out.line(Delegates.instructions(for: d.config(), health: d.loadHealth()))
             case nil, "status":
                 Out.line(d.instructionsOn ? "on" : "off")
                 if d.state().instructionsConflict {
@@ -433,11 +436,16 @@ struct Commands {
 
     private func printTiers(_ d: Delegates) {
         let c = d.config()
-        Out.table([["TIER", "MODEL", "AT NIGHT", "NOW", "OR CLAUDE"]]
+        let health = d.loadHealth()
+        func names(_ list: [String]) -> String {
+            list.map { health[$0]?.ok == false ? "\($0) (failing)" : $0 }.joined(separator: ", ")
+        }
+        Out.table([["TIER", "MODELS", "AT NIGHT", "NOW", "OR CLAUDE"]]
             + Delegates.Tier.allCases.map { t in
                 let r = c.route(t)
                 return [
-                    t.rawValue, r.model ?? "(standard's)", r.nightModel ?? "-", d.model(for: t) ?? "none",
+                    t.rawValue, r.models.isEmpty ? "(standard's)" : names(r.models),
+                    r.nightModels.isEmpty ? "-" : names(r.nightModels), d.model(for: t) ?? "none",
                     r.claude?.rawValue ?? "-",
                 ]
             })
@@ -471,12 +479,29 @@ struct Commands {
                 return
             }
             Out.line(s.answering ? "UP   :\(port)" : (s.installed ? "DOWN :\(port)" : "DOWN :\(port) (not installed: spillover delegate gateway install)"))
+        case "check" where args.positional(3) == nil:
+            guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
+            let found = d.checkModels()
+            if args.flag("json") {
+                try Out.json(found)
+                return
+            }
+            Out.table([["MODEL", "RESULT"]] + found.keys.sorted().map { m in
+                let h = found[m]!
+                return [m, h.ok ? "OK" : (h.answeredBy.map { "FAIL (the gateway answered with \($0))" } ?? "FAIL")]
+            })
+            if found.values.contains(where: { !$0.ok }) {
+                Out.line("Runs skip failing models while a working one is listed.")
+            }
         case "check":
             let (model, ok) = d.checkGateway(model: args.positional(3))
             guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
             if ok {
                 Out.line("OK   gateway and provider reachable (\(model))")
             } else {
+                if let other = d.loadHealth()[model]?.answeredBy {
+                    throw CLIError.failed("FAIL \(model) is not answering; the gateway answered with \(other) instead")
+                }
                 throw CLIError.failed("FAIL gateway up but the round trip failed (\(model)); see: spillover delegate gateway logs")
             }
         case "logs":

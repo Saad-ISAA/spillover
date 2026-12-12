@@ -14,6 +14,7 @@ struct DelegatesView: View {
     @State private var editing: String?
     @State private var editText = ""
     @State private var checkResult: String?
+    @State private var checking = false
     @State private var adding = false
     @State private var showPreview = false
 
@@ -31,6 +32,7 @@ struct DelegatesView: View {
             usagePanel
         }
         .onAppear { model.refreshDelegate() }
+        .task { await autoCheck() }
     }
 
     // MARK: Summary
@@ -55,24 +57,42 @@ struct DelegatesView: View {
         }
     }
 
+    /// Every tile is this tall, so a long line in one never changes the row.
+    private static let tileHeight: CGFloat = 120
+
     private func tile(_ label: String, _ value: String, small: Bool = false) -> some View {
         Panel(padding: 14) {
-            Text(label).font(TypeScale.meta).foregroundStyle(Ink.muted)
-            Text(value)
-                .font(small ? TypeScale.bodyStrong : TypeScale.figure(22, .medium))
-                .foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(label).font(TypeScale.meta).foregroundStyle(Ink.muted)
+                Text(value)
+                    .font(small ? TypeScale.bodyStrong : TypeScale.figure(22, .medium))
+                    .foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, minHeight: Self.tileHeight, maxHeight: Self.tileHeight, alignment: .topLeading)
         }
     }
 
     private var gatewayTile: some View {
         let busy = model.delegateBusy
+        let running = state?.gatewayRunning == true
+        let checkButton = Button(checking ? "Checking..." : "Check models") { check() }
+            .buttonStyle(QuietButtonStyle()).disabled(busy != nil || checking || !running)
+        let start = Button("Start") {
+            model.delegate(done: "Gateway started.", busy: "Starting the gateway.") { _ = try $0.startGateway(); return nil }
+        }
+        .buttonStyle(QuietButtonStyle()).disabled(busy != nil || running)
+        let stop = Button("Stop") {
+            checkResult = nil
+            model.delegate(done: "Gateway stopped.", busy: "Stopping the gateway.") { _ = $0.stopGateway(); return nil }
+        }
+        .buttonStyle(QuietButtonStyle()).disabled(busy != nil || !running)
         return Panel(padding: 14) {
-            Text("Gateway").font(TypeScale.meta).foregroundStyle(Ink.muted)
-            HStack(spacing: 6) {
-                StatusDot(tone: gatewayTone)
-                Text(busy ?? gatewayText).font(TypeScale.bodyStrong).foregroundStyle(Ink.text).lineLimit(1)
-            }
-            HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Gateway").font(TypeScale.meta).foregroundStyle(Ink.muted)
+                HStack(spacing: 6) {
+                    StatusDot(tone: gatewayTone)
+                    Text(busy ?? gatewayText).font(TypeScale.bodyStrong).foregroundStyle(Ink.text).lineLimit(1)
+                }
                 if state?.gatewayInstalled != true {
                     Button("Install") {
                         checkResult = nil
@@ -83,35 +103,57 @@ struct DelegatesView: View {
                     }
                     .buttonStyle(QuietButtonStyle()).disabled(busy != nil)
                 } else {
-                    Button("Start") {
-                        model.delegate(done: "Gateway started.", busy: "Starting the gateway.") { _ = try $0.startGateway(); return nil }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { start; stop; checkButton }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) { start; stop }
+                            checkButton
+                        }
                     }
-                    .buttonStyle(QuietButtonStyle()).disabled(busy != nil || state?.gatewayRunning == true)
-                    Button("Stop") {
-                        checkResult = nil
-                        model.delegate(done: "Gateway stopped.", busy: "Stopping the gateway.") { _ = $0.stopGateway(); return nil }
-                    }
-                    .buttonStyle(QuietButtonStyle()).disabled(busy != nil || state?.gatewayRunning != true)
-                    Button("Check") { check() }
-                        .buttonStyle(QuietButtonStyle()).disabled(busy != nil || state?.gatewayRunning != true)
+                }
+                if let checkResult {
+                    Text(checkResult).font(TypeScale.meta)
+                        .foregroundStyle(checkResult.hasPrefix("Check failed") ? Ink.negative : Ink.muted)
+                        .lineLimit(1).truncationMode(.tail)
                 }
             }
-            if let checkResult {
-                Pill(text: checkResult, tone: checkResult.hasPrefix("ok") ? .positive : .negative)
+            .frame(maxWidth: .infinity, minHeight: Self.tileHeight, maxHeight: Self.tileHeight, alignment: .topLeading)
+        }
+    }
+
+    /// Checks every tier model (about a round trip each) off the main thread, then reads the state.
+    private func check(silent: Bool = false) {
+        guard !checking else { return }
+        checking = true
+        if !silent { checkResult = nil }
+        let env = model.env
+        Task.detached(priority: .userInitiated) {
+            let results = Delegates(env: env).checkModels()
+            await MainActor.run {
+                checking = false
+                checkResult = results.isEmpty ? (silent ? checkResult : "Check failed")
+                    : "\(results.values.filter(\.ok).count) of \(results.count) models answering"
+                model.refreshDelegate()
             }
         }
     }
 
-    private func check() {
-        checkResult = nil
-        model.delegateBusy = "Checking the gateway."
-        let env = model.env
-        Task.detached(priority: .userInitiated) {
-            let r = Delegates(env: env).checkGateway()
-            await MainActor.run {
-                model.delegateBusy = nil
-                checkResult = r.ok ? "ok: \(r.model)" : "failed: \(r.model)"
-            }
+    /// Once soon after the page appears if nothing was checked in the last 30 minutes, then every
+    /// 30 minutes. Runs only while the gateway answers; the task ends when the view goes away.
+    private func autoCheck() async {
+        let half = 30.0 * 60
+        func due() -> Bool {
+            let last = state?.modelHealth.map(\.checkedAt).max() ?? 0
+            return Date().timeIntervalSince1970 - last > half
+        }
+        func ready() -> Bool { state?.gatewayRunning == true && model.delegateBusy == nil && !checking }
+        try? await Task.sleep(for: .seconds(3))
+        if Task.isCancelled { return }
+        if ready() && due() { check(silent: true) }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(half))
+            if Task.isCancelled { return }
+            if ready() { check(silent: true) }
         }
     }
 
@@ -133,66 +175,129 @@ struct DelegatesView: View {
         }
     }
 
-    private func tierRow(_ t: Delegates.TierStatus) -> some View {
+    private func health(_ m: String) -> Delegates.ModelHealthStatus? { state?.modelHealth.first { $0.model == m } }
+
+    private func healthTip(_ m: String) -> String {
+        guard let h = health(m) else { return "Not checked yet" }
+        let time = Date(timeIntervalSince1970: h.checkedAt).formatted(date: .omitted, time: .shortened)
+        if h.ok { return "Answering, checked \(time)" }
+        let by = h.answeredBy.map { " (the gateway used \($0) instead)" } ?? ""
+        return "Not answering\(by), checked \(time)"
+    }
+
+    private func healthColor(_ m: String) -> Color {
+        guard let h = health(m) else { return Ink.faint }
+        return h.ok ? Ink.positive : Ink.negative
+    }
+
+    private func modelChip(_ m: String, controls: (move: (Int) -> Void, remove: (() -> Void)?, first: Bool, last: Bool)?) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(healthColor(m)).frame(width: 6, height: 6)
+            Text(m).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+            if let c = controls {
+                chipButton("chevron.left", "Move \(m) earlier", disabled: c.first) { c.move(-1) }
+                chipButton("chevron.right", "Move \(m) later", disabled: c.last) { c.move(1) }
+                chipButton("xmark", "Remove \(m)", disabled: c.remove == nil) { c.remove?() }
+            }
+        }
+        .padding(.leading, 8).padding(.trailing, controls == nil ? 8 : 4).frame(height: 24)
+        .background(Ink.sheet, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Ink.border))
+        .help(healthTip(m))
+    }
+
+    private func chipButton(_ symbol: String, _ label: String, disabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 8, weight: .bold)).foregroundStyle(Ink.muted)
+                .frame(width: 14, height: 18)
+        }
+        .buttonStyle(.plain).disabled(disabled || model.delegateBusy != nil).opacity(disabled ? 0.3 : 1)
+        .accessibilityLabel(label)
+    }
+
+    /// One ordered list, by day or at night. `grey` shows the models without controls.
+    private func modelList(_ t: Delegates.TierStatus, night: Bool) -> some View {
         let models = state?.models ?? []
-        let own = t.tier == .standard ? (t.model ?? state?.defaultModel) : t.model
-        let hasOwn = own != nil
-        return VStack(alignment: .leading, spacing: 8) {
+        let standard = state?.tiers.first { $0.tier == .standard }
+        let followsStandard = t.tier != .standard && t.models.isEmpty
+        let standardDay = standard.map { $0.models.isEmpty ? ($0.model ?? state?.defaultModel).map { [$0] } ?? [] : $0.models } ?? []
+        let ownDay = t.tier == .standard && t.models.isEmpty ? standardDay : t.models
+        let hasOwn = t.tier == .standard || !t.models.isEmpty
+        let list = night ? t.nightModels : (followsStandard ? standardDay : ownDay)
+        let grey = night ? !hasOwn : followsStandard
+        let mine = grey ? [] : list
+        func setDay(_ l: [String], _ done: String) {
+            if l.isEmpty && t.tier != .standard {
+                model.delegate(done: "\(t.title) now follows Standard.") { try $0.setTier(t.tier, useStandard: true); return nil }
+            } else {
+                model.delegate(done: done) { try $0.setTier(t.tier, models: l); return nil }
+            }
+        }
+        func setNight(_ l: [String], _ done: String) {
+            model.delegate(done: done) {
+                if l.isEmpty { try $0.setTier(t.tier, clearNight: true) } else { try $0.setTier(t.tier, night: l) }
+                return nil
+            }
+        }
+        func apply(_ l: [String], _ done: String) { night ? setNight(l, done) : setDay(l, done) }
+        func moved(_ i: Int, _ by: Int) -> [String] { var c = list; c.swapAt(i, i + by); return c }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(night ? "At night" : "By day").font(TypeScale.meta).foregroundStyle(Ink.faint)
+            FlowRow(spacing: 6) {
+                ForEach(Array(list.enumerated()), id: \.offset) { i, m in
+                    modelChip(m, controls: grey ? nil : (
+                        move: { by in apply(moved(i, by), "Order changed for \(t.title).") },
+                        remove: (!night && t.tier == .standard && list.count <= 1) ? nil : {
+                            apply(list.filter { $0 != m }, "\(m) removed from \(t.title).")
+                        },
+                        first: i == 0, last: i == list.count - 1
+                    ))
+                }
+                if list.isEmpty {
+                    Text(night && !hasOwn ? "Give this tier its own models first" : "None")
+                        .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                }
+                if !(night && !hasOwn) {
+                    Dropdown(title: "Add model", look: .chip, help: night ? "Add a model for the night window" : "Add a model") {
+                        let free = models.filter { !mine.contains($0) }
+                        if free.isEmpty { return [.note(models.isEmpty ? "Add a provider with models first." : "Every model is already in the list.")] }
+                        return free.map { m in .action(m) { apply(mine + [m], "\(t.title) now uses \(m)\(night ? " at night" : "").") } }
+                    }
+                }
+                if !night && t.tier != .standard && !followsStandard {
+                    Button("Use Standard's models") { setDay([], "") }
+                        .buttonStyle(.plain).font(TypeScale.meta.weight(.medium)).foregroundStyle(Ink.data)
+                        .disabled(model.delegateBusy != nil)
+                }
+            }
+        }
+        .opacity(grey ? 0.55 : 1)
+    }
+
+    private func tierRow(_ t: Delegates.TierStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(t.title).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
                 Text(t.useFor).font(TypeScale.meta).foregroundStyle(Ink.faint)
                 Spacer()
-                if let now = t.currentModel { Text("now: \(now)").font(TypeScale.meta).foregroundStyle(Ink.muted) }
+                if let now = t.currentModel { Text("Now: \(now)").font(TypeScale.meta).foregroundStyle(Ink.muted) }
             }
-            HStack(alignment: .bottom, spacing: 16) {
-                labeled("Model") {
-                    Dropdown(title: own ?? (t.tier == .standard ? "Choose a model" : "Same as Standard"), look: .chip) {
-                        var items: [DropdownItem] = []
-                        if t.tier != .standard {
-                            items.append(.action("Same as Standard", checked: t.model == nil) {
-                                model.delegate(done: "\(t.title) now follows Standard.") { try $0.setTier(t.tier, useStandard: true); return nil }
-                            })
+            modelList(t, night: false)
+            modelList(t, night: true)
+            labeled("Or a Claude subagent") {
+                Dropdown(title: t.claude.map { $0.rawValue.capitalized } ?? "None", look: .chip) {
+                    var items: [DropdownItem] = [
+                        .action("None", checked: t.claude == nil) {
+                            model.delegate(done: "No Claude subagent for \(t.title).") { try $0.setTier(t.tier, clearClaude: true); return nil }
                         }
-                        items += models.map { m in
-                            .action(m, checked: m == own) {
-                                model.delegate(done: "\(t.title) now uses \(m).") { try $0.setTier(t.tier, model: m); return nil }
-                            }
+                    ]
+                    items += Delegates.ClaudeModel.allCases.map { c in
+                        .action(c.rawValue.capitalized, checked: c == t.claude) {
+                            model.delegate(done: "\(t.title) can use a \(c.rawValue.capitalized) subagent.") { try $0.setTier(t.tier, claude: c); return nil }
                         }
-                        return items
                     }
+                    return items
                 }
-                labeled("At night") {
-                    Dropdown(title: t.nightModel ?? "None", look: .chip, help: hasOwn ? "The model used in the night window" : "Give this tier its own model first") {
-                        var items: [DropdownItem] = [
-                            .action("None", checked: t.nightModel == nil) {
-                                model.delegate(done: "No night model for \(t.title).") { try $0.setTier(t.tier, clearNight: true); return nil }
-                            }
-                        ]
-                        items += models.map { m in
-                            .action(m, checked: m == t.nightModel) {
-                                model.delegate(done: "\(t.title) uses \(m) at night.") { try $0.setTier(t.tier, night: m); return nil }
-                            }
-                        }
-                        return items
-                    }
-                    .disabled(!hasOwn)
-                }
-                labeled("Or a Claude subagent") {
-                    Dropdown(title: t.claude.map { $0.rawValue.capitalized } ?? "None", look: .chip) {
-                        var items: [DropdownItem] = [
-                            .action("None", checked: t.claude == nil) {
-                                model.delegate(done: "No Claude subagent for \(t.title).") { try $0.setTier(t.tier, clearClaude: true); return nil }
-                            }
-                        ]
-                        items += Delegates.ClaudeModel.allCases.map { c in
-                            .action(c.rawValue.capitalized, checked: c == t.claude) {
-                                model.delegate(done: "\(t.title) can use a \(c.rawValue.capitalized) subagent.") { try $0.setTier(t.tier, claude: c); return nil }
-                            }
-                        }
-                        return items
-                    }
-                }
-                Spacer(minLength: 0)
             }
         }
     }
@@ -439,5 +544,33 @@ struct DelegatesView: View {
     private func cell(_ text: String, tone: Tone = .neutral) -> some View {
         Text(text).font(TypeScale.body.monospacedDigit())
             .foregroundStyle(tone == .neutral ? Ink.text : Ink.tone(tone))
+    }
+}
+
+/// Items in a row that wraps onto the next line when it runs out of width.
+private struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(proposal.width ?? .infinity, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let laid = arrange(bounds.width, subviews)
+        for (i, f) in laid.frames.enumerated() {
+            subviews[i].place(at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY), proposal: ProposedViewSize(f.size))
+        }
+    }
+
+    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxX: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if x > 0 && x + s.width > width { x = 0; y += rowH + spacing; rowH = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: s))
+            x += s.width + spacing; rowH = max(rowH, s.height); maxX = max(maxX, x - spacing)
+        }
+        return (frames, CGSize(width: maxX, height: y + rowH))
     }
 }
