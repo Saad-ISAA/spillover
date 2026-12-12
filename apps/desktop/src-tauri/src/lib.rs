@@ -121,12 +121,20 @@ const MEDIA_FOLDER: &str = "Pictures/Spillover";
 
 /// A file Spillover made: after resolving symlinks, inside a folder named `generated` (the
 /// command line's output folders) or inside the app's media folder. None for anything else.
+const MEDIA_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov"];
+
 fn media_path(path: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
     let real = std::fs::canonicalize(path).ok()?;
     if !real.is_file() {
         return None;
     }
-    let in_generated = real.parent()?.ancestors().any(|a| a.file_name().is_some_and(|n| n == "generated"));
+    // Only pictures and videos, and only straight inside a `generated` folder (where the CLI
+    // writes) or inside the app's own media folder.
+    let ext = real.extension()?.to_str()?.to_lowercase();
+    if !MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+        return None;
+    }
+    let in_generated = real.parent()?.file_name().is_some_and(|n| n == "generated");
     let in_media = home
         .and_then(|h| std::fs::canonicalize(h.join(MEDIA_FOLDER)).ok())
         .is_some_and(|m| real.starts_with(m));
@@ -170,13 +178,17 @@ mod tests {
         let made = root.join("work/generated/a.png");
         let tried = home.join(MEDIA_FOLDER).join("b.png");
         let secret = root.join("work/secret.png");
-        for f in [&made, &tried, &secret] {
+        let script = root.join("work/generated/run.sh");
+        let deeper = root.join("work/generated/sub/c.png");
+        for f in [&made, &tried, &secret, &script, &deeper] {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, b"x").unwrap();
         }
         assert!(media_path(made.to_str().unwrap(), Some(&home)).is_some());
         assert!(media_path(tried.to_str().unwrap(), Some(&home)).is_some());
         assert!(media_path(secret.to_str().unwrap(), Some(&home)).is_none());
+        assert!(media_path(script.to_str().unwrap(), Some(&home)).is_none(), "only pictures and videos");
+        assert!(media_path(deeper.to_str().unwrap(), Some(&home)).is_none(), "only straight inside generated");
         // A folder named generated is not itself a file Spillover made.
         assert!(media_path(root.join("work/generated").to_str().unwrap(), Some(&home)).is_none());
         // `..` and symlinks are resolved before the check.
