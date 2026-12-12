@@ -236,6 +236,10 @@ run(["delegate", "provider", "add", "lab-gpu", "openai", "https://llm.example.co
 run(["delegate", "key", "model-studio"], input: "sk-demo-not-a-real-key\n")
 run(["delegate", "key", "lab-gpu"], input: "sk-demo-not-a-real-key\n")
 run(["delegate", "default", "qwen3-max", "--night", "deepseek-v3.2", "--window", "17:00-03:00"])
+run(["delegate", "tier", "quick", "gpt-oss-120b", "--claude", "haiku"])
+run(["delegate", "tier", "standard", "--claude", "sonnet"])
+run(["delegate", "tier", "heavy", "qwen3-coder-plus", "--night", "deepseek-v3.2", "--claude", "sonnet"])
+run(["delegate", "instructions", "on"])
 var ledger = ""
 let stamp = ISO8601DateFormatter()
 let delegateModels: [String] = ["qwen3-max", "qwen3-coder-plus", "deepseek-v3.2", "gpt-oss-120b"]

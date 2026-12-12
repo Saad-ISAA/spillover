@@ -163,6 +163,14 @@ gateway process Spillover started is alive; no request is made), `port`, `instru
 Claude delegate" block is in `~/.claude/CLAUDE.md`), and `usageToday` and `usage7Days`, each with
 `requests`, `failures`, `inputTokens` and `outputTokens`.
 
+`tiers` lists the kinds of work, each `tier` (`quick`, `standard` or `heavy`), `title`, `useFor`,
+`model` (null when it follows Standard's; Standard's is `defaultModel`), `nightModel`, `claude`
+(`haiku`, `sonnet`, `opus` or null: the Claude subagent the instructions suggest instead) and
+`currentModel`. `frequency` is `rarely`, `balanced` or `often`. `instructionsPreview` is the exact
+block "Let Claude delegate" writes for these settings; `instructionsConflict` is true when
+`~/.claude/CLAUDE.md` also has a delegation section of its own. `usageByModel` (most requests
+first) and `usageByDay` (oldest first, each `day`, `requests` and `tokens`) cover the last 7 days.
+
 ## Other read commands
 
 | Command | Output |

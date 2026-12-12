@@ -14,6 +14,7 @@
   import PaceChart from "../charts/PaceChart.svelte";
   import WeekStrip from "../charts/WeekStrip.svelte";
   import ResumePanel from "./ResumePanel.svelte";
+  import StatusDot from "../components/StatusDot.svelte";
 
   let chartKind = $state<WindowKind>("seven_day");
   const identity = (id: string) => identityIndex(app.accounts, id);
@@ -48,6 +49,9 @@
   const focus = $derived(app.focus);
   const w = $derived(windowOf(focus, chartKind));
   const fc = $derived(w?.forecast);
+  const dg = $derived(app.state?.delegate);
+  const dgTone = $derived<Tone>(!dg?.gatewayInstalled ? "warning" : dg.gatewayRunning ? "positive" : "negative");
+  const dgStatus = $derived(!dg?.gatewayInstalled ? "not installed" : dg.gatewayRunning ? "running" : "stopped");
   const stale = $derived(app.staleSessions.length);
   const sessionsCount = $derived(app.state?.sessions.length ?? 0);
 </script>
@@ -125,6 +129,28 @@
       </div>
     </div>
   </div>
+
+  {#if dg && dg.providers.length > 0}
+    <div class="panel col" style="padding:16px;gap:12px">
+      <SectionHeader title="Delegates" large>
+        {#snippet trailing()}<button class="btn-quiet" onclick={() => (app.section = "delegates")}>Open</button>{/snippet}
+      </SectionHeader>
+      <div class="row" style="gap:24px;align-items:flex-start">
+        <div class="row" style="gap:6px;align-items:center"><StatusDot tone={dgTone} /><span class="t-body">Gateway {dgStatus}</span></div>
+        <div class="col" style="gap:1px"><span class="t-strong">{dg.usageToday.requests}</span><span class="t-meta c-faint">Requests today</span></div>
+        <div class="col" style="gap:1px"><span class="t-strong">{fmt.tokens(dg.usage7Days.inputTokens + dg.usage7Days.outputTokens)}</span><span class="t-meta c-faint">Tokens, 7 days</span></div>
+      </div>
+      <div style="height:1px;background:var(--rule)"></div>
+      <div class="row" style="gap:16px">
+        {#each dg.tiers as t (t.tier)}
+          <div class="col" style="gap:2px;flex:1;min-width:0">
+            <span class="t-meta c-muted">{t.title}</span>
+            <span class="t-body truncate">{t.currentModel ?? "Not set"}</span>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   <ResumePanel />
 </Page>

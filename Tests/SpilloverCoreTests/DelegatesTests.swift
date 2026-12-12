@@ -186,7 +186,7 @@ final class DelegatesTests: XCTestCase {
         let on = box.read(file)
         XCTAssertTrue(on.hasPrefix(original))
         XCTAssertTrue(on.contains(Delegates.startMarker) && on.contains(Delegates.endMarker))
-        XCTAssertTrue(on.contains("spillover delegate \"task\""))
+        XCTAssertTrue(on.contains("spillover delegate --tier quick \"task\""))
         XCTAssertTrue(d.instructionsOn)
         XCTAssertTrue(d.state().instructions)
         let backups = try FileManager.default.contentsOfDirectory(at: env.paths.backupsDir, includingPropertiesForKeys: nil)
@@ -580,6 +580,88 @@ final class DelegatesTests: XCTestCase {
         XCTAssertThrowsError(try d.installGateway()) { error in
             XCTAssertTrue("\(error)".contains("-venv"), "\(error)")
         }
+    }
+
+    // MARK: Tiers and how often
+
+    func testEachTierUsesItsOwnModelOrStandards() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setDefault("alpha-1")
+        try d.setTier(.quick, model: "alpha-2", claude: .haiku)
+        let noon = ISO8601DateFormatter().date(from: "2026-12-12T12:00:00Z")!
+        let utc = TimeZone(identifier: "UTC")!
+        let c = d.config()
+        XCTAssertEqual(Delegates.model(for: .quick, at: noon, config: c, timeZone: utc), "alpha-2")
+        XCTAssertEqual(Delegates.model(for: .heavy, at: noon, config: c, timeZone: utc), "alpha-1", "no model of its own: Standard's")
+        XCTAssertEqual(c.route(.quick).claude, .haiku)
+        // A night model belongs to a tier with its own model; Standard's night model is the default's.
+        XCTAssertThrowsError(try d.setTier(.heavy, night: "alpha-2"))
+        try d.setTier(.standard, night: "alpha-2")
+        let late = ISO8601DateFormatter().date(from: "2026-12-12T20:00:00Z")!
+        XCTAssertEqual(Delegates.model(for: .heavy, at: late, config: d.config(), timeZone: utc), "alpha-2")
+        XCTAssertEqual(Delegates.model(for: .quick, at: late, config: d.config(), timeZone: utc), "alpha-2", "its own, no night model")
+        // Back to Standard's, and an unknown model is refused.
+        try d.setTier(.quick, useStandard: true)
+        XCTAssertNil(d.config().route(.quick).model)
+        XCTAssertEqual(d.config().route(.quick).claude, .haiku, "the Claude subagent stays")
+        XCTAssertThrowsError(try d.setTier(.quick, model: "nope"))
+    }
+
+    func testRemovingAModelTakesItOutOfItsTier() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setTier(.heavy, model: "alpha-2", night: "alpha-1")
+        try d.setModels("acme", ["alpha-1"])
+        XCTAssertEqual(d.config().route(.heavy), Delegates.Route())
+    }
+
+    func testTheBlockFollowsTheTiersAndHowOften() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.setTier(.quick, model: "alpha-2", claude: .haiku)
+        try d.enableInstructions()
+        XCTAssertTrue(box.read(d.claudeMd).contains("`spillover delegate --tier quick \"task\"` (alpha-2)"))
+        XCTAssertTrue(box.read(d.claudeMd).contains("`model: \"haiku\"`"))
+        // Changing a setting rewrites the block that is on.
+        try d.setFrequency(.rarely)
+        XCTAssertTrue(box.read(d.claudeMd).contains("Delegate only large bulk jobs"))
+        try d.setFrequency(.often)
+        XCTAssertTrue(box.read(d.claudeMd).contains("Delegate by default"))
+        XCTAssertEqual(box.read(d.claudeMd).components(separatedBy: Delegates.startMarker).count, 2, "one block")
+        XCTAssertEqual(d.state().instructionsPreview + "\n", box.read(d.claudeMd))
+        // Off: settings changes leave the file alone.
+        try d.disableInstructions()
+        try d.setFrequency(.balanced)
+        XCTAssertFalse(box.read(d.claudeMd).contains(Delegates.startMarker))
+    }
+
+    func testAHandWrittenDelegationSectionIsNoticed() {
+        XCTAssertTrue(Delegates.hasOwnDelegationSection("# Notes\n\n# Offloading work to cheaper models\nuse my own script\n"))
+        XCTAssertTrue(Delegates.hasOwnDelegationSection("## Delegating to cheaper models\n"))
+        XCTAssertFalse(Delegates.hasOwnDelegationSection("# Notes\n\n" + Delegates.instructions + "\n"))
+        XCTAssertFalse(Delegates.hasOwnDelegationSection("# Notes\nnothing here\n"))
+    }
+
+    func testUsageIsSummedPerModelAndPerDay() {
+        let rows = [
+            Delegates.UsageRow(day: "2026-12-11", model: "a", requests: 2, failures: 0, inputTokens: 10, outputTokens: 1),
+            Delegates.UsageRow(day: "2026-12-12", model: "a", requests: 1, failures: 1, inputTokens: 5, outputTokens: 0),
+            Delegates.UsageRow(day: "2026-12-12", model: "b", requests: 5, failures: 0, inputTokens: 1, outputTokens: 1),
+        ]
+        let models = Delegates.byModel(rows)
+        XCTAssertEqual(models.map(\.model), ["b", "a"])
+        XCTAssertEqual(models[1].requests, 3)
+        XCTAssertEqual(models[1].failures, 1)
+        let days = Delegates.byDay(rows, days: ["2026-12-10", "2026-12-11", "2026-12-12"])
+        XCTAssertEqual(days.map(\.requests), [0, 2, 6])
+        XCTAssertEqual(days.map(\.tokens), [0, 11, 7])
     }
 
     func testTheAgentGetsOnlyAShellEnvironmentAndTheGatewayKey() {

@@ -247,6 +247,41 @@ export interface DelegateState {
   instructions: boolean;
   usageToday: DelegateTotals;
   usage7Days: DelegateTotals;
+  tiers: DelegateTier[];
+  frequency: DelegateFrequency;
+  /** The exact text the switch writes into ~/.claude/CLAUDE.md. */
+  instructionsPreview: string;
+  /** CLAUDE.md has a hand-written delegation section of its own. */
+  instructionsConflict: boolean;
+  /** Last 7 days, most-used first. */
+  usageByModel: DelegateModelTotals[];
+  /** Last 7 days, oldest first. */
+  usageByDay: DelegateDayTotals[];
+}
+
+export type DelegateTierName = "quick" | "standard" | "heavy";
+export type DelegateFrequency = "rarely" | "balanced" | "often";
+export type DelegateClaude = "haiku" | "sonnet" | "opus";
+
+export interface DelegateTier {
+  tier: DelegateTierName;
+  title: string;
+  useFor: string;
+  /** Its own model; absent means it uses Standard's. */
+  model?: string;
+  nightModel?: string;
+  claude?: DelegateClaude;
+  currentModel?: string;
+}
+
+export interface DelegateModelTotals extends DelegateTotals {
+  model: string;
+}
+
+export interface DelegateDayTotals {
+  day: string;
+  requests: number;
+  tokens: number;
 }
 
 export interface LoginChange {

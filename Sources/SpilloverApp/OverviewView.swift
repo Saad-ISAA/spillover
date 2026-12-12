@@ -32,7 +32,52 @@ struct OverviewView: View {
                 .frame(width: 300)
             }
 
+            delegatesCard
+
             ResumePanel()
+        }
+        .onAppear { model.refreshDelegate() }
+    }
+
+    // MARK: Delegates
+
+    @ViewBuilder private var delegatesCard: some View {
+        if let d = model.delegateState, !d.providers.isEmpty {
+            let tone: Tone = !d.gatewayInstalled ? .warning : (d.gatewayRunning ? .positive : .negative)
+            let status = !d.gatewayInstalled ? "Not installed" : (d.gatewayRunning ? "Running" : "Stopped")
+            Panel {
+                SectionHeader(title: "Delegates", font: TypeScale.section) {
+                    Button("Open") { withAnimation(.easeOut(duration: 0.2)) { model.selectedSection = .delegates } }
+                        .buttonStyle(QuietButtonStyle())
+                }
+                HStack(alignment: .top, spacing: 24) {
+                    HStack(spacing: 6) {
+                        StatusDot(tone: tone)
+                        Text("Gateway \(status.lowercased())").font(TypeScale.body).foregroundStyle(Ink.text)
+                    }
+                    delegateFigure("Requests today", "\(d.usageToday.requests)")
+                    delegateFigure("Tokens, 7 days", Fmt.tokens(d.usage7Days.inputTokens + d.usage7Days.outputTokens))
+                    Spacer(minLength: 0)
+                }
+                Rule()
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(d.tiers, id: \.tier) { t in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(t.title).font(TypeScale.meta).foregroundStyle(Ink.muted)
+                            Text(t.currentModel ?? "Not set").font(TypeScale.body).foregroundStyle(Ink.text)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func delegateFigure(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
+            Text(label).font(TypeScale.meta).foregroundStyle(Ink.faint)
         }
     }
 

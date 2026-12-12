@@ -203,12 +203,12 @@ struct Commands {
     /// `raw` is everything after `delegate`, for the getopts-style run options (-d -m -w -x -T -t).
     func delegate(_ raw: [String], _ args: Args) throws {
         let delegates = Delegates(env: env)
-        let admin = ["gateway", "providers", "provider", "key", "default", "usage", "import", "instructions"]
+        let admin = ["gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "usage", "import", "instructions"]
         if let first = raw.first, admin.contains(first) {
             try delegateAdmin(first, args, delegates)
             return
         }
-        let usage = "spillover delegate \"<task>\" [-d DIR] [-m MODEL] [-w] [-x] [-T TOOLS] [-t SECS]"
+        let usage = "spillover delegate [--tier quick|standard|heavy] \"<task>\" [-d DIR] [-m MODEL] [-w] [-x] [-T TOOLS] [-t SECS]"
         var request = Delegates.Request(task: "", directory: FileManager.default.currentDirectoryPath)
         var words: [String] = []
         var i = 0
@@ -221,6 +221,9 @@ struct Commands {
             switch raw[i] {
             case "-d", "--dir": request.directory = try value()
             case "-m", "--model": request.model = try value()
+            case "--tier":
+                guard let t = Delegates.Tier(rawValue: try value()) else { throw CLIError.usage(usage) }
+                request.tier = t
             case "-w", "--write": request.write = true
             case "-x", "--bash": request.bash = true
             case "-T", "--tools": request.tools = try value()
@@ -285,9 +288,7 @@ struct Commands {
             Out.table([["NAME", "KIND", "KEY", "ADDRESS", "MODELS"]]
                 + providers.map { [$0.name, $0.kind.rawValue, $0.hasKey ? "set" : "missing", $0.baseURL, $0.models.joined(separator: ", ")] })
             Out.line()
-            Out.line("Default model: \(config.defaultModel ?? "none")"
-                + (config.nightModel.map { "; \(config.nightStart)-\(config.nightEnd): \($0)" } ?? ""))
-            Out.line("Now: \(d.currentModel() ?? "none")")
+            printTiers(d)
         case "provider":
             let action = args.positional(2)
             guard let name = args.positional(3) else {
@@ -353,6 +354,37 @@ struct Commands {
             try d.setDefault(model, night: night == "none" ? nil : night, clearNight: night == "none", nightStart: start, nightEnd: end)
             let c = d.config()
             Out.line("Default model: \(c.defaultModel ?? model)" + (c.nightModel.map { "; \(c.nightStart)-\(c.nightEnd): \($0)" } ?? ""))
+        case "tier", "tiers":
+            guard sub == "tier", let raw = args.positional(2) else {
+                printTiers(d)
+                return
+            }
+            let tierUsage = "spillover delegate tier quick|standard|heavy [<model>|standard] [--night <model>|none] [--claude haiku|sonnet|opus|none]"
+            guard let tier = Delegates.Tier(rawValue: raw) else { throw CLIError.usage(tierUsage) }
+            let model = args.positional(3)
+            let night = args.option("night")
+            let claude = args.option("claude")
+            guard model != nil || night != nil || claude != nil else { throw CLIError.usage(tierUsage) }
+            var sub: Delegates.ClaudeModel?
+            if let claude, claude != "none" {
+                guard let c = Delegates.ClaudeModel(rawValue: claude) else { throw CLIError.usage(tierUsage) }
+                sub = c
+            }
+            let useStandard = model == "standard"
+            try d.setTier(
+                tier, model: useStandard ? nil : model, useStandard: useStandard,
+                night: night == "none" ? nil : night, clearNight: night == "none",
+                claude: sub, clearClaude: claude == "none")
+            printTiers(d)
+        case "frequency":
+            guard let raw = args.positional(2) else {
+                Out.line(d.config().howOften.rawValue)
+                return
+            }
+            guard let f = Delegates.Frequency(rawValue: raw) else { throw CLIError.usage("spillover delegate frequency rarely|balanced|often") }
+            try d.setFrequency(f)
+            Out.line("Claude is told to delegate \(f == .rarely ? "rarely" : f == .often ? "often" : "when it fits")."
+                + (d.instructionsOn ? " The block in ~/.claude/CLAUDE.md was updated." : ""))
         case "usage":
             let rows = d.usage(since: args.option("since"))
             if args.flag("json") {
@@ -384,14 +416,32 @@ struct Commands {
                     : "Already on.")
             case "off":
                 Out.line(try d.disableInstructions() ? "Removed the delegate block from ~/.claude/CLAUDE.md." : "Already off.")
+            case "preview":
+                Out.line(Delegates.instructions(for: d.config()))
             case nil, "status":
                 Out.line(d.instructionsOn ? "on" : "off")
+                if d.state().instructionsConflict {
+                    Out.line("~/.claude/CLAUDE.md also has a delegation section of its own; one of the two should go.")
+                }
             default:
-                throw CLIError.usage("spillover delegate instructions on|off")
+                throw CLIError.usage("spillover delegate instructions on|off|preview")
             }
         default:
-            throw CLIError.usage("spillover delegate gateway|providers|provider|key|default|usage|import|instructions")
+            throw CLIError.usage("spillover delegate gateway|providers|provider|key|tier|frequency|usage|import|instructions")
         }
+    }
+
+    private func printTiers(_ d: Delegates) {
+        let c = d.config()
+        Out.table([["TIER", "MODEL", "AT NIGHT", "NOW", "OR CLAUDE"]]
+            + Delegates.Tier.allCases.map { t in
+                let r = c.route(t)
+                return [
+                    t.rawValue, r.model ?? "(standard's)", r.nightModel ?? "-", d.model(for: t) ?? "none",
+                    r.claude?.rawValue ?? "-",
+                ]
+            })
+        Out.line("Night: \(c.nightStart)-\(c.nightEnd). How often Claude delegates: \(c.howOften.rawValue).")
     }
 
     private func delegateGateway(_ args: Args, _ d: Delegates) throws {

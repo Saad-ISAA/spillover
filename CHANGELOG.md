@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.24 (2026-12-12)
+
+- Delegates, redesigned around what you choose: which model does which kind of work. Three tiers
+  (Quick for reading and summaries, Standard for drafts and first reviews, Heavy for multi-file
+  work) each take a model, an optional night model and an optional Claude subagent (Haiku,
+  Sonnet or Opus) for when the work needs the chat's own context. Claude runs them with
+  `spillover delegate --tier quick "<task>"`. "How often" (rarely, balanced, often) sets how
+  strongly Claude is told to delegate, and "Show what it adds" shows the exact text the switch
+  puts in CLAUDE.md, which now follows your settings as you change them. Spillover warns when
+  CLAUDE.md has a delegation section of its own. The page starts with gateway, requests, tokens
+  and the model in use; adding a provider is at the top of its section; usage shows the last
+  7 days per day and per model. The Overview has a Delegates card.
+  Command line: `spillover delegate tier ...`, `spillover delegate frequency ...`,
+  `spillover delegate instructions preview`.
+
 ## 0.1.23 (2026-12-12)
 
 - Delegates: hand bounded work to models on other providers (Alibaba Cloud Model Studio, or any

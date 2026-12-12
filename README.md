@@ -120,9 +120,9 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 - Hand bounded work (a first-pass review, a sweep through a big tree, drafting tests) to models on **other providers**, such as Alibaba Cloud Model Studio, so it doesn't use up your Claude limits.
 - A headless Claude Code agent runs the task through a local, pinned [LiteLLM](https://github.com/BerriAI/litellm) gateway on `127.0.0.1`; it is read-only unless you allow edits or shell commands.
 - Provider keys stay in an owner-only file; the agent gets only a shell environment and a local gateway key.
-- A default model, and an optional cheaper one for a night window.
-- One switch adds a short block to Claude's global instructions so every account knows it can delegate.
-- Token use per model, and a way to take in an existing LiteLLM gateway folder.
+- **Pick a model per kind of work**: Quick (reading, summaries), Standard (drafts, first reviews) and Heavy (multi-file work), each with an optional night model and an optional Claude subagent (Haiku, Sonnet or Opus) for work that needs the chat's context.
+- One switch adds a short block to Claude's global instructions, with a preview of the exact text and a "how often" setting (rarely, balanced, often); it follows your settings as you change them.
+- Requests and tokens per day and per model, on the page and as a card on the Overview.
 
 ### Herdr terminals
 
@@ -158,7 +158,7 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 | **Sessions** | **Usage** |
 | ![Sessions: every running chat and its account, with a move button for one on an old account](docs/screenshots/sessions-dark.png) | ![Usage: tokens per day, by model and by folder, and the limit history](docs/screenshots/usage-light.png) |
 | **MCP servers** | |
-| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | ![Delegates: providers and their keys, the gateway, and the default and night models](docs/screenshots/delegates-light.png) |
+| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | ![Delegates: which model does what, how often Claude delegates, providers and usage](docs/screenshots/delegates-light.png) |
 
 All screenshots use made-up sample data (`scripts/seed-demo.swift`).
 

@@ -14,63 +14,65 @@ struct DelegatesView: View {
     @State private var editing: String?
     @State private var editText = ""
     @State private var checkResult: String?
+    @State private var adding = false
+    @State private var showPreview = false
 
     private var state: Delegates.State? { model.delegateState }
 
     var body: some View {
         Page(
             title: "Delegates",
-            subtitle: "Hand bounded work (bulk reading, first-pass reviews, drafts, mechanical edits) to models on other providers, so it runs off your Claude limits. Claude starts them with spillover delegate."
+            subtitle: "Hand bounded work to models on other providers, so it runs off your Claude limits."
         ) {
-            Panel {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Let Claude delegate").font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
-                        Text("Adds a short, marked section to your global CLAUDE.md for every account; turning it off removes it. A backup is kept.")
-                            .font(TypeScale.meta).foregroundStyle(Ink.faint)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { state?.instructions ?? false },
-                        set: { on in
-                            model.delegate(done: on ? "Claude can now delegate." : "Claude no longer gets the delegate instructions.") {
-                                let d = $0
-                                _ = on ? try d.enableInstructions() : try d.disableInstructions()
-                                return nil
-                            }
-                        }
-                    ))
-                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                }
-            }
-
-            gatewayPanel
-            modelsPanel
+            summaryRow
+            routingPanel
+            instructionsPanel
             providersSection
-            addPanel
             usagePanel
         }
         .onAppear { model.refreshDelegate() }
     }
 
-    // MARK: Gateway
+    // MARK: Summary
 
     private var gatewayText: String {
-        guard let s = state else { return "Not installed" }
-        if !s.gatewayInstalled { return "Not installed" }
-        return s.gatewayRunning ? "Running on port \(s.port)" : "Stopped"
+        guard let s = state, s.gatewayInstalled else { return "Not installed" }
+        return s.gatewayRunning ? "Running" : "Stopped"
     }
 
-    private var gatewayPanel: some View {
+    private var gatewayTone: Tone {
+        guard let s = state, s.gatewayInstalled else { return .warning }
+        return s.gatewayRunning ? .positive : .negative
+    }
+
+    private var summaryRow: some View {
+        let standard = state?.tiers.first { $0.tier == .standard }
+        return HStack(alignment: .top, spacing: 12) {
+            gatewayTile
+            tile("Requests today", "\(state?.usageToday.requests ?? 0)")
+            tile("Tokens, 7 days", Fmt.tokens((state?.usage7Days.inputTokens ?? 0) + (state?.usage7Days.outputTokens ?? 0)))
+            tile("Model in use now", standard?.currentModel ?? state?.currentModel ?? "None yet", small: true)
+        }
+    }
+
+    private func tile(_ label: String, _ value: String, small: Bool = false) -> some View {
+        Panel(padding: 14) {
+            Text(label).font(TypeScale.meta).foregroundStyle(Ink.muted)
+            Text(value)
+                .font(small ? TypeScale.bodyStrong : TypeScale.figure(22, .medium))
+                .foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private var gatewayTile: some View {
         let busy = model.delegateBusy
-        return Panel {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Gateway").font(TypeScale.section).foregroundStyle(Ink.text)
-                    Text(busy ?? gatewayText).font(TypeScale.meta).foregroundStyle(Ink.faint)
-                }
-                Spacer()
-                if let checkResult { Pill(text: checkResult, tone: checkResult.hasPrefix("ok") ? .positive : .negative) }
+        return Panel(padding: 14) {
+            Text("Gateway").font(TypeScale.meta).foregroundStyle(Ink.muted)
+            HStack(spacing: 6) {
+                StatusDot(tone: gatewayTone)
+                Text(busy ?? gatewayText).font(TypeScale.bodyStrong).foregroundStyle(Ink.text).lineLimit(1)
+            }
+            HStack(spacing: 6) {
                 if state?.gatewayInstalled != true {
                     Button("Install") {
                         checkResult = nil
@@ -79,7 +81,7 @@ struct DelegatesView: View {
                             return nil
                         }
                     }
-                    .buttonStyle(PrimaryButtonStyle()).disabled(busy != nil)
+                    .buttonStyle(QuietButtonStyle()).disabled(busy != nil)
                 } else {
                     Button("Start") {
                         model.delegate(done: "Gateway started.", busy: "Starting the gateway.") { _ = try $0.startGateway(); return nil }
@@ -93,6 +95,9 @@ struct DelegatesView: View {
                     Button("Check") { check() }
                         .buttonStyle(QuietButtonStyle()).disabled(busy != nil || state?.gatewayRunning != true)
                 }
+            }
+            if let checkResult {
+                Pill(text: checkResult, tone: checkResult.hasPrefix("ok") ? .positive : .negative)
             }
         }
     }
@@ -110,56 +115,161 @@ struct DelegatesView: View {
         }
     }
 
-    // MARK: Models
+    // MARK: Routing
 
-    private var modelsPanel: some View {
-        let models = state?.models ?? []
-        let day = state?.defaultModel
-        let night = state?.nightModel
+    private var routingPanel: some View {
+        let tiers = state?.tiers ?? []
         return Panel {
-            Text("Models").font(TypeScale.section).foregroundStyle(Ink.text)
-            HStack(spacing: 10) {
-                Text("In use now").font(TypeScale.body).foregroundStyle(Ink.muted)
-                Spacer()
-                Text(state?.currentModel ?? "None yet").font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
+            Text("Which model does what").font(TypeScale.section).foregroundStyle(Ink.text)
+            if (state?.models ?? []).isEmpty {
+                Notice(icon: "info.circle.fill", tone: .neutral, text: "Add a provider with models first.")
             }
-            Rule()
-            HStack(spacing: 10) {
-                Text("Default model").font(TypeScale.body).foregroundStyle(Ink.text)
+            ForEach(Array(tiers.enumerated()), id: \.element.tier) { i, t in
+                if i > 0 { Rule() }
+                tierRow(t)
+            }
+            Text("Night window: \(state?.nightStart ?? "17:00")\u{2013}\(state?.nightEnd ?? "03:00"). Night models apply inside it.")
+                .font(TypeScale.meta).foregroundStyle(Ink.faint)
+        }
+    }
+
+    private func tierRow(_ t: Delegates.TierStatus) -> some View {
+        let models = state?.models ?? []
+        let own = t.tier == .standard ? (t.model ?? state?.defaultModel) : t.model
+        let hasOwn = own != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(t.title).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
+                Text(t.useFor).font(TypeScale.meta).foregroundStyle(Ink.faint)
                 Spacer()
-                Dropdown(title: day ?? "Choose a model", help: "The model delegates use by day") {
-                    models.isEmpty
-                        ? [.note("Add a provider with models first.")]
-                        : models.map { m in
-                            .action(m, checked: m == day) {
-                                model.delegate(done: "Default model is now \(m).") { try $0.setDefault(m); return nil }
+                if let now = t.currentModel { Text("now: \(now)").font(TypeScale.meta).foregroundStyle(Ink.muted) }
+            }
+            HStack(alignment: .bottom, spacing: 16) {
+                labeled("Model") {
+                    Dropdown(title: own ?? (t.tier == .standard ? "Choose a model" : "Same as Standard"), look: .chip) {
+                        var items: [DropdownItem] = []
+                        if t.tier != .standard {
+                            items.append(.action("Same as Standard", checked: t.model == nil) {
+                                model.delegate(done: "\(t.title) now follows Standard.") { try $0.setTier(t.tier, useStandard: true); return nil }
+                            })
+                        }
+                        items += models.map { m in
+                            .action(m, checked: m == own) {
+                                model.delegate(done: "\(t.title) now uses \(m).") { try $0.setTier(t.tier, model: m); return nil }
                             }
                         }
+                        return items
+                    }
                 }
-            }
-            HStack(spacing: 10) {
-                Text("Night model").font(TypeScale.body).foregroundStyle(Ink.text)
-                Spacer()
-                Dropdown(title: night ?? "Same all day", help: "The model delegates use in the night window") {
-                    guard let day else { return [.note("Choose a default model first.")] }
-                    var items: [DropdownItem] = [
-                        .action("Same all day", checked: night == nil) {
-                            model.delegate(done: "Same model all day.") { try $0.setDefault(day, clearNight: true); return nil }
+                labeled("At night") {
+                    Dropdown(title: t.nightModel ?? "None", look: .chip, help: hasOwn ? "The model used in the night window" : "Give this tier its own model first") {
+                        var items: [DropdownItem] = [
+                            .action("None", checked: t.nightModel == nil) {
+                                model.delegate(done: "No night model for \(t.title).") { try $0.setTier(t.tier, clearNight: true); return nil }
+                            }
+                        ]
+                        items += models.map { m in
+                            .action(m, checked: m == t.nightModel) {
+                                model.delegate(done: "\(t.title) uses \(m) at night.") { try $0.setTier(t.tier, night: m); return nil }
+                            }
                         }
-                    ]
-                    items += models.map { m in
-                        .action(m, checked: m == night) {
-                            model.delegate(done: "Night model is now \(m).") { try $0.setDefault(day, night: m); return nil }
+                        return items
+                    }
+                    .disabled(!hasOwn)
+                }
+                labeled("Or a Claude subagent") {
+                    Dropdown(title: t.claude.map { $0.rawValue.capitalized } ?? "None", look: .chip) {
+                        var items: [DropdownItem] = [
+                            .action("None", checked: t.claude == nil) {
+                                model.delegate(done: "No Claude subagent for \(t.title).") { try $0.setTier(t.tier, clearClaude: true); return nil }
+                            }
+                        ]
+                        items += Delegates.ClaudeModel.allCases.map { c in
+                            .action(c.rawValue.capitalized, checked: c == t.claude) {
+                                model.delegate(done: "\(t.title) can use a \(c.rawValue.capitalized) subagent.") { try $0.setTier(t.tier, claude: c); return nil }
+                            }
+                        }
+                        return items
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func labeled<V: View>(_ label: String, @ViewBuilder _ content: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(TypeScale.meta).foregroundStyle(Ink.faint)
+            content()
+        }
+    }
+
+    // MARK: Let Claude delegate
+
+    private static let frequencyHelp: [Delegates.Frequency: String] = [
+        .rarely: "Only for large, clearly bounded jobs.",
+        .balanced: "For bulk reading, first-pass reviews and drafts.",
+        .often: "Whenever a chunk of work can be handed off.",
+    ]
+
+    private var instructionsPanel: some View {
+        let frequency = state?.frequency ?? .balanced
+        return Panel {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let Claude delegate").font(TypeScale.section).foregroundStyle(Ink.text)
+                    Text("Adds a short, marked section to your global CLAUDE.md for every account. Turning it off removes it; a backup is kept.")
+                        .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { state?.instructions ?? false },
+                    set: { on in
+                        model.delegate(done: on ? "Claude can now delegate." : "Claude no longer gets the delegate instructions.") {
+                            let d = $0
+                            _ = on ? try d.enableInstructions() : try d.disableInstructions()
+                            return nil
                         }
                     }
-                    return items
-                }
+                ))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            }
+            if state?.instructionsConflict == true {
+                Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
+                       text: "Your CLAUDE.md also has its own delegation section; keep one of them.")
             }
             HStack(spacing: 10) {
-                Text("Night window").font(TypeScale.body).foregroundStyle(Ink.text)
-                Spacer()
-                Text("\(state?.nightStart ?? "17:00")\u{2013}\(state?.nightEnd ?? "03:00")")
-                    .font(TypeScale.body).foregroundStyle(Ink.muted)
+                Text("How often").font(TypeScale.body).foregroundStyle(Ink.text)
+                Segmented(
+                    options: [(Delegates.Frequency.rarely, "Rarely"), (.balanced, "Balanced"), (.often, "Often")],
+                    selection: Binding(
+                        get: { frequency },
+                        set: { f in model.delegate(done: "Claude will delegate \(f.rawValue).") { try $0.setFrequency(f); return nil } }
+                    )
+                )
+                Text(Self.frequencyHelp[frequency] ?? "").font(TypeScale.meta).foregroundStyle(Ink.faint)
+                Spacer(minLength: 0)
+            }
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { showPreview.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: showPreview ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .bold))
+                    Text("Show what it adds")
+                }
+                .font(TypeScale.meta.weight(.medium)).foregroundStyle(Ink.data)
+            }
+            .buttonStyle(.plain)
+            if showPreview {
+                ScrollView {
+                    Text(state?.instructionsPreview ?? "")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.muted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(height: 180)
+                .background(Ink.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
     }
@@ -168,8 +278,13 @@ struct DelegatesView: View {
 
     @ViewBuilder private var providersSection: some View {
         let providers = state?.providers ?? []
-        if providers.isEmpty {
-            Notice(icon: "info.circle.fill", tone: .neutral, text: "No providers yet. Add one below, or take in an existing LiteLLM gateway folder with `spillover delegate import <folder>`.")
+        SectionHeader(title: "Providers", font: TypeScale.section) {
+            Button(adding ? "Close" : "Add provider") { withAnimation(.easeOut(duration: 0.15)) { adding.toggle() } }
+                .buttonStyle(QuietButtonStyle())
+        }
+        if adding { addPanel }
+        if providers.isEmpty && !adding {
+            Notice(icon: "info.circle.fill", tone: .neutral, text: "No providers yet. Use Add provider to connect one.")
         }
         ForEach(providers, id: \.name) { p in
             Panel(padding: 14) {
@@ -230,11 +345,9 @@ struct DelegatesView: View {
         model.delegate(done: "Models updated for \(provider).") { try $0.setModels(provider, list); return nil }
     }
 
-    // MARK: Add
-
     private var addPanel: some View {
         Panel {
-            Text("Add a provider").font(TypeScale.section).foregroundStyle(Ink.text)
+            Text("Add a provider").font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
             HStack(spacing: 8) {
                 TextField("name, e.g. model-studio", text: $name).textFieldStyle(.spillover).frame(width: 180)
                 Dropdown(title: kind == .openai ? "OpenAI-compatible" : "Anthropic-compatible", look: .chip) {
@@ -273,36 +386,58 @@ struct DelegatesView: View {
         name = ""
         address = ""
         modelsText = ""
+        adding = false
     }
 
     // MARK: Usage
 
     private var usagePanel: some View {
-        Panel {
-            Text("Usage").font(TypeScale.section).foregroundStyle(Ink.text)
-            totals("Today", state?.usageToday)
-            Rule()
-            totals("Last 7 days", state?.usage7Days)
+        let days = state?.usageByDay ?? []
+        let rows = state?.usageByModel ?? []
+        let peak = max(days.map(\.requests).max() ?? 0, 1)
+        return Panel {
+            Text("Usage, last 7 days").font(TypeScale.section).foregroundStyle(Ink.text)
+            if rows.isEmpty && (state?.usage7Days.requests ?? 0) == 0 {
+                Text("No delegated requests in the last 7 days.").font(TypeScale.body).foregroundStyle(Ink.muted)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    ForEach(days, id: \.day) { d in
+                        VStack(spacing: 4) {
+                            Text("\(d.requests)").font(TypeScale.meta.monospacedDigit()).foregroundStyle(Ink.muted)
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Ink.data)
+                                .frame(height: max(d.requests == 0 ? 2 : 4, 70 * CGFloat(d.requests) / CGFloat(peak)))
+                                .opacity(d.requests == 0 ? 0.25 : 1)
+                            Text(String(d.day.suffix(5))).font(TypeScale.meta).foregroundStyle(Ink.faint)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 110, alignment: .bottom)
+                Rule()
+                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                    GridRow {
+                        ForEach(["Model", "Requests", "Failures", "Tokens in", "Tokens out"], id: \.self) { h in
+                            Text(h).font(TypeScale.metaStrong).foregroundStyle(Ink.muted)
+                                .gridColumnAlignment(h == "Model" ? .leading : .trailing)
+                        }
+                    }
+                    ForEach(rows, id: \.model) { r in
+                        GridRow {
+                            Text(r.model).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+                            cell("\(r.requests)")
+                            cell("\(r.failures)", tone: r.failures > 0 ? .warning : .neutral)
+                            cell(Fmt.tokens(r.inputTokens))
+                            cell(Fmt.tokens(r.outputTokens))
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private func totals(_ label: String, _ t: Delegates.Totals?) -> some View {
-        let requests = t?.requests ?? 0, failures = t?.failures ?? 0
-        let input = t?.inputTokens ?? 0, output = t?.outputTokens ?? 0
-        return HStack(spacing: 18) {
-            Text(label).font(TypeScale.bodyStrong).foregroundStyle(Ink.text).frame(width: 100, alignment: .leading)
-            stat("Requests", "\(requests)")
-            stat("Failures", "\(failures)")
-            stat("Input tokens", Fmt.tokens(input))
-            stat("Output tokens", Fmt.tokens(output))
-            Spacer()
-        }
-    }
-
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
-            Text(label).font(TypeScale.meta).foregroundStyle(Ink.faint)
-        }
+    private func cell(_ text: String, tone: Tone = .neutral) -> some View {
+        Text(text).font(TypeScale.body.monospacedDigit())
+            .foregroundStyle(tone == .neutral ? Ink.text : Ink.tone(tone))
     }
 }

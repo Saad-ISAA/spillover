@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.23"
+let version = "0.1.24"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -37,7 +37,7 @@ let help = """
       spillover mcp login <name> [--device-code]  Sign it in (once, for every account)
       spillover mcp logout <name>             Forget its sign-in
       spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)
-      spillover delegate "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
+      spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
                                               Run a headless agent on another provider's model
                                               (read-only unless -w Edit/Write, -x Bash)
       spillover delegate gateway start|stop|restart|status|check|logs|install
@@ -46,10 +46,15 @@ let help = """
       spillover delegate provider add <name> --preset model-studio --models a,b
       spillover delegate provider models|remove <name> ...
       spillover delegate key <provider>       Save its key (read from stdin; never shown)
+      spillover delegate tier quick|standard|heavy [<model>|standard] [--night <model>|none] [--claude haiku|sonnet|opus|none]
+                                          Which model each kind of work uses
+      spillover delegate frequency rarely|balanced|often
+                                          How strongly Claude is told to delegate
       spillover delegate default <model> [--night <model>|none] [--window 17:00-03:00]
       spillover delegate usage [--json] [--since YYYY-MM-DD]
       spillover delegate import <folder>      Take in an existing LiteLLM gateway folder
-      spillover delegate instructions on|off  Let Claude delegate (a block in ~/.claude/CLAUDE.md)
+      spillover delegate instructions on|off|preview
+                                          Let Claude delegate (a block in ~/.claude/CLAUDE.md)
       spillover profile create <name>         New isolated profile (then log in)
       spillover profile adopt <name> <dir>    Register an existing Claude config dir
       spillover profile login <id> [--terminal]
