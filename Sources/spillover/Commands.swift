@@ -279,7 +279,7 @@ struct Commands {
                 for p in Delegates.presets {
                     Out.line("  spillover delegate provider add <name> --preset \(p.id) --models a,b   (\(p.title))")
                 }
-                Out.line("Or take in an existing LiteLLM gateway folder: spillover delegate import [<path>]")
+                Out.line("Or take in an existing LiteLLM gateway folder: spillover delegate import <folder>")
                 return
             }
             Out.table([["NAME", "KIND", "KEY", "ADDRESS", "MODELS"]]

@@ -30,7 +30,7 @@ func write(_ text: String, to url: URL, mode: Int = 0o600) {
     try! fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
 }
 
-func run(_ arguments: [String]) {
+func run(_ arguments: [String], input: String? = nil) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: cli)
     p.arguments = arguments
@@ -40,7 +40,13 @@ func run(_ arguments: [String]) {
     env["SPILLOVER_REAL_CLAUDE"] = home.appendingPathComponent("bin/claude").path
     p.environment = env
     p.standardOutput = FileHandle.nullDevice
+    let pipe = Pipe()
+    if input != nil { p.standardInput = pipe }
     try! p.run()
+    if let input {
+        pipe.fileHandleForWriting.write(Data(input.utf8))
+        try! pipe.fileHandleForWriting.close()
+    }
     p.waitUntilExit()
 }
 
@@ -223,6 +229,35 @@ write(
     """, to: home.appendingPathComponent(".spillover/mcp/servers.json"))
 run(["mcp", "folder", "\(code)/blog", "--off", "issue-tracker"])
 run(["mcp", "folder", "\(code)/client-portal", "--on", "design-library"])
+
+// Delegates: two providers with made-up keys, a night model, and a week of usage.
+run(["delegate", "provider", "add", "model-studio", "--preset", "model-studio", "--models", "qwen3-max,qwen3-coder-plus,deepseek-v3.2"])
+run(["delegate", "provider", "add", "lab-gpu", "openai", "https://llm.example.com/v1", "--models", "gpt-oss-120b"])
+run(["delegate", "key", "model-studio"], input: "sk-demo-not-a-real-key\n")
+run(["delegate", "key", "lab-gpu"], input: "sk-demo-not-a-real-key\n")
+run(["delegate", "default", "qwen3-max", "--night", "deepseek-v3.2", "--window", "17:00-03:00"])
+var ledger = ""
+let stamp = ISO8601DateFormatter()
+let delegateModels: [String] = ["qwen3-max", "qwen3-coder-plus", "deepseek-v3.2", "gpt-oss-120b"]
+for daysAgo in 0..<7 {
+    for i in 0..<delegateModels.count where (daysAgo + i) % 3 != 2 {
+        let calls: Int = 3 + (daysAgo * 5 + i * 3) % 9
+        for call in 0..<calls {
+            let back: Double = Double(daysAgo * 86_400 + call * 1_500 + i * 300)
+            let input: Int = 4_000 + (call * 2_731 + i * 977) % 18_000
+            let output: Int = 300 + (call * 431 + i * 173) % 2_400
+            let ts = stamp.string(from: Date().addingTimeInterval(-back))
+            ledger += "{\"ts\": \"\(ts)\", \"model\": \"\(delegateModels[i])\", \"outcome\": \"success\", \"input_tokens\": \(input), \"output_tokens\": \(output)}\n"
+        }
+    }
+}
+write(ledger, to: home.appendingPathComponent(".spillover/delegate/usage.jsonl"))
+// A stand-in gateway, so the page shows one installed and running: an empty litellm, the
+// version stamp, and launchd's pid (always alive). Nothing is started.
+let delegateDir = home.appendingPathComponent(".spillover/delegate")
+write("#!/bin/sh\n", to: delegateDir.appendingPathComponent("venv/bin/litellm"), mode: 0o755)
+write("1.102.0\n", to: delegateDir.appendingPathComponent("venv/.spillover-litellm"))
+write("1\n", to: delegateDir.appendingPathComponent("gateway.pid"))
 
 print("Seeded \(home.path)")
 print("Run the app against it: SPILLOVER_REAL_CLAUDE=\(home.path)/bin/claude scripts/demo-screenshot.sh \(home.path) popover out.png")

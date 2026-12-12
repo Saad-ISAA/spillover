@@ -158,7 +158,7 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 | **Sessions** | **Usage** |
 | ![Sessions: every running chat and its account, with a move button for one on an old account](docs/screenshots/sessions-dark.png) | ![Usage: tokens per day, by model and by folder, and the limit history](docs/screenshots/usage-light.png) |
 | **MCP servers** | |
-| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | |
+| ![MCP servers: servers set up once for every account, each for every folder or only chosen ones](docs/screenshots/mcp-light.png) | ![Delegates: providers and their keys, the gateway, and the default and night models](docs/screenshots/delegates-light.png) |
 
 All screenshots use made-up sample data (`scripts/seed-demo.swift`).
 
