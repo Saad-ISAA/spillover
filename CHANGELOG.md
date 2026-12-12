@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.26 (2026-12-13)
+
+- A ComfyUI provider lists every model on its server, read on each check, with what each can do:
+  usable, a workflow the server offers, not used by delegates (music, 3D), or no workflow. What a
+  model does comes from the server's own workflow library, never from its file name.
+  `spillover delegate media import-workflow --from-server <server> --template <workflow>` turns
+  one of the server's official workflows into a template, so Z-Image, Qwen-Image 2.1, FLUX.2
+  Klein, Qwen-Image-Edit and the H3 video modes work without hand-made workflows.
+- You choose which models Spillover may run on a server (`spillover delegate media allow|disallow`,
+  or the Allow switch in Providers). The rest are listed but never picked, checked or run, so a
+  shared GPU box only ever runs the models you meant.
+- Image edits: `spillover delegate image "<prompt>" --image IN` goes to the first model in your
+  images list that can edit (ComfyUI edit workflows, or Model Studio's qwen-image-3.0-pro and
+  wan2.7-image models), and says which it used. The CLAUDE.md block lists the editing models.
+- A chat provider may use plain http on this machine or a tailnet, such as a local model swapper.
+- Switching a chat's account yourself no longer types "Please resume all work" into it: only an
+  automatic move does (resuming after a usage limit is unchanged).
+- A chat moved to the Default account keeps the folder trust you gave it on the other account, so
+  Claude doesn't ask "Do you trust this folder?" again.
+- A chat moved in Herdr keeps its space's name: the new terminal starts before the old one goes.
+
 ## 0.1.25 (2026-12-13)
 
 - Overview, Usage and Delegates are redesigned. Overview opens with totals (tokens today and over
