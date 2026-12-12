@@ -42,8 +42,16 @@ final class AppModel: ObservableObject {
     @Published var history: [String: [UsagePoint]] = [:]
     /// The account the popover and overview lead with (nil: the one closest to a limit).
     @Published var focusedProfileId: String?
+    /// The last 30 days of session-log tokens per account (Overview, week strips, daily charts).
     @Published var reports: [String: UsageReport] = [:]
+    /// The same for the Usage page's range only (its models, folders and cost).
+    @Published var rangeReports: [String: UsageReport] = [:]
+    /// The Usage page's range in days (7, 14 or 30), shared by its tabs.
     @Published var reportDays = 14
+    /// Each page's tab and the Usage page's account (nil: all accounts), kept while the app runs.
+    @Published var usageTab: UsageTab = .claude
+    @Published var usageScope: String?
+    @Published var delegatesTab: DelegatesTab = .routing
     @Published var scanning = false
     @Published var recentFolders: [RecentWorkspaces.Entry] = []
     @Published var editorStatus: [Editor: InstallStatus] = [:]
@@ -71,6 +79,8 @@ final class AppModel: ObservableObject {
     @Published var mcpFolders: [McpLogins.FolderServers] = []
     /// Delegates page: providers, models, gateway and usage (files only, no requests).
     @Published var delegateState: Delegates.State?
+    /// Every delegated request in the ledger, per day and model, oldest first.
+    @Published var delegateUsage: [Delegates.UsageRow] = []
     /// What the Delegates page is doing that takes a while (installing the gateway), or nil.
     @Published var delegateBusy: String?
     /// Chats being paused at a cap right now (by conversation id).
@@ -225,8 +235,13 @@ final class AppModel: ObservableObject {
     func refreshDelegate() {
         let env = self.env
         Task.detached(priority: .utility) {
-            let state = Delegates(env: env).state()
-            await MainActor.run { self.delegateState = state }
+            let delegates = Delegates(env: env)
+            let state = delegates.state()
+            let usage = delegates.usage()
+            await MainActor.run {
+                self.delegateState = state
+                self.delegateUsage = usage
+            }
         }
     }
 
@@ -591,20 +606,28 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func scanLocalUsage() {
+    /// Scans the session logs: the last 30 days for every page, and the Usage page's range for
+    /// its models, folders and cost. `rangeOnly` skips the 30-day scan (the range changed).
+    func scanLocalUsage(rangeOnly: Bool = false) {
         scanning = true
         let env = self.env
         let profiles = self.profiles
-        let since = Date().addingTimeInterval(-Double(reportDays) * 86400)
+        let days = reportDays
+        let now = Date()
         Task.detached(priority: .utility) {
             let prices = PriceTable.load(env: env)
-            var out: [String: UsageReport] = [:]
-            for p in profiles {
-                out[p.id] = LocalUsageScanner(env: env).scan(profile: p, since: since, prices: prices)
+            func scan(_ n: Int) -> [String: UsageReport] {
+                var out: [String: UsageReport] = [:]
+                for p in profiles {
+                    out[p.id] = LocalUsageScanner(env: env).scan(profile: p, since: Days.start(n, now: now), prices: prices)
+                }
+                return out
             }
-            let finished = out
+            let month: [String: UsageReport]? = rangeOnly ? nil : scan(30)
+            let range = days == 30 ? month : scan(days)
             await MainActor.run {
-                self.reports = finished
+                if let month { self.reports = month }
+                self.rangeReports = range ?? (days == 30 ? self.reports : [:])
                 self.scanning = false
             }
         }

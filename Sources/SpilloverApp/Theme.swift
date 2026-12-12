@@ -116,6 +116,58 @@ enum Identity {
         let h = hues[index(for: profile)]
         return .adaptive(h.inkLight, h.inkDark)
     }
+
+    /// An account's colour as a series in a chart (cards, monograms and gauges keep `tint`/`ink`).
+    static func series(for profile: Profile) -> Color { Palette.chartAccount(index: index(for: profile)) }
+}
+
+/// Chart-only colours. The one place to change how accounts look as chart series.
+enum Palette {
+    /// The identity hues above stepped for chart marks (bars, legend keys), one per identity slot,
+    /// light and dark: the validated chart-only set shared with the Linux app
+    /// (`--chart-id0`…`--chart-id6` in apps/desktop/src/styles/tokens.css).
+    private static let accounts: [(light: UInt32, dark: UInt32)] = [
+        (0x1856AB, 0x0B5FC8),  // blue
+        (0xA5416E, 0xCE5F8F),  // rose
+        (0xB68913, 0x9D7400),  // khaki
+        (0x197B46, 0x0FB767),  // green
+        (0x6F53AE, 0x956EEA),  // violet
+        (0xA7451B, 0xD36D45),  // coral
+        (0x5F95CC, 0x58A1D8),  // Default
+    ]
+
+    static func chartAccount(index: Int) -> Color {
+        let c = accounts[((index % accounts.count) + accounts.count) % accounts.count]
+        return .adaptive(c.light, c.dark)
+    }
+}
+
+/// Colours for series that are not accounts.
+enum SeriesInk {
+    /// Delegated tokens beside Claude accounts: a neutral grey, always drawn with a hatch.
+    static let delegated = Color.adaptive(0x48453E, 0xBEBAB2)
+    static let hatch = Color.adaptive(0x8C887F, 0x7E7A72)
+    /// The ninth and later delegate models, folded together.
+    static let other = Color.adaptive(0x8E9196, 0x70737A)
+
+    /// Delegated models: the dataviz reference categorical palette in its fixed order, light and
+    /// dark steps (validated against `Ink.sheet` in both appearances). Never cycled.
+    private static let models: [(light: UInt32, dark: UInt32)] = [
+        (0x257DE0, 0x338CED),  // blue
+        (0xF47230, 0xE76624),  // orange
+        (0x00B894, 0x00A888),  // aqua
+        (0xF2A600, 0xD28E05),  // yellow
+        (0xEE7FAC, 0xE24D8B),  // magenta
+        (0x008A17, 0x0AAC23),  // green
+        (0x6A4CE2, 0x9887EF),  // violet
+        (0xEC4647, 0xEB6263),  // red
+    ]
+    static let modelSlots = models.count
+
+    static func model(slot: Int) -> Color {
+        guard slot >= 0, slot < models.count else { return other }
+        return .adaptive(models[slot].light, models[slot].dark)
+    }
 }
 
 /// Type roles. Figures are SF Rounded with tabular digits; everything else is the system face.

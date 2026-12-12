@@ -230,7 +230,7 @@ write(
 run(["mcp", "folder", "\(code)/blog", "--off", "issue-tracker"])
 run(["mcp", "folder", "\(code)/client-portal", "--on", "design-library"])
 
-// Delegates: two providers with made-up keys, a night model, and a week of usage.
+// Delegates: two providers with made-up keys, a night model, and a month of usage.
 run(["delegate", "provider", "add", "model-studio", "--preset", "model-studio", "--models", "qwen3-max,qwen3-coder-plus,deepseek-v3.2"])
 run(["delegate", "provider", "add", "lab-gpu", "openai", "https://llm.example.com/v1", "--models", "gpt-oss-120b"])
 run(["delegate", "key", "model-studio"], input: "sk-demo-not-a-real-key\n")
@@ -243,15 +243,18 @@ run(["delegate", "instructions", "on"])
 var ledger = ""
 let stamp = ISO8601DateFormatter()
 let delegateModels: [String] = ["qwen3-max", "qwen3-coder-plus", "deepseek-v3.2", "gpt-oss-120b"]
-for daysAgo in 0..<7 {
+// A month of usage; quieter at weekends, and now and then a request that failed.
+for daysAgo in 0..<30 {
+    let weekend = (daysAgo + 2) % 7 < 2
     for i in 0..<delegateModels.count where (daysAgo + i) % 3 != 2 {
-        let calls: Int = 3 + (daysAgo * 5 + i * 3) % 9
+        let calls: Int = (3 + (daysAgo * 5 + i * 3) % 9) / (weekend ? 3 : 1)
         for call in 0..<calls {
             let back: Double = Double(daysAgo * 86_400 + call * 1_500 + i * 300)
             let input: Int = 4_000 + (call * 2_731 + i * 977) % 18_000
             let output: Int = 300 + (call * 431 + i * 173) % 2_400
+            let failed = (daysAgo * 7 + call * 3 + i) % 23 == 0
             let ts = stamp.string(from: Date().addingTimeInterval(-back))
-            ledger += "{\"ts\": \"\(ts)\", \"model\": \"\(delegateModels[i])\", \"outcome\": \"success\", \"input_tokens\": \(input), \"output_tokens\": \(output)}\n"
+            ledger += "{\"ts\": \"\(ts)\", \"model\": \"\(delegateModels[i])\", \"outcome\": \"\(failed ? "error" : "success")\", \"input_tokens\": \(failed ? 0 : input), \"output_tokens\": \(failed ? 0 : output)}\n"
         }
     }
 }

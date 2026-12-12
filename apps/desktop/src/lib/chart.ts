@@ -65,3 +65,12 @@ export function hourStarts(from: Date, to: Date): Date[] {
   }
   return out;
 }
+
+/** A column from `y` (top) down to the baseline, its top corners rounded by up to `r` and its
+ *  baseline end square. */
+export function columnPath(x: number, y: number, w: number, h: number, r = 4): string {
+  if (w <= 0 || h <= 0) return "";
+  const k = Math.min(r, w / 2, h);
+  const b = y + h;
+  return `M${x},${b}V${y + k}Q${x},${y} ${x + k},${y}H${x + w - k}Q${x + w},${y} ${x + w},${y + k}V${b}Z`;
+}

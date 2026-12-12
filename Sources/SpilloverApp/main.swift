@@ -114,7 +114,7 @@ struct SpilloverApp: App {
     }
 }
 
-/// Menu bar icon. Also handles `SPILLOVER_DEMO_SHOW` (main[:section] | popover), which opens a
+/// Menu bar icon. Also handles `SPILLOVER_DEMO_SHOW` (main[:section[/tab]] | popover), which opens a
 /// window at launch for screenshots.
 struct MenuBarLabel: View {
     @EnvironmentObject var model: AppModel
@@ -149,10 +149,29 @@ struct MenuBarLabel: View {
                 if parts.first == "popover" {
                     openWindow(id: "popover-preview")
                 } else {
-                    if parts.count > 1, let section = MainSection(rawValue: parts[1]) {
+                    // main:<section>[/<tab>[/<account>]], e.g. main:delegates/routing or main:usage/delegated.
+                    let path = parts.count > 1 ? parts[1].split(separator: "/").map(String.init) : []
+                    if let first = path.first, let section = MainSection(rawValue: first) {
                         model.selectedSection = section
                     }
+                    if path.count > 1 {
+                        if let tab = UsageTab(rawValue: path[1]) { model.usageTab = tab }
+                        if let tab = DelegatesTab(rawValue: path[1]) { model.delegatesTab = tab }
+                    }
+                    // main:usage/claude/<account id> picks one account.
+                    if path.count > 2 { model.usageScope = path[2] }
                     openWindow(id: "main")
+                    // SPILLOVER_DEMO_HEIGHT makes the window taller, so a long page fits one capture.
+                    if let height = model.env.processEnv["SPILLOVER_DEMO_HEIGHT"].flatMap(Double.init) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                            for w in NSApp.windows where w.identifier?.rawValue == "main" || w.title == "Spillover" {
+                                var f = w.frame
+                                f.origin.y = f.maxY - height
+                                f.size.height = height
+                                w.setFrame(f, display: true)
+                            }
+                        }
+                    }
                 }
                 NSApp.activate(ignoringOtherApps: true)
             }

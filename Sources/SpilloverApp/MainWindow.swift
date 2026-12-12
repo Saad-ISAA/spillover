@@ -2,7 +2,7 @@ import SwiftUI
 import SpilloverCore
 
 enum MainSection: String, CaseIterable, Identifiable, Hashable {
-    case overview, accounts, folders, sessions, usage, mcp, delegates, setup, health
+    case overview, usage, accounts, folders, sessions, mcp, delegates, setup, health
 
     var id: String { rawValue }
 
@@ -34,8 +34,29 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static let work: [MainSection] = [.overview, .accounts, .folders, .sessions, .usage, .mcp, .delegates]
+    static let work: [MainSection] = [.overview, .usage, .accounts, .folders, .sessions, .mcp, .delegates]
     static let system: [MainSection] = [.setup, .health]
+}
+
+/// The Usage page's tabs.
+enum UsageTab: String, CaseIterable, Hashable {
+    case claude, delegated
+
+    var title: String { self == .claude ? "Claude" : "Delegated" }
+}
+
+/// The Delegates page's tabs.
+enum DelegatesTab: String, CaseIterable, Hashable {
+    case routing, providers, instructions, gateway
+
+    var title: String {
+        switch self {
+        case .routing: return "Routing"
+        case .providers: return "Providers"
+        case .instructions: return "Claude's instructions"
+        case .gateway: return "Gateway"
+        }
+    }
 }
 
 /// Window shell: a stone frame holds the sidebar and toolbar; each section sits on a sheet one
@@ -105,10 +126,10 @@ struct MainWindow: View {
     private var detail: some View {
         switch model.selectedSection ?? .overview {
         case .overview: OverviewView()
+        case .usage: UsageView()
         case .accounts: AccountsView()
         case .folders: FoldersView()
         case .sessions: SessionsView()
-        case .usage: UsageView()
         case .mcp: McpView()
         case .delegates: DelegatesView()
         case .setup: SetupView()
@@ -211,6 +232,8 @@ struct Page<Content: View, Actions: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollContentBackground(.hidden)
+        // Screenshots only: SPILLOVER_DEMO_SCROLL=bottom opens the page scrolled to its end.
+        .defaultScrollAnchor(model.env.processEnv["SPILLOVER_DEMO_SCROLL"] == "bottom" ? .bottom : .top)
     }
 }
 

@@ -7,7 +7,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
-  Account, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
+  Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -56,6 +56,12 @@ class AppState {
   private view: View = "main";
   usage = $state<Record<string, UsageSummary>>({});
   reportDays = $state(14);
+  /** The last 14 days for every account, whatever range the Usage page shows (Overview uses it). */
+  usage14 = $state<Record<string, UsageSummary>>({});
+  /** Delegated requests per model per day, all of them (`delegate usage --json`); undefined until read. */
+  delegateRows = $state<DelegateUsageRow[] | undefined>(undefined);
+  /** The tab chosen on each page, kept while the app runs. */
+  tabs = $state<Record<string, string>>({});
   scanning = $state(false);
   health = $state<HealthCheck[]>([]);
   checkingHealth = $state(false);
@@ -370,15 +376,42 @@ class AppState {
 
   async scanUsage() {
     this.scanning = true;
+    void this.loadDelegateUsage();
     try {
-      const rows = await cliJSON<UsageSummary[]>(["usage", "--json", "--days", String(this.reportDays)]);
+      const days = this.reportDays;
+      const rows = await cliJSON<UsageSummary[]>(["usage", "--json", "--days", String(days)]);
       this.usage = Object.fromEntries(rows.map((r) => [r.profileId, r]));
+      const rows14 = days === 14 ? rows : await cliJSON<UsageSummary[]>(["usage", "--json", "--days", "14"]);
+      this.usage14 = Object.fromEntries(rows14.map((r) => [r.profileId, r]));
     } catch (e) {
       this.show("error", (e as Error).message);
     } finally {
       this.scanning = false;
     }
   }
+
+  /** Every delegated request summed per model and day. All of it is read (not only a range), so
+   *  each model keeps its colour, which follows its all-time tokens. */
+  async loadDelegateUsage() {
+    if (!this.state?.delegate?.providers.length) return;
+    try {
+      this.delegateRows = await cliJSON<DelegateUsageRow[]>(["delegate", "usage", "--json"]);
+    } catch {
+      // Leave the last rows.
+    }
+  }
+
+  async gatewayStatus(): Promise<DelegateGatewayStatus | undefined> {
+    try { return await cliJSON<DelegateGatewayStatus>(["delegate", "gateway", "status", "--json"]); } catch { return undefined; }
+  }
+
+  /** The gateway's log, last `lines` lines. */
+  async gatewayLog(lines = 40): Promise<string> {
+    const out = await cli(["delegate", "gateway", "logs", String(lines)]);
+    return out.ok ? out.stdout : failure(out);
+  }
+
+  tab(page: string, fallback: string): string { return this.tabs[page] ?? fallback; }
 
   async runHealthChecks() {
     this.checkingHealth = true;
@@ -628,11 +661,8 @@ class AppState {
     }
   }
 
-  async chooseFolder(): Promise<string | undefined> {
-    const picked = await openDialog({
-      directory: true, multiple: false,
-      title: "Choose a project folder. Everything inside it will use the account you pick.",
-    });
+  async chooseFolder(title = "Choose a project folder. Everything inside it will use the account you pick."): Promise<string | undefined> {
+    const picked = await openDialog({ directory: true, multiple: false, title });
     return typeof picked === "string" ? picked : undefined;
   }
 

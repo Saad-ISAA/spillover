@@ -298,6 +298,25 @@ export interface DelegateDayTotals {
   tokens: number;
 }
 
+/** One model's requests on one local day: `spillover delegate usage --json`. */
+export interface DelegateUsageRow {
+  day: string;
+  model: string;
+  requests: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** `spillover delegate gateway status --json`. */
+export interface DelegateGatewayStatus {
+  installed: boolean;
+  running: boolean;
+  answering: boolean;
+  port: number;
+  pid?: number;
+}
+
 export interface LoginChange {
   profileId: string;
   /** Masked email and organization, e.g. "j***@example.com (Acme)". */
@@ -374,4 +393,4 @@ export interface Resolution {
 
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";
 
-export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "mcp" | "delegates" | "setup" | "health";
+export type Section = "overview" | "usage" | "accounts" | "folders" | "sessions" | "mcp" | "delegates" | "setup" | "health";

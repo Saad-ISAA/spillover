@@ -403,14 +403,17 @@ struct AccountMenu: View {
 // MARK: Surfaces
 
 /// A bordered panel inside the sheet. No shadow: elevation is the 1px edge.
+/// `stretch` lets it grow to the tallest panel in its row (in a row sized with
+/// `.fixedSize(horizontal: false, vertical: true)`), so cards in a row share one height.
 struct Panel<Content: View>: View {
     var padding: CGFloat = 16
+    var stretch = false
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
             .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: stretch ? .infinity : nil, alignment: .topLeading)
             .background(Ink.sheet, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Ink.border))
     }

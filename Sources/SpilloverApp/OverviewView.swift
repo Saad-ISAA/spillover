@@ -16,6 +16,8 @@ struct OverviewView: View {
         ) {
             EmptyView()
         } content: {
+            kpiRow
+
             // Column count follows the number of accounts: all in one row when they fit, else
             // two per row, so no face is left alone in a row of empty cells.
             ViewThatFits(in: .horizontal) {
@@ -25,59 +27,122 @@ struct OverviewView: View {
 
             HStack(alignment: .top, spacing: 16) {
                 pacePanel.frame(maxWidth: .infinity)
-                VStack(alignment: .leading, spacing: 16) {
-                    headroomPanel
-                    sessionsPanel
-                }
-                .frame(width: 300)
+                headroomPanel.frame(width: 300)
             }
+            .fixedSize(horizontal: false, vertical: true)
 
-            delegatesCard
+            tokensCard
 
             ResumePanel()
         }
         .onAppear { model.refreshDelegate() }
     }
 
-    // MARK: Delegates
+    // MARK: KPI row
 
-    @ViewBuilder private var delegatesCard: some View {
-        if let d = model.delegateState, !d.providers.isEmpty {
-            let tone: Tone = !d.gatewayInstalled ? .warning : (d.gatewayRunning ? .positive : .negative)
-            let status = !d.gatewayInstalled ? "Not installed" : (d.gatewayRunning ? "Running" : "Stopped")
-            Panel {
-                SectionHeader(title: "Delegates", font: TypeScale.section) {
-                    Button("Open") { withAnimation(.easeOut(duration: 0.2)) { model.selectedSection = .delegates } }
-                        .buttonStyle(QuietButtonStyle())
-                }
-                HStack(alignment: .top, spacing: 24) {
-                    HStack(spacing: 6) {
-                        StatusDot(tone: tone)
-                        Text("Gateway \(status.lowercased())").font(TypeScale.body).foregroundStyle(Ink.text)
-                    }
-                    delegateFigure("Requests today", "\(d.usageToday.requests)")
-                    delegateFigure("Tokens, 7 days", Fmt.tokens(d.usage7Days.inputTokens + d.usage7Days.outputTokens))
-                    Spacer(minLength: 0)
-                }
-                Rule()
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(d.tiers, id: \.tier) { t in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(t.title).font(TypeScale.meta).foregroundStyle(Ink.muted)
-                            Text(t.currentModel ?? "Not set").font(TypeScale.body).foregroundStyle(Ink.text)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+    private var claudeReports: [UsageReport] { model.profiles.compactMap { model.reports[$0.id] } }
+
+    private func claudeTokens(_ days: [Date]) -> Int {
+        claudeReports.map { $0.totals(on: days).total }.reduce(0, +)
+    }
+
+    private func delegatedTokens(on day: Date) -> Int {
+        let key = Days.key(day)
+        return model.delegateUsage.filter { $0.day == key }.map { $0.inputTokens + $0.outputTokens }.reduce(0, +)
+    }
+
+    private var kpiRow: some View {
+        let now = model.now
+        let loaded = !model.reports.isEmpty
+        let week = Days.last(7, now: now)
+        let weekTokens = claudeTokens(week)
+        let before = claudeTokens(Days.previous(7, now: now))
+        let accounts = claudeReports.filter { $0.totals(on: week).total > 0 }.count
+        let delta: StatTile.Delta? = before > 0 && weekTokens > 0
+            ? {
+                let change = Double(weekTokens - before) * 100 / Double(before)
+                // A change in tokens is neither good nor bad: muted, with the arrow for direction.
+                return StatTile.Delta(text: "\(Fmt.percent(abs(change))) vs previous 7 days", up: change >= 0, tone: .neutral)
+            }()
+            : nil
+        let stale = model.staleSessions.count
+        let d = model.delegateState
+        let setUp = !(d?.providers.isEmpty ?? true)
+        return HStack(alignment: .top, spacing: 12) {
+            StatTile(
+                label: "Tokens today", value: loaded ? Fmt.tokens(claudeTokens([week.last ?? now])) : nil,
+                sub: "all Claude accounts",
+                spark: loaded ? week.map { Double(claudeTokens([$0])) } : nil)
+            StatTile(
+                label: "Tokens, 7 days", value: loaded ? Fmt.tokens(weekTokens) : nil,
+                sub: delta == nil ? "across \(Fmt.plural(max(accounts, 1), "account"))" : nil,
+                delta: delta)
+            StatTile(
+                label: "Running now", value: "\(model.sessions.count)",
+                sub: stale > 0 ? "\(Fmt.plural(stale, "chat")) to move"
+                    : (model.sessions.count == 1 ? "Claude session" : "Claude sessions"),
+                subTone: stale > 0 ? .warning : .neutral, subIcon: stale > 0 ? "arrow.triangle.2.circlepath" : nil,
+                action: { model.selectedSection = .sessions },
+                help: "Open Sessions")
+            if d == nil {
+                StatTile(label: "Delegated, 7 days", value: nil)
+            } else if setUp, let d {
+                StatTile(
+                    label: "Delegated, 7 days", value: Fmt.tokens(d.usage7Days.inputTokens + d.usage7Days.outputTokens),
+                    sub: "\(Fmt.plural(d.usage7Days.requests, "request")) off your Claude limits",
+                    spark: week.map { Double(delegatedTokens(on: $0)) },
+                    action: {
+                        model.usageTab = .delegated
+                        model.selectedSection = .usage
+                    },
+                    help: "Open Usage, Delegated")
+            } else {
+                StatTile(
+                    label: "Delegated, 7 days", value: "Not set up",
+                    sub: "Run bounded work on other models", compact: true,
+                    link: .init(title: "Set up") { model.selectedSection = .delegates })
             }
         }
     }
 
-    private func delegateFigure(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(TypeScale.bodyStrong).foregroundStyle(Ink.text)
-            Text(label).font(TypeScale.meta).foregroundStyle(Ink.faint)
+    // MARK: Where the tokens went
+
+    private var tokensCard: some View {
+        let days = Days.last(14, now: model.now)
+        var series: [ChartSeries] = model.profiles.compactMap { p in
+            guard let r = model.reports[p.id], r.totals(on: days).total > 0 else { return nil }
+            return ChartSeries(id: p.id, name: p.displayName, color: Identity.series(for: p))
+        }
+        let delegated = days.map(delegatedTokens(on:))
+        let hasDelegated = delegated.contains { $0 > 0 }
+        if hasDelegated {
+            series.append(ChartSeries(id: "delegated", name: "Delegated", color: SeriesInk.delegated, hatched: true))
+        }
+        let columns = days.enumerated().map { i, day in
+            var values: [String: Int] = [:]
+            for p in model.profiles { values[p.id] = model.reports[p.id]?.byDay[Days.key(day)]?.total ?? 0 }
+            values["delegated"] = delegated[i]
+            return StackedBars.Column(day: day, values: values)
+        }
+        return ChartCard(
+            title: "Where the tokens went, 14 days",
+            footnote: hasDelegated ? "Delegated tokens ran on other providers and did not count against Claude limits." : nil
+        ) {
+            Button("Usage") {
+                model.usageTab = .claude
+                model.selectedSection = .usage
+            }
+            .buttonStyle(LinkButtonStyle())
+        } content: {
+            if model.reports.isEmpty {
+                Color.clear.frame(height: 200 + 20)
+            } else if series.isEmpty {
+                Text("No Claude replies on this Mac in the last 14 days.")
+                    .font(TypeScale.body).foregroundStyle(Ink.muted)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                StackedBars(series: series, columns: columns, height: 200)
+            }
         }
     }
 
@@ -109,7 +174,7 @@ struct OverviewView: View {
 
     @ViewBuilder
     private var pacePanel: some View {
-        Panel(padding: 20) {
+        Panel(padding: 20, stretch: true) {
             if let p = model.focusProfile {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Pace · \(p.displayName)").font(TypeScale.section).foregroundStyle(Ink.text)
@@ -166,7 +231,7 @@ struct OverviewView: View {
     // MARK: Headroom
 
     private var headroomPanel: some View {
-        Panel {
+        Panel(stretch: true) {
             SectionHeader(title: "Most room first", font: TypeScale.section)
             let ranked = HeadroomAdvisor.rank(profiles: model.profiles, snapshots: model.snapshots, now: model.now)
             VStack(spacing: 10) {
@@ -189,24 +254,6 @@ struct OverviewView: View {
             Text("Ranked by each account's fullest limit. Assign new work to the top one.")
                 .font(TypeScale.meta)
                 .foregroundStyle(Ink.faint)
-        }
-    }
-
-    private var sessionsPanel: some View {
-        Panel {
-            SectionHeader(title: "Running now", font: TypeScale.section) {
-                Button("View") { model.selectedSection = .sessions }.buttonStyle(LinkButtonStyle())
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(model.sessions.count)").font(TypeScale.figure(26, .medium)).foregroundStyle(Ink.text)
-                Text(model.sessions.count == 1 ? "Claude session" : "Claude sessions").font(TypeScale.body).foregroundStyle(Ink.muted)
-            }
-            let stale = model.staleSessions.count
-            if stale > 0 {
-                Notice(icon: "arrow.triangle.2.circlepath", tone: .warning, text: "\(Fmt.plural(stale, "chat")) on an old account. Move it under Sessions.")
-            } else if !model.sessions.isEmpty {
-                Text("All on the account their folder is assigned to.").font(TypeScale.meta).foregroundStyle(Ink.muted)
-            }
         }
     }
 }
@@ -249,7 +296,7 @@ private struct AccountFace: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 Identity.tint(for: profile).opacity(hovering || selected ? 0.6 : 0.38),
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -281,6 +328,6 @@ private struct AccountFace: View {
 
     private var weekTokens: String {
         guard let r = model.reports[profile.id] else { return "–" }
-        return Fmt.tokens(DailyTokensChart.series(r, days: 7, now: model.now).map(\.tokens).reduce(0, +))
+        return Fmt.tokens(r.totals(on: Days.last(7, now: model.now)).total)
     }
 }

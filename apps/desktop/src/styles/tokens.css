@@ -41,6 +41,21 @@
   --id5-tint: #f8e3d9; --id5-ink: #9a4524;
   --id6-tint: #e4e7ec; --id6-ink: #3f4a57;
 
+  /* Delegated models: the dataviz reference categorical order (validated for this surface),
+     given to models by all-time tokens and never re-cycled; the 9th and later fold into Other.
+     Delegated, as one series beside Claude accounts: a neutral grey, always hatched. */
+  --m0: #257de0; --m1: #f47230; --m2: #00b894; --m3: #f2a600;
+  --m4: #ee7fac; --m5: #008a17; --m6: #6a4ce2; --m7: #ec4647;
+  --m-other: #a4a7ad;
+  --delegated: #48453e;
+
+  /* Chart-only account hues: each account's hue family, re-stepped so the set passes the dataviz
+     validator (adjacent pairs in stack order Default, 0-5; Default also against every other
+     slot; Delegated against every slot). Cards, monograms and gauges keep --idN-*. Same values
+     in the macOS app. */
+  --chart-id6: #5f95cc; --chart-id0: #1856ab; --chart-id1: #a5416e; --chart-id2: #b68913;
+  --chart-id3: #197b46; --chart-id4: #6f53ae; --chart-id5: #a7451b;
+
   /* SF Pro's nearest free match for text; SF Rounded's for figures. */
   --font-text: "Inter", system-ui, sans-serif;
   --font-figure: "Nunito Variable", "Inter", system-ui, sans-serif;
@@ -83,6 +98,14 @@
   --id4-tint: #2a2240; --id4-ink: #c9b4f2;
   --id5-tint: #3a241c; --id5-ink: #f2b293;
   --id6-tint: #24282e; --id6-ink: #c2cad4;
+
+  --m0: #338ced; --m1: #e76624; --m2: #00a888; --m3: #d28e05;
+  --m4: #e24d8b; --m5: #0aac23; --m6: #9887ef; --m7: #eb6263;
+  --m-other: #6c6f75;
+  --delegated: #bebab2;
+
+  --chart-id6: #58a1d8; --chart-id0: #0b5fc8; --chart-id1: #ce5f8f; --chart-id2: #9d7400;
+  --chart-id3: #0fb767; --chart-id4: #956eea; --chart-id5: #d36d45;
 
   color-scheme: dark;
 }

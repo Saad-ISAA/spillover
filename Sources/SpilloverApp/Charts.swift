@@ -153,66 +153,14 @@ struct PaceChart: View {
     }
 }
 
-/// Tokens per day from the local session logs; today in the data hue, earlier days in grey.
-struct DailyTokensChart: View {
-    let report: UsageReport
-    let days: Int
-    var height: CGFloat = 160
-    let now: Date
-
-    struct Day: Identifiable {
-        let date: Date
-        let tokens: Int
-        var id: Date { date }
-    }
-
-    static func series(_ report: UsageReport, days: Int, now: Date) -> [Day] {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: now)
-        return (0..<days).reversed().compactMap { back -> Day? in
-            guard let day = cal.date(byAdding: .day, value: -back, to: today) else { return nil }
-            var local = Calendar(identifier: .gregorian)
-            local.timeZone = .current
-            let comps = local.dateComponents([.year, .month, .day], from: day)
-            let key = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
-            return Day(date: day, tokens: report.byDay[key]?.total ?? 0)
-        }
-    }
-
-    var body: some View {
-        let data = Self.series(report, days: days, now: now)
-        let today = Calendar.current.startOfDay(for: now)
-        Chart(data) { d in
-            BarMark(x: .value("Day", d.date, unit: .day), y: .value("Tokens", d.tokens), width: .ratio(0.62))
-                .foregroundStyle(d.date == today ? Ink.data : Ink.faint.opacity(0.45))
-        }
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine().foregroundStyle(Ink.rule)
-                AxisValueLabel {
-                    if let v = value.as(Int.self) { Text(Fmt.tokens(v)).font(.system(size: 9)).foregroundStyle(Ink.faint) }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .stride(by: .day, count: days > 14 ? 5 : (days > 7 ? 2 : 1))) { value in
-                AxisValueLabel(format: days > 7 ? .dateTime.day().month(.abbreviated) : .dateTime.weekday(.abbreviated))
-                    .font(.system(size: 9))
-                    .foregroundStyle(Ink.faint)
-            }
-        }
-        .frame(height: height)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Tokens per day for the last \(days) days. Today: \(Fmt.tokens(data.last?.tokens ?? 0)).")
-    }
-}
-
-/// One window's recorded readings over the history (resets show as drops to zero).
+/// One window's recorded readings over the history (resets show as drops to zero), with the 80%
+/// warning as a named reference line and a crosshair readout on hover.
 struct LimitHistoryChart: View {
     let points: [UsagePoint]
     let kind: UsageWindow.Kind
     let now: Date
     var height: CGFloat = 150
+    @State private var hoverAt: Date?
 
     private struct Sample: Identifiable {
         let id: Int
@@ -220,27 +168,52 @@ struct LimitHistoryChart: View {
         let value: Double
     }
 
-    var body: some View {
-        let samples = points.enumerated().compactMap { i, p -> Sample? in
-            guard let v = p.value(kind) else { return nil }
+    private var samples: [Sample] {
+        let from = now.addingTimeInterval(-7 * 86400)
+        return points.enumerated().compactMap { i, p -> Sample? in
+            guard let v = p.value(kind), p.at >= from else { return nil }
             let reset = p.resetsAt(kind)
             // A reading taken after its window reset counts as an empty window.
             return Sample(id: i, at: p.at, value: (reset.map { p.at >= $0 } ?? false) ? 0 : v)
         }
+    }
+
+    var body: some View {
+        let samples = self.samples
         if samples.count < 2 {
             Text("History builds up as you use this account. Each Claude reply adds a reading.")
                 .font(TypeScale.meta)
                 .foregroundStyle(Ink.muted)
                 .frame(maxWidth: .infinity, minHeight: height)
         } else {
-            Chart(samples) { s in
-                LineMark(x: .value("Time", s.at), y: .value("Used", s.value))
-                    .foregroundStyle(Ink.data)
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-                    .interpolationMethod(.linear)
-                RuleMark(y: .value("Warning", HeadroomAdvisor.warningThreshold))
-                    .foregroundStyle(Ink.warning.opacity(0.5))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            let warn = HeadroomAdvisor.warningThreshold
+            let nearest = hoverAt.flatMap { t in samples.min { abs($0.at.timeIntervalSince(t)) < abs($1.at.timeIntervalSince(t)) } }
+            Chart {
+                RuleMark(y: .value("Warning", warn))
+                    .foregroundStyle(Ink.muted)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .annotation(position: .top, alignment: .leading, spacing: 2) {
+                        Text("Warning \(Fmt.percent(warn))").font(.system(size: 9, weight: .medium)).foregroundStyle(Ink.muted)
+                    }
+                ForEach(samples) { s in
+                    LineMark(x: .value("Time", s.at), y: .value("Used", s.value))
+                        .foregroundStyle(Ink.data)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .interpolationMethod(.linear)
+                }
+                if let nearest {
+                    RuleMark(x: .value("Time", nearest.at))
+                        .foregroundStyle(Ink.faint.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                        .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+                            readout(nearest)
+                        }
+                    PointMark(x: .value("Time", nearest.at), y: .value("Used", nearest.value))
+                        .symbol {
+                            Circle().fill(Ink.data).frame(width: 8, height: 8)
+                                .overlay(Circle().strokeBorder(Ink.sheet, lineWidth: 2).frame(width: 12, height: 12))
+                        }
+                }
             }
             .chartXScale(domain: now.addingTimeInterval(-7 * 86400)...now)
             .chartYScale(domain: 0...105)
@@ -257,44 +230,29 @@ struct LimitHistoryChart: View {
                     AxisValueLabel(format: .dateTime.weekday(.abbreviated)).font(.system(size: 9)).foregroundStyle(Ink.faint)
                 }
             }
-            .frame(height: height)
-        }
-    }
-}
-
-/// A ranked list where each row carries a thin proportional bar: grey, the top row in ink.
-struct BarList: View {
-    struct Row: Identifiable {
-        let id: String
-        let label: String
-        let detail: String?
-        let value: Int
-    }
-
-    let rows: [Row]
-
-    var body: some View {
-        let top = max(1, rows.map(\.value).max() ?? 1)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(row.label).font(TypeScale.body).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
-                        if let detail = row.detail {
-                            Text(detail).font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1).truncationMode(.middle)
+            .chartOverlay { proxy in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let p): hoverAt = proxy.value(atX: p.x, as: Date.self)
+                        case .ended: hoverAt = nil
                         }
-                        Spacer(minLength: 8)
-                        Text(Fmt.tokens(row.value)).font(TypeScale.body.monospacedDigit()).foregroundStyle(i == 0 ? Ink.text : Ink.muted)
                     }
-                    GeometryReader { geo in
-                        Capsule()
-                            .fill(i == 0 ? Ink.text : Ink.faint.opacity(0.45))
-                            .frame(width: max(2, geo.size.width * CGFloat(row.value) / CGFloat(top)), height: 2)
-                    }
-                    .frame(height: 2)
-                }
             }
+            .frame(height: height)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(kind == .fiveHour ? "Session" : "Weekly") limit over the last 7 days. Latest: \(Fmt.percent(samples.last?.value ?? 0)).")
         }
+    }
+
+    private func readout(_ s: Sample) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Fmt.moment(s.at, now: now)).font(TypeScale.meta).foregroundStyle(Ink.muted)
+            Text(Fmt.percent(s.value)).font(TypeScale.bodyStrong.monospacedDigit()).foregroundStyle(Ink.text)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(Ink.sheet, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Ink.border))
     }
 }
 
@@ -305,10 +263,10 @@ struct WeekStrip: View {
     var height: CGFloat = 28
 
     var body: some View {
-        let days = report.map { DailyTokensChart.series($0, days: 7, now: now) } ?? []
+        let days = Days.last(7, now: now).map { (date: $0, tokens: report?.byDay[Days.key($0)]?.total ?? 0) }
         let top = max(1, days.map(\.tokens).max() ?? 1)
         HStack(alignment: .bottom, spacing: 5) {
-            ForEach(Array(days.enumerated()), id: \.element.id) { i, d in
+            ForEach(Array(days.enumerated()), id: \.offset) { i, d in
                 VStack(spacing: 3) {
                     ZStack(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 1.5).fill(Ink.track).frame(height: height)

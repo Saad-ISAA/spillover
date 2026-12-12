@@ -2,6 +2,7 @@
   // The screen's question: which account has room, and is any of them about to run out?
   import { app } from "../lib/app.svelte";
   import { fmt, identityIndex, outlookSentence, outlookTag, toneVar, urgent, windowOf } from "../lib/fmt";
+  import { change, changeText, dayKey, lastDays, periods, rowTokens } from "../lib/series";
   import type { Account, Tone, WindowKind } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Monogram from "../components/Monogram.svelte";
@@ -10,11 +11,12 @@
   import MeterBar from "../components/MeterBar.svelte";
   import Segmented from "../components/Segmented.svelte";
   import SectionHeader from "../components/SectionHeader.svelte";
-  import Notice from "../components/Notice.svelte";
+  import StatTile from "../components/StatTile.svelte";
+  import ChartCard from "../components/ChartCard.svelte";
+  import StackedBars, { type StackSeries } from "../charts/StackedBars.svelte";
   import PaceChart from "../charts/PaceChart.svelte";
   import WeekStrip from "../charts/WeekStrip.svelte";
   import ResumePanel from "./ResumePanel.svelte";
-  import StatusDot from "../components/StatusDot.svelte";
 
   let chartKind = $state<WindowKind>("seven_day");
   const identity = (id: string) => identityIndex(app.accounts, id);
@@ -50,13 +52,59 @@
   const w = $derived(windowOf(focus, chartKind));
   const fc = $derived(w?.forecast);
   const dg = $derived(app.state?.delegate);
-  const dgTone = $derived<Tone>(!dg?.gatewayInstalled ? "warning" : dg.gatewayRunning ? "positive" : "negative");
-  const dgStatus = $derived(!dg?.gatewayInstalled ? "not installed" : dg.gatewayRunning ? "running" : "stopped");
+  const delegatesOn = $derived((dg?.providers.length ?? 0) > 0);
   const stale = $derived(app.staleSessions.length);
   const sessionsCount = $derived(app.state?.sessions.length ?? 0);
+
+  // The last 14 days, per account and summed, from the logs (`usage --days 14`).
+  const days = $derived(lastDays(app.now, 14));
+  const today = $derived(dayKey(app.now));
+  const perAccount = $derived(app.accounts.map((a) => {
+    const byDay = new Map((app.usage14[a.id]?.byDay ?? []).map((x) => [x.date, x.tokens]));
+    return days.map((d) => byDay.get(d) ?? 0);
+  }));
+  const claudeDaily = $derived(days.map((_, i) => perAccount.reduce((s, col) => s + col[i], 0)));
+  const usageLoaded = $derived(Object.keys(app.usage14).length > 0);
+  const week = $derived(periods(claudeDaily, 7));
+  const weekChange = $derived(change(week.current, week.previous));
+  const delegatedDaily = $derived.by(() => {
+    const byDay = new Map<string, number>();
+    for (const r of app.delegateRows ?? []) byDay.set(r.day, (byDay.get(r.day) ?? 0) + rowTokens(r));
+    return days.map((d) => byDay.get(d) ?? 0);
+  });
+
+  const series = $derived<StackSeries[]>([
+    ...app.accounts.map((a) => ({ id: a.id, label: a.name, color: `var(--chart-id${identity(a.id)})` })),
+    ...(delegatesOn ? [{ id: "delegated", label: "Delegated", color: "var(--delegated)", hatch: true }] : []),
+  ]);
+  const matrix = $derived(days.map((_, i) => [...perAccount.map((col) => col[i]), ...(delegatesOn ? [delegatedDaily[i]] : [])]));
+
+  function openDelegatedUsage() {
+    app.tabs.usage = "delegated";
+    app.section = "usage";
+  }
 </script>
 
 <Page title="Overview" {subtitle} tone={finding?.tone ?? "neutral"} dismiss={finding ? () => app.dismissFinding(finding.key) : undefined}>
+  <div class="kpis">
+    <StatTile label="Tokens today" loading={!usageLoaded} value={fmt.tokens(claudeDaily[claudeDaily.length - 1] ?? 0)}
+      sub="All Claude accounts" spark={claudeDaily.slice(-7)} />
+    <StatTile label="Tokens, 7 days" loading={!usageLoaded} value={fmt.tokens(week.current)}
+      delta={weekChange === undefined ? undefined : { change: weekChange, text: `${changeText(weekChange)} vs previous 7 days` }}
+      sub="across {fmt.plural(app.accounts.length, 'account')}" />
+    <StatTile label="Running now" value={String(sessionsCount)} title="Open Sessions" onclick={() => (app.section = "sessions")}
+      sub={stale > 0 ? `${fmt.plural(stale, "chat")} to move` : sessionsCount === 1 ? "Claude session" : "Claude sessions"}
+      subTone={stale > 0 ? "warning" : "neutral"} subIcon={stale > 0 ? "warning" : undefined} />
+    {#if delegatesOn && dg}
+      <StatTile label="Delegated, 7 days" value={fmt.tokens(dg.usage7Days.inputTokens + dg.usage7Days.outputTokens)} title="See delegated usage"
+        sub="{fmt.plural(dg.usage7Days.requests, 'request')} off your Claude limits" spark={dg.usageByDay.map((x) => x.tokens)}
+        onclick={openDelegatedUsage} />
+    {:else}
+      <StatTile label="Delegated, 7 days" value="Not set up" small sub="Run work on other models"
+        link={{ text: "Set up", onclick: () => (app.section = "delegates") }} />
+    {/if}
+  </div>
+
   <div class="faces" bind:clientWidth={facesWidth} style="grid-template-columns:repeat({columns}, minmax(190px, 1fr))">
     {#each app.accounts as a (a.id)}
       {@render face(a)}
@@ -111,46 +159,22 @@
             </div>
           {/each}
         </div>
-        <span class="t-meta c-faint">Ranked by each account's fullest limit. Assign new work to the top one.</span>
-      </div>
-      <div class="panel">
-        <SectionHeader title="Running now" large>
-          {#snippet trailing()}<button class="btn-link" onclick={() => (app.section = "sessions")}>View</button>{/snippet}
-        </SectionHeader>
-        <div class="row" style="align-items:baseline;gap:6px">
-          <span class="fig" style="font-size:26px;font-weight:600">{sessionsCount}</span>
-          <span class="t-body c-muted">{sessionsCount === 1 ? "Claude session" : "Claude sessions"}</span>
-        </div>
-        {#if stale > 0}
-          <Notice icon="cycle" tone="warning" text="{fmt.plural(stale, 'chat')} on an old account. Move it under Sessions." />
-        {:else if sessionsCount > 0}
-          <span class="t-meta c-muted">All on the account their folder is assigned to.</span>
-        {/if}
+        <span class="t-meta c-faint" style="margin-top:auto">Ranked by each account's fullest limit. Assign new work to the top one.</span>
       </div>
     </div>
   </div>
 
-  {#if dg && dg.providers.length > 0}
-    <div class="panel col" style="padding:16px;gap:12px">
-      <SectionHeader title="Delegates" large>
-        {#snippet trailing()}<button class="btn-quiet" onclick={() => (app.section = "delegates")}>Open</button>{/snippet}
-      </SectionHeader>
-      <div class="row" style="gap:24px;align-items:flex-start">
-        <div class="row" style="gap:6px;align-items:center"><StatusDot tone={dgTone} /><span class="t-body">Gateway {dgStatus}</span></div>
-        <div class="col" style="gap:1px"><span class="t-strong">{dg.usageToday.requests}</span><span class="t-meta c-faint">Requests today</span></div>
-        <div class="col" style="gap:1px"><span class="t-strong">{fmt.tokens(dg.usage7Days.inputTokens + dg.usage7Days.outputTokens)}</span><span class="t-meta c-faint">Tokens, 7 days</span></div>
-      </div>
-      <div style="height:1px;background:var(--rule)"></div>
-      <div class="row" style="gap:16px">
-        {#each dg.tiers as t (t.tier)}
-          <div class="col" style="gap:2px;flex:1;min-width:0">
-            <span class="t-meta c-muted">{t.title}</span>
-            <span class="t-body truncate">{t.currentModel ?? "Not set"}</span>
-          </div>
-        {/each}
-      </div>
-    </div>
-  {/if}
+  <ChartCard title="Where the tokens went, 14 days"
+    footnote={delegatesOn ? "Delegated tokens ran on other providers and did not count against Claude limits." : undefined}>
+    {#snippet trailing()}<button class="btn-link" onclick={() => (app.section = "usage")}>Usage</button>{/snippet}
+    {#if !usageLoaded}
+      <div class="empty t-body c-muted" style="min-height:200px">Reading session logs…</div>
+    {:else if matrix.every((col) => col.every((v) => v === 0))}
+      <div class="empty t-body c-muted" style="min-height:200px">No tokens in the last 14 days.</div>
+    {:else}
+      <StackedBars {days} {series} {matrix} {today} height={200} label="Tokens per day by account" />
+    {/if}
+  </ChartCard>
 
   <ResumePanel />
 </Page>
@@ -210,16 +234,18 @@
 {/snippet}
 
 <style>
-  .faces { display: grid; gap: 16px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .faces { display: grid; gap: 16px; align-items: stretch; }
   .face { position: relative; border: 0; padding: 0; background: transparent; text-align: left; border-radius: 10px; }
   .face-bg { position: absolute; inset: 0; border-radius: 10px; }
   .face:hover .face-bg { opacity: 0.6 !important; }
   .face-body { position: relative; padding: 14px; display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--border); border-radius: 10px; height: 100%; }
   .gauges { display: flex; }
   .gauge { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  .split { display: flex; gap: 16px; align-items: flex-start; }
+  .split { display: flex; gap: 16px; align-items: stretch; }
   .pace { flex: 1; }
   .side { width: 300px; flex: none; display: flex; flex-direction: column; gap: 16px; }
+  .side > :global(.panel) { flex: 1; }
   .facts { display: flex; background: var(--raised); border-radius: 8px; padding: 10px 0; }
   .fact { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 0 14px; white-space: nowrap; min-width: 0; }
   .vr { width: 1px; height: 30px; background: var(--border); align-self: center; }
