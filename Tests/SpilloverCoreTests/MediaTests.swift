@@ -456,6 +456,8 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(view.count, 2)
         XCTAssertTrue(view[0].url.contains("filename=out_001.png") && view[0].url.contains("subfolder=sub") && view[0].url.contains("type=output"))
         XCTAssertEqual(r.paths.count, 2)
+        let get = try XCTUnwrap(runner.calls.first { $0.args.contains("-o") }).args
+        XCTAssertEqual(get[get.firstIndex(of: "--proto")! + 1], "=http")
         XCTAssertFalse(runner.calls.contains { $0.stdin != nil })  // no key for ComfyUI
     }
 
@@ -532,6 +534,76 @@ final class MediaTests: XCTestCase {
         let offers = d.availableMedia()
         XCTAssertEqual(Set(offers.map(\.ref)), ["studio/image-pro", "studio/video-3", "comfy/draw"])
         XCTAssertEqual(Set(d.state().media.offered.map(\.ref)), ["studio/image-pro", "studio/video-3", "comfy/draw"])
+    }
+
+    // MARK: Addresses from answers
+
+    func testDownloadsOnlyFromSafeAddresses() throws {
+        XCTAssertEqual(Delegates.downloadProtocols("https://oss.example/a.png?sig=1", httpHost: nil), "=https")
+        XCTAssertEqual(Delegates.downloadProtocols("http://comfy.local:8188/view?filename=a.png", httpHost: "comfy.local"), "=http")
+        for bad in [
+            "http://oss.example/a.png", "http://elsewhere.example/view", "file:///etc/passwd", "ftp://oss.example/a.png",
+            "https://user:pw@oss.example/a.png", "-o/tmp/x", "", "gopher://x",
+        ] {
+            XCTAssertNil(Delegates.downloadProtocols(bad, httpHost: bad.contains("elsewhere") ? "comfy.local" : nil), bad)
+        }
+
+        let (box, d, runner, work) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        try studio(d)
+        try d.setMedia(.image, ["studio/image-pro"])
+        var answer = "file:///etc/passwd"
+        runner.handler = { _, args in
+            let c = Self.parse(args)
+            if c.url.contains("multimodal-generation") {
+                return Self.reply(200, ["output": ["choices": [["message": ["content": [["image": answer]]]]]]])
+            }
+            return Self.saved(c)
+        }
+        XCTAssertThrowsError(try d.generate(Delegates.MediaRequest(kind: .image, prompt: "x", directory: work.path))) { e in
+            XCTAssertTrue(e.localizedDescription.contains("does not download from"), e.localizedDescription)
+        }
+        XCTAssertFalse(runner.calls.contains { $0.args.contains("-o") })
+
+        answer = "https://oss.example/ok.png"
+        _ = try d.generate(Delegates.MediaRequest(kind: .image, prompt: "x", directory: work.path))
+        let get = try XCTUnwrap(runner.calls.last { $0.args.contains("-o") }).args
+        // The address is the value of --url, never a bare argument, and redirects stay https.
+        XCTAssertEqual(get.suffix(2), ["--url", "https://oss.example/ok.png"])
+        XCTAssertEqual(get[get.firstIndex(of: "--proto")! + 1], "=https")
+        XCTAssertEqual(get[get.firstIndex(of: "--proto-redir")! + 1], "=https")
+    }
+
+    func testServerAddressesAllowHttpOnlyOnLocalNetworks() {
+        for ok in [
+            "https://comfy.example.com", "http://localhost:8188", "http://127.0.0.1:8188", "http://[::1]:8188",
+            "http://10.1.2.3:8188", "http://172.16.0.5", "http://172.31.255.1", "http://192.168.1.20:8188",
+            "http://100.64.0.1", "http://100.127.9.9", "http://gpu.local:8188", "http://box.lan", "http://host.tail0.ts.net:8188",
+            "http://app.localhost",
+        ] {
+            XCTAssertTrue(Delegates.isServerAddress(ok), ok)
+        }
+        for bad in [
+            "http://comfy.example.com", "http://8.8.8.8", "http://172.32.0.1", "http://172.15.0.1", "http://100.128.0.1",
+            "http://100.63.0.1", "http://192.169.1.1", "http://local", "http://ts.net", "http://evil.ts.net.example.com",
+            "ftp://10.0.0.1", "http://10.0.0.1:8188/?q=1", "http://user@10.0.0.1",
+        ] {
+            XCTAssertFalse(Delegates.isServerAddress(bad), bad)
+        }
+    }
+
+    func testUnsafeComfyFileNamesAreSkipped() {
+        func item(_ name: String, _ sub: String = "") -> [String: Any] { ["filename": name, "subfolder": sub, "type": "output"] }
+        let history: [String: Any] = ["p": [
+            "status": ["status_str": "success", "completed": true],
+            "outputs": ["9": ["images": [
+                item("../evil.png"), item(".hidden.png"), item("a/b.png"), item("a\\b.png"), item("ok.png", "../up"),
+                item("ok.png", "/abs"), item("good.png", "run/1"),
+            ]]],
+        ]]
+        let files = Delegates.comfyOutputs(history, id: "p", kind: .image).files
+        XCTAssertEqual(files.map { $0["filename"] }, ["good.png"])
+        XCTAssertEqual(files.first?["subfolder"], "run/1")
     }
 
     // MARK: Instructions and usage

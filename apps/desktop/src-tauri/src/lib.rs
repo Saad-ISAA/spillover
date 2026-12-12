@@ -116,23 +116,79 @@ fn reveal(path: String) -> Result<(), String> {
     platform::reveal(&path)
 }
 
+/// The app's own folder for images and video it makes (Try it), under the home folder.
+const MEDIA_FOLDER: &str = "Pictures/Spillover";
+
+/// A file Spillover made: after resolving symlinks, inside a folder named `generated` (the
+/// command line's output folders) or inside the app's media folder. None for anything else.
+fn media_path(path: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    if !real.is_file() {
+        return None;
+    }
+    let in_generated = real.parent()?.ancestors().any(|a| a.file_name().is_some_and(|n| n == "generated"));
+    let in_media = home
+        .and_then(|h| std::fs::canonicalize(h.join(MEDIA_FOLDER)).ok())
+        .is_some_and(|m| real.starts_with(m));
+    (in_generated || in_media).then_some(real)
+}
+
+fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
 /// Opens a file Spillover made (an image or a video) in its default app.
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
-    platform::open(&path)
+    let real = media_path(&path, home_folder().as_deref()).ok_or("Only files Spillover made can be opened here.")?;
+    platform::open(&real.to_string_lossy())
 }
 
 /// A generated image as a data URL for its thumbnail; None for anything that is not a
-/// PNG, JPEG or WebP image under 20 MB.
+/// PNG, JPEG or WebP image under 20 MB that Spillover made.
 #[tauri::command]
 fn image_preview(path: String) -> Option<String> {
-    let p = std::path::Path::new(&path);
-    if std::fs::metadata(p).ok()?.len() > 20 << 20 {
+    let p = media_path(&path, home_folder().as_deref())?;
+    if std::fs::metadata(&p).ok()?.len() > 20 << 20 {
         return None;
     }
     match p.extension()?.to_str()?.to_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "webp" => platform::data_url(p),
+        "png" | "jpg" | "jpeg" | "webp" => platform::data_url(&p),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_path_takes_only_generated_and_media_folders() {
+        let root = std::env::temp_dir().join(format!("spillover-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let made = root.join("work/generated/a.png");
+        let tried = home.join(MEDIA_FOLDER).join("b.png");
+        let secret = root.join("work/secret.png");
+        for f in [&made, &tried, &secret] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        assert!(media_path(made.to_str().unwrap(), Some(&home)).is_some());
+        assert!(media_path(tried.to_str().unwrap(), Some(&home)).is_some());
+        assert!(media_path(secret.to_str().unwrap(), Some(&home)).is_none());
+        // A folder named generated is not itself a file Spillover made.
+        assert!(media_path(root.join("work/generated").to_str().unwrap(), Some(&home)).is_none());
+        // `..` and symlinks are resolved before the check.
+        let dotted = root.join("work/generated/../secret.png");
+        assert!(media_path(dotted.to_str().unwrap(), Some(&home)).is_none());
+        #[cfg(unix)]
+        {
+            let link = root.join("work/generated/link.png");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(media_path(link.to_str().unwrap(), Some(&home)).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

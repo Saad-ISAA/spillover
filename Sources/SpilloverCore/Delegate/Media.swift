@@ -659,7 +659,9 @@ extension Delegates {
                     URLQueryItem(name: "type", value: f["type"] ?? "output"),
                 ]
                 let ext = (f["filename"]! as NSString).pathExtension.lowercased()
-                paths.append(try download(q.string!, to: targets.next(ext: ext.isEmpty ? (req.kind == .image ? "png" : "mp4") : ext), deadline: deadline.addingTimeInterval(120)))
+                paths.append(try download(
+                    q.string!, to: targets.next(ext: ext.isEmpty ? (req.kind == .image ? "png" : "mp4") : ext),
+                    deadline: deadline.addingTimeInterval(120), httpHost: URLComponents(string: p.baseURL)?.host))
             }
         }
         return paths
@@ -699,7 +701,8 @@ extension Delegates {
         for node in outputs.keys.sorted(by: { (Int($0) ?? 0, $0) < (Int($1) ?? 0, $1) }) {
             for (_, list) in (outputs[node] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
                 for item in list as? [[String: Any]] ?? [] {
-                    guard let name = item["filename"] as? String,
+                    guard let name = item["filename"] as? String, isSafeFileName(name),
+                        isSafeSubfolder(item["subfolder"] as? String ?? ""),
                         kind.extensions.contains((name as NSString).pathExtension.lowercased())
                     else { continue }
                     files.append(["filename": name, "subfolder": item["subfolder"] as? String ?? "", "type": item["type"] as? String ?? "output"])
@@ -1007,10 +1010,21 @@ extension Delegates {
         return HTTPReply(status: Int(text[text.index(after: nl)...]) ?? 0, body: String(text[..<nl]))
     }
 
-    func download(_ url: String, to file: URL, deadline: Date) throws -> String {
+    /// Downloads a result. The address comes from a provider's answer, so it must be https, or
+    /// http only on the ComfyUI server's own host (`httpHost`); redirects must stay https.
+    func download(_ url: String, to file: URL, deadline: Date, httpHost: String? = nil) throws -> String {
         guard let curl = tool("curl") else { throw MediaError("curl was not found.") }
+        guard let proto = Self.downloadProtocols(url, httpHost: httpHost) else {
+            throw MediaError("The provider answered with an address Spillover does not download from.", retry: true, broken: true)
+        }
         let timeout = max(30, deadline.timeIntervalSinceNow)
-        let r = runner.run(curl, ["-sS", "-f", "-L", "-m", String(Int(timeout)), "-o", file.path, url], env: nil, timeout: timeout + 10)
+        let r = runner.run(
+            curl,
+            [
+                "-sS", "-f", "-L", "--proto", proto, "--proto-redir", "=https", "-m", String(Int(timeout)), "-o", file.path,
+                "--url", url,
+            ],
+            env: nil, timeout: timeout + 10)
         guard r.succeeded else {
             try? FileManager.default.removeItem(at: file)
             throw MediaError("Could not download the result: \(hide(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)))", retry: true)
@@ -1037,9 +1051,49 @@ extension Delegates {
         s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s
     }
 
-    /// An http(s) server address (http allowed: ComfyUI servers sit on local networks).
+    /// curl's `--proto` for a result's address, or nil when it is not one to download: https
+    /// anywhere, http only on `httpHost` (the ComfyUI server's host).
+    static func downloadProtocols(_ url: String, httpHost: String?) -> String? {
+        guard let u = URLComponents(string: url), let host = u.host?.lowercased(), !host.isEmpty, u.user == nil, u.password == nil
+        else { return nil }
+        switch u.scheme?.lowercased() {
+        case "https": return "=https"
+        case "http" where httpHost.map({ $0.lowercased() == host }) ?? false: return "=http"
+        default: return nil
+        }
+    }
+
+    /// A ComfyUI server address: https, or plain http on this machine, a private network
+    /// (10/8, 172.16/12, 192.168/16), a tailnet (100.64/10) or a local name (.local, .lan, .ts.net).
     static func isServerAddress(_ s: String) -> Bool {
-        guard let u = URLComponents(string: s), let host = u.host, !host.isEmpty, u.query == nil, u.user == nil else { return false }
-        return u.scheme == "https" || u.scheme == "http"
+        guard let u = URLComponents(string: s), let raw = u.host, !raw.isEmpty, u.query == nil, u.user == nil else { return false }
+        switch u.scheme?.lowercased() {
+        case "https": return true
+        case "http": return isLocalHost(raw)
+        default: return false
+        }
+    }
+
+    static func isLocalHost(_ raw: String) -> Bool {
+        let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host == "::1" { return true }
+        for suffix in [".localhost", ".local", ".lan", ".ts.net"] where host.hasSuffix(suffix) && host.count > suffix.count {
+            return true
+        }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ $0 != nil && (0...255).contains($0!) }) else { return false }
+        let (a, b) = (parts[0]!, parts[1]!)
+        return a == 127 || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+            || (a == 100 && (64...127).contains(b))
+    }
+
+    /// A file name from a server's answer: no folders, no leading dot.
+    static func isSafeFileName(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+
+    /// A subfolder from a server's answer: relative, without `..` or dot-led parts.
+    static func isSafeSubfolder(_ sub: String) -> Bool {
+        sub.isEmpty || (!sub.hasPrefix("/") && !sub.contains("\\") && sub.split(separator: "/").allSatisfy { isSafeFileName(String($0)) })
     }
 }
