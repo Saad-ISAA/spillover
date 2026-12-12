@@ -87,17 +87,68 @@ public struct LocalUsageScanner {
         let dir = URL(fileURLWithPath: profile.configDir ?? env.paths.defaultClaudeDir.path)
             .appendingPathComponent("projects", isDirectory: true)
         var report = UsageReport()
-        var seen = Set<String>()
         let fm = FileManager.default
         guard
             let walker = fm.enumerator(
-                at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])
+                at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
         else { return report }
+        // Which logs to read: those touched since `since`.
+        var files: [(path: String, size: Int, modified: Double)] = []
         for case let url as URL in walker where url.pathExtension == "jsonl" {
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-            if let modified = values?.contentModificationDate, modified < since { continue }
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
-            Self.accumulate(data: data, since: since, seen: &seen, into: &report)
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = values?.contentModificationDate ?? Date()
+            if modified < since { continue }
+            files.append((url.path, values?.fileSize ?? 0, modified.timeIntervalSince1970))
+        }
+        // The index keeps each log's usage lines, so a later scan reads only what was added since.
+        let indexURL = Self.indexURL(root: env.paths.root, logs: dir)
+        var index = Self.loadIndex(indexURL)
+        var changed = false
+        let lock = NSLock()
+        var updates: [String: IndexedFile] = [:]
+        DispatchQueue.concurrentPerform(iterations: files.count) { i in
+            let f = files[i]
+            let old = index.files[f.path]
+            if let old, old.size == f.size, old.modified == f.modified { return }
+            guard let handle = FileHandle(forReadingAtPath: f.path) else { return }
+            defer { try? handle.close() }
+            // A log that only grew is read from where the last scan stopped; anything else, from the start.
+            var entry = IndexedFile(size: f.size, modified: f.modified, offset: 0, records: [])
+            if let old, f.size >= old.size, old.offset <= f.size {
+                entry.offset = old.offset
+                entry.records = old.records
+            }
+            try? handle.seek(toOffset: UInt64(entry.offset))
+            guard let data = try? handle.readToEnd() else { return }
+            let (records, consumed) = Self.extract(data: data)
+            entry.records += records
+            entry.offset += consumed
+            lock.lock()
+            updates[f.path] = entry
+            lock.unlock()
+        }
+        if !updates.isEmpty {
+            for (k, v) in updates { index.files[k] = v }
+            changed = true
+        }
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.timeZone = TimeZone(identifier: "UTC")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        var seen = Set<String>()
+        let cutoff = since.timeIntervalSince1970
+        for f in files {
+            guard let entry = index.files[f.path] else { continue }
+            for r in entry.records {
+                if let ts = r.ts, ts < cutoff { continue }
+                if let id = r.id { guard seen.insert(id).inserted else { continue } }
+                Self.add(r, day: r.ts.map { dayFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "unknown", into: &report)
+            }
+        }
+        if changed {
+            // Logs that no longer exist leave the index.
+            index.files = index.files.filter { fm.fileExists(atPath: $0.key) }
+            Self.saveIndex(index, to: indexURL)
         }
         if let prices {
             report.pricedCostUSD = 0
@@ -110,6 +161,97 @@ public struct LocalUsageScanner {
             }
         }
         return report
+    }
+
+    /// One assistant message's counters, as kept in the index. No message content.
+    struct Record: Codable, Equatable {
+        var id: String?
+        var ts: Double?
+        var model: String
+        var cwd: String
+        var i: Int, o: Int, cw: Int, cr: Int
+    }
+
+    struct IndexedFile: Codable {
+        var size: Int
+        var modified: Double
+        /// Bytes read so far: up to the end of the last whole line.
+        var offset: Int
+        var records: [Record]
+    }
+
+    struct Index: Codable {
+        var version = 1
+        var files: [String: IndexedFile] = [:]
+    }
+
+    static func indexURL(root: URL, logs: URL) -> URL {
+        // One index per log folder, named by a stable hash of its path.
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in logs.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+        return root.appendingPathComponent("cache", isDirectory: true)
+            .appendingPathComponent("usage-\(String(h, radix: 16)).json")
+    }
+
+    static func loadIndex(_ url: URL) -> Index {
+        guard let data = try? Data(contentsOf: url), let index = try? JSONDecoder().decode(Index.self, from: data),
+            index.version == 1
+        else { return Index() }
+        return index
+    }
+
+    static func saveIndex(_ index: Index, to url: URL) {
+        guard let data = try? JSONEncoder().encode(index) else { return }
+        try? SafeFS.ensureDir(url.deletingLastPathComponent())
+        try? SafeFS.writeAtomic(data, to: url)
+    }
+
+    static func add(_ r: Record, day: String, into report: inout UsageReport) {
+        var t = TokenTotals()
+        t.input = r.i
+        t.output = r.o
+        t.cacheCreation = r.cw
+        t.cacheRead = r.cr
+        t.messages = 1
+        report.total.add(t)
+        report.byModel[r.model, default: TokenTotals()].add(t)
+        report.byProject[r.cwd, default: TokenTotals()].add(t)
+        report.byDay[day, default: TokenTotals()].add(t)
+    }
+
+    /// The usage records in `data`, and how many bytes were whole lines (a partly written last
+    /// line is left for the next scan).
+    static func extract(data: Data) -> (records: [Record], consumed: Int) {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        var records: [Record] = []
+        var consumed = 0
+        var lineStart = data.startIndex
+        while lineStart < data.endIndex {
+            guard let lineEnd = data[lineStart...].firstIndex(of: 0x0A) else { break }
+            let line = data[lineStart..<lineEnd]
+            lineStart = data.index(after: lineEnd)
+            consumed = lineStart - data.startIndex
+            guard line.range(of: usageMarker) != nil,
+                let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                let message = obj["message"] as? [String: Any],
+                let usage = message["usage"] as? [String: Any]
+            else { continue }
+            let r = Record(
+                id: message["id"] as? String,
+                ts: (obj["timestamp"] as? String).flatMap { iso.date(from: $0) ?? isoPlain.date(from: $0) }?
+                    .timeIntervalSince1970,
+                model: (message["model"] as? String) ?? "unknown",
+                cwd: (obj["cwd"] as? String) ?? "unknown",
+                i: (usage["input_tokens"] as? NSNumber)?.intValue ?? 0,
+                o: (usage["output_tokens"] as? NSNumber)?.intValue ?? 0,
+                cw: (usage["cache_creation_input_tokens"] as? NSNumber)?.intValue ?? 0,
+                cr: (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0)
+            if r.i + r.o + r.cw + r.cr == 0 { continue }
+            records.append(r)
+        }
+        return (records, consumed)
     }
 
     static let usageMarker = Data("\"usage\"".utf8)

@@ -152,6 +152,29 @@ final class LocalUsageScannerTests: XCTestCase {
         XCTAssertEqual(report.pricedCostUSD, 18, accuracy: 0.0001)
         XCTAssertEqual(report.unpricedModels, ["other"])
     }
+
+    func testTheIndexReadsOnlyWhatALogAddedAndStartsOverWhenItIsRewritten() throws {
+        let box = try Sandbox()
+        let work = try ProfileStore(env: box.env).create(displayName: "work")
+        func line(_ id: String, _ n: Int) -> String {
+            #"{"timestamp":"2099-01-01T00:00:00Z","message":{"id":"\#(id)","model":"m","usage":{"input_tokens":\#(n)}}}"#
+        }
+        let path = ".spillover/profiles/work/projects/-p/s.jsonl"
+        let scanner = LocalUsageScanner(env: box.env)
+        try box.write(path, line("a", 1) + "\n" + line("b", 2) + "\n" + #"{"timestamp":"2099"#)  // last line half written
+        XCTAssertEqual(scanner.scan(profile: work, since: .distantPast).total.input, 3)
+        XCTAssertEqual(scanner.scan(profile: work, since: .distantPast).total.input, 3, "a second scan uses the index")
+        let cache = box.home.appendingPathComponent(".spillover/cache")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cache.path).count, 1)
+        // The half-written line is finished and another is added: both are counted once.
+        try box.write(path, line("a", 1) + "\n" + line("b", 2) + "\n" + line("c", 4) + "\n" + line("d", 8) + "\n")
+        XCTAssertEqual(scanner.scan(profile: work, since: .distantPast).total.input, 15)
+        // A shorter, rewritten log is read again from the start.
+        try box.write(path, line("e", 16) + "\n")
+        let report = scanner.scan(profile: work, since: .distantPast)
+        XCTAssertEqual(report.total.input, 16)
+        XCTAssertEqual(report.total.messages, 1)
+    }
 }
 
 final class HeadroomAdvisorTests: XCTestCase {
