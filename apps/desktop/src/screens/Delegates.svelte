@@ -48,7 +48,7 @@
     }
   }
 
-  // Checks every tier model, which takes about a round trip each, and shows the count in the tile.
+  // Checks every model the gateway serves (several at once) and shows the count in the tile.
   let checking = $state(false);
   async function checkModels(silent = false) {
     if (checking) return;
@@ -321,7 +321,7 @@
     <StatTile label="Gateway" value={busy || gatewayWord} small sub="Port {d?.port ?? 4000} · {lastCheckLine}"
       subTone={checkResult === "Check failed" ? "negative" : "neutral"} />
     <StatTile label="Working models" value={routed.length ? `${routed.length - failing.length} of ${routed.length}` : "None"}
-      sub={failing.length ? `Failing: ${fmt.list(failing)}` : checked.length < routed.length ? `${routed.length - checked.length} not checked yet` : routed.length ? "All answering" : "Add models to a tier"}
+      sub={checking ? "Checking every model…" : failing.length ? `Failing: ${fmt.list(failing)}` : checked.length < routed.length ? `${routed.length - checked.length} not checked yet` : routed.length ? "All answering" : "Add models to a tier"}
       subTone={failing.length ? "negative" : "neutral"} subIcon={failing.length ? "failure" : undefined} title={failing.join(", ")} />
     <StatTile label="Requests today" value={String(d?.usageToday.requests ?? 0)}
       sub={d?.usageToday.failures ? `${d.usageToday.failures} failed` : undefined} subTone={d?.usageToday.failures ? "negative" : "neutral"}

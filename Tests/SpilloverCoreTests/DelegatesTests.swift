@@ -712,7 +712,8 @@ final class DelegatesTests: XCTestCase {
         XCTAssertEqual(d.model(for: .quick), "alpha-2")
         XCTAssertEqual(d.candidates(for: .quick), ["alpha-2", "alpha-1"], "a failing model is tried last")
         XCTAssertTrue(box.read(d.claudeMd).contains("(alpha-2)"), "the block follows what works")
-        XCTAssertEqual(d.state().modelHealth.map(\.model), ["alpha-1", "alpha-2"])
+        XCTAssertNotNil(found["auto-pick"], "a model no tier uses is checked too")
+        XCTAssertEqual(d.state().modelHealth.map(\.model), ["alpha-1", "alpha-2", "auto-pick"])
     }
 
     func testARunMovesOnWhenItsModelStopsAnswering() throws {

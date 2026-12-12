@@ -143,7 +143,8 @@ struct DelegatesView: View {
                 tone: gatewayTone, icon: "circle.fill", tintsValue: false, compact: true)
             StatTile(
                 label: "Working models", value: state == nil ? nil : (models.isEmpty ? "None" : "\(working.count) of \(models.count)"),
-                sub: !failing.isEmpty ? "\(Fmt.list(failing)) not answering"
+                sub: checking && checkingModel == nil ? "Checking \(models.count) models…"
+                    : !failing.isEmpty ? "\(Fmt.list(failing)) not answering"
                     : (unchecked > 0 ? "\(unchecked) not checked yet" : (models.isEmpty ? "add a provider first" : "all answering")),
                 subTone: failing.isEmpty ? .neutral : .negative, subIcon: failing.isEmpty ? nil : "exclamationmark.triangle.fill")
             StatTile(
@@ -159,7 +160,7 @@ struct DelegatesView: View {
         }
     }
 
-    /// Checks every tier model (about a round trip each) off the main thread, then reads the state.
+    /// Checks every model the gateway serves (six at a time) off the main thread, then reads the state.
     private func check(_ only: [String]? = nil, silent: Bool = false) {
         guard !checking else { return }
         checking = true

@@ -790,9 +790,21 @@ public struct Delegates {
     @discardableResult
     public func checkModels(_ models: [String]? = nil) -> [String: ModelHealth] {
         let config = load()
-        let list = models ?? Self.unique(Tier.allCases.flatMap { config.route($0).models + config.route($0).nightModels })
+        // With no list, every model the gateway serves: the tiers' models first, then the rest.
+        let list = models ?? Self.unique(
+            Tier.allCases.flatMap { config.route($0).models + config.route($0).nightModels } + config.models)
+        // A probe can take up to a minute, so up to six run at once.
+        let lock = NSLock()
         var found: [String: ModelHealth] = [:]
-        for m in list { found[m] = probe(m) }
+        let slots = DispatchSemaphore(value: 6)
+        DispatchQueue.concurrentPerform(iterations: list.count) { i in
+            slots.wait()
+            defer { slots.signal() }
+            let h = probe(list[i])
+            lock.lock()
+            found[list[i]] = h
+            lock.unlock()
+        }
         record(found)
         return found
     }
