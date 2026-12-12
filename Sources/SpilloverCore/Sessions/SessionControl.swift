@@ -37,6 +37,14 @@ public enum SessionControl {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
+    /// Asks a helper Spillover started itself (the delegates' gateway) to stop: SIGTERM, or
+    /// SIGKILL with `force`. True when the signal was sent.
+    @discardableResult
+    static func stopHelper(_ pid: Int32, force: Bool = false) -> Bool {
+        guard pid > 1 else { return false }
+        return kill(pid, force ? SIGKILL : SIGTERM) == 0
+    }
+
     /// Lets a process that was stopped for touching the terminal before it owned it carry on.
     static func wake(_ pid: Int32) {
         _ = kill(pid, SIGCONT)

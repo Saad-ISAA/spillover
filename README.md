@@ -115,6 +115,15 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 - Finds servers already set up in any account or folder and moves them in under the name you pick.
 - Copy token entries to your other machine with `spillover mcp export | ssh <machine> spillover mcp import`.
 
+### Delegates
+
+- Hand bounded work (a first-pass review, a sweep through a big tree, drafting tests) to models on **other providers**, such as Alibaba Cloud Model Studio, so it doesn't use up your Claude limits.
+- A headless Claude Code agent runs the task through a local, pinned [LiteLLM](https://github.com/BerriAI/litellm) gateway on `127.0.0.1`; it is read-only unless you allow edits or shell commands.
+- Provider keys stay in an owner-only file; the agent gets only a shell environment and a local gateway key.
+- A default model, and an optional cheaper one for a night window.
+- One switch adds a short block to Claude's global instructions so every account knows it can delegate.
+- Token use per model, and a way to take in an existing LiteLLM gateway folder.
+
 ### Herdr terminals
 
 - Reaches Claude chats running in Herdr terminals, on macOS and Linux.
@@ -130,7 +139,6 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 
 ### On the roadmap
 
-- **Delegates**: hand bounded work to models on other providers (such as Alibaba Cloud Model Studio), with an optional block in Claude's global instructions so subagents use them.
 - Start new chats on another provider when every Claude account is full.
 - Codex and other coding tools.
 
@@ -281,6 +289,7 @@ spillover sessions                   # running chats and their accounts
 spillover stopped                    # chats stopped by a limit, and when each resumes
 spillover mcp list                   # MCP servers given to every account
 spillover mcp folder ~/Code/app      # which MCP servers chats in that folder get
+spillover delegate "summarise src/"  # run a task on another provider's model
 spillover doctor                     # read-only health checks
 spillover help                       # everything else
 ```

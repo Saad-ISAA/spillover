@@ -1,7 +1,7 @@
 import Foundation
 import SpilloverCore
 
-let version = "0.1.22"
+let version = "0.1.23"
 
 // Declared before `help`: top-level values here are set up in order.
 #if os(Linux)
@@ -37,6 +37,19 @@ let help = """
       spillover mcp login <name> [--device-code]  Sign it in (once, for every account)
       spillover mcp logout <name>             Forget its sign-in
       spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)
+      spillover delegate "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
+                                              Run a headless agent on another provider's model
+                                              (read-only unless -w Edit/Write, -x Bash)
+      spillover delegate gateway start|stop|restart|status|check|logs|install
+      spillover delegate providers [--json]   Providers, models, which have a key
+      spillover delegate provider add <name> <openai|anthropic> <url> --models a,b
+      spillover delegate provider add <name> --preset model-studio --models a,b
+      spillover delegate provider models|remove <name> ...
+      spillover delegate key <provider>       Save its key (read from stdin; never shown)
+      spillover delegate default <model> [--night <model>|none] [--window 17:00-03:00]
+      spillover delegate usage [--json] [--since YYYY-MM-DD]
+      spillover delegate import <folder>      Take in an existing LiteLLM gateway folder
+      spillover delegate instructions on|off  Let Claude delegate (a block in ~/.claude/CLAUDE.md)
       spillover profile create <name>         New isolated profile (then log in)
       spillover profile adopt <name> <dir>    Register an existing Claude config dir
       spillover profile login <id> [--terminal]
@@ -118,6 +131,8 @@ do {
         commands.statusline()
     case "mcp":
         try commands.mcp(args)
+    case "delegate":
+        try commands.delegate(Array(CommandLine.arguments.dropFirst(2)), args)
     case "doctor":
         if args.flag("json") { try commands.doctorJSON(args) } else { commands.doctor(args) }
     case "log":

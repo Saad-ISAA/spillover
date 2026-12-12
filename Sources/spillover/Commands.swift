@@ -78,6 +78,9 @@ struct Commands {
         let rcConnected = shim.defaultRCFiles().contains(where: RCFile.hasBlock(at:))
         Out.line("  Launcher: \(shim.isLauncherInstalled ? "installed" : "not installed")")
         Out.line("  Terminals: \(rcConnected ? "connected" : "not connected")")
+        let delegates = Delegates(env: env)
+        let models = delegates.config().models.count
+        Out.line("  Delegates: \(models) model(s), Let Claude delegate \(delegates.instructionsOn ? "on" : "off")")
     }
 
     private func describe(_ status: InstallStatus) -> String {
@@ -192,6 +195,244 @@ struct Commands {
             Out.line("Removed. It's no longer given to chats.")
         default:
             throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|folder|everywhere|export|import")
+        }
+    }
+
+    // MARK: delegate
+
+    /// `raw` is everything after `delegate`, for the getopts-style run options (-d -m -w -x -T -t).
+    func delegate(_ raw: [String], _ args: Args) throws {
+        let delegates = Delegates(env: env)
+        let admin = ["gateway", "providers", "provider", "key", "default", "usage", "import", "instructions"]
+        if let first = raw.first, admin.contains(first) {
+            try delegateAdmin(first, args, delegates)
+            return
+        }
+        let usage = "spillover delegate \"<task>\" [-d DIR] [-m MODEL] [-w] [-x] [-T TOOLS] [-t SECS]"
+        var request = Delegates.Request(task: "", directory: FileManager.default.currentDirectoryPath)
+        var words: [String] = []
+        var i = 0
+        func value() throws -> String {
+            i += 1
+            guard i < raw.count else { throw CLIError.usage(usage) }
+            return raw[i]
+        }
+        while i < raw.count {
+            switch raw[i] {
+            case "-d", "--dir": request.directory = try value()
+            case "-m", "--model": request.model = try value()
+            case "-w", "--write": request.write = true
+            case "-x", "--bash": request.bash = true
+            case "-T", "--tools": request.tools = try value()
+            case "-t", "--timeout":
+                guard let secs = TimeInterval(try value()), secs > 0 else { throw CLIError.usage(usage) }
+                request.timeout = secs
+            case "--":
+                words += raw[(i + 1)...]
+                i = raw.count
+            case let other where other.hasPrefix("-") && other.count > 1:
+                throw CLIError.usage("Unknown option '\(other)'.\n\(usage)")
+            case let word:
+                words.append(word)
+            }
+            i += 1
+        }
+        request.task = words.joined(separator: " ")
+        guard !request.task.trimmingCharacters(in: .whitespaces).isEmpty else { throw CLIError.usage(usage) }
+        let result = try delegates.delegate(request)
+        FileHandle.standardOutput.write(Data(result.stdout.utf8))
+        if !result.stderr.isEmpty { Out.err(result.stderr.trimmingCharacters(in: .newlines)) }
+        if result.timedOut { throw CLIError.failed("The agent did not finish within \(Int(request.timeout))s.") }
+        if result.status != 0 { exit(result.status) }
+    }
+
+    private func delegateAdmin(_ sub: String, _ args: Args, _ d: Delegates) throws {
+        let list = { (o: String) in
+            (args.option(o) ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        switch sub {
+        case "gateway":
+            try delegateGateway(args, d)
+        case "providers":
+            let config = d.config()
+            if args.flag("json") {
+                struct Listing: Encodable {
+                    let providers: [Delegates.ProviderStatus]
+                    let presets: [Delegates.Preset]
+                    let defaultModel: String?
+                    let nightModel: String?
+                    let nightStart: String
+                    let nightEnd: String
+                    let currentModel: String?
+                }
+                try Out.json(
+                    Listing(
+                        providers: d.providers(), presets: Delegates.presets, defaultModel: config.defaultModel,
+                        nightModel: config.nightModel, nightStart: config.nightStart, nightEnd: config.nightEnd,
+                        currentModel: d.currentModel()))
+                return
+            }
+            let providers = d.providers()
+            if providers.isEmpty {
+                Out.line("No providers yet. Add one:")
+                Out.line("  spillover delegate provider add <name> openai|anthropic <url> --models a,b")
+                for p in Delegates.presets {
+                    Out.line("  spillover delegate provider add <name> --preset \(p.id) --models a,b   (\(p.title))")
+                }
+                Out.line("Or take in an existing LiteLLM gateway folder: spillover delegate import [<path>]")
+                return
+            }
+            Out.table([["NAME", "KIND", "KEY", "ADDRESS", "MODELS"]]
+                + providers.map { [$0.name, $0.kind.rawValue, $0.hasKey ? "set" : "missing", $0.baseURL, $0.models.joined(separator: ", ")] })
+            Out.line()
+            Out.line("Default model: \(config.defaultModel ?? "none")"
+                + (config.nightModel.map { "; \(config.nightStart)-\(config.nightEnd): \($0)" } ?? ""))
+            Out.line("Now: \(d.currentModel() ?? "none")")
+        case "provider":
+            let action = args.positional(2)
+            guard let name = args.positional(3) else {
+                throw CLIError.usage(
+                    "spillover delegate provider add <name> <openai|anthropic> <url> --models a,b\n"
+                        + "spillover delegate provider add <name> --preset <id> --models a,b\n"
+                        + "spillover delegate provider models <name> a,b\n"
+                        + "spillover delegate provider remove <name>")
+            }
+            switch action {
+            case "add":
+                var kind: Delegates.Kind
+                var url: String
+                if let id = args.option("preset") {
+                    guard let p = Delegates.presets.first(where: { $0.id == id }) else {
+                        throw CLIError.usage("Presets: " + Delegates.presets.map(\.id).joined(separator: ", "))
+                    }
+                    (kind, url) = (p.kind, p.baseURL)
+                } else {
+                    guard let k = args.positional(4).flatMap(Delegates.Kind.init(rawValue:)), let u = args.positional(5) else {
+                        throw CLIError.usage("spillover delegate provider add <name> <openai|anthropic> <url> --models a,b")
+                    }
+                    (kind, url) = (k, u)
+                }
+                try d.addProvider(name: name, kind: kind, baseURL: url, models: list("models"))
+                Out.line("Added '\(name)'. Next: spillover delegate key \(name)   (the key is read from standard input)")
+            case "models":
+                let models = args.positional(4).map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } } ?? list("models")
+                try d.setModels(name, models.filter { !$0.isEmpty })
+                Out.line("'\(name)' serves: " + (models.isEmpty ? "nothing" : models.joined(separator: ", ")))
+            case "remove":
+                try d.removeProvider(name)
+                Out.line("Removed '\(name)' and its key.")
+            default:
+                throw CLIError.usage("spillover delegate provider add|models|remove <name> ...")
+            }
+            if d.gatewayStatus().running { Out.line("Restart the gateway to use it: spillover delegate gateway restart") }
+        case "key":
+            guard let provider = args.positional(2) else { throw CLIError.usage("spillover delegate key <provider>   (key on standard input)") }
+            var key = ""
+            if isatty(STDIN_FILENO) == 1 {
+                // Typed by hand: not echoed.
+                if let typed = getpass("Key for \(provider): ") { key = String(cString: typed) }
+            } else {
+                key = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            }
+            key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { throw CLIError.usage("No key given. Pipe it in: spillover delegate key \(provider) < file") }
+            try d.setKey(provider, key: key)
+            Out.line("Saved the key for '\(provider)' (owner-only file; never shown).")
+            if d.gatewayStatus().running { Out.line("Restart the gateway to use it: spillover delegate gateway restart") }
+        case "default":
+            guard let model = args.positional(2) else {
+                throw CLIError.usage("spillover delegate default <model> [--night <model>|none] [--window 17:00-03:00]")
+            }
+            let night = args.option("night")
+            var start: String?, end: String?
+            if let w = args.option("window") {
+                let parts = w.split(separator: "-").map(String.init)
+                guard parts.count == 2 else { throw CLIError.usage("--window takes a range like 17:00-03:00") }
+                (start, end) = (parts[0], parts[1])
+            }
+            try d.setDefault(model, night: night == "none" ? nil : night, clearNight: night == "none", nightStart: start, nightEnd: end)
+            let c = d.config()
+            Out.line("Default model: \(c.defaultModel ?? model)" + (c.nightModel.map { "; \(c.nightStart)-\(c.nightEnd): \($0)" } ?? ""))
+        case "usage":
+            let rows = d.usage(since: args.option("since"))
+            if args.flag("json") {
+                try Out.json(rows)
+                return
+            }
+            guard !rows.isEmpty else {
+                Out.line("No delegated requests yet.")
+                return
+            }
+            Out.table([["DAY", "MODEL", "CALLS", "FAILED", "IN", "OUT"]]
+                + rows.map { [$0.day, $0.model, "\($0.requests)", "\($0.failures)", Out.tokens($0.inputTokens), Out.tokens($0.outputTokens)] })
+            let calls = rows.reduce(0) { $0 + $1.requests }
+            let tokens = rows.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
+            Out.line("\n\(calls) calls, \(Out.tokens(tokens)) tokens served off the Claude subscription.")
+        case "import":
+            guard let folder = args.positional(2) else {
+                throw CLIError.usage("spillover delegate import <folder>  (a folder with litellm.yaml and .env)")
+            }
+            let r = try d.importExisting(from: URL(fileURLWithPath: absolute(folder), isDirectory: true))
+            Out.line("Took in \(r.providers.count) provider(s) with \(r.models) model(s): " + r.providers.joined(separator: ", "))
+            Out.line(r.keys.isEmpty ? "No keys were found to copy." : "Copied the keys for: " + r.keys.joined(separator: ", "))
+            Out.line("The source folder was left as it was.")
+        case "instructions":
+            switch args.positional(2) {
+            case "on":
+                Out.line(try d.enableInstructions()
+                    ? "Claude now knows it can delegate (block added to ~/.claude/CLAUDE.md; any earlier version is backed up in ~/.spillover/backups)."
+                    : "Already on.")
+            case "off":
+                Out.line(try d.disableInstructions() ? "Removed the delegate block from ~/.claude/CLAUDE.md." : "Already off.")
+            case nil, "status":
+                Out.line(d.instructionsOn ? "on" : "off")
+            default:
+                throw CLIError.usage("spillover delegate instructions on|off")
+            }
+        default:
+            throw CLIError.usage("spillover delegate gateway|providers|provider|key|default|usage|import|instructions")
+        }
+    }
+
+    private func delegateGateway(_ args: Args, _ d: Delegates) throws {
+        let port = Delegates.port
+        func start() throws {
+            if !d.isInstalled {
+                Out.line("Installing LiteLLM \(d.config().litellmVersion) into ~/.spillover/delegate/venv (once; a few minutes)...")
+                try d.installGateway()
+            }
+            Out.line(try d.startGateway() == nil ? "Gateway already up on 127.0.0.1:\(port)." : "Gateway up on 127.0.0.1:\(port).")
+        }
+        switch args.positional(2) ?? "status" {
+        case "install":
+            try d.installGateway()
+            Out.line("LiteLLM \(d.config().litellmVersion) is installed.")
+        case "start":
+            try start()
+        case "stop":
+            Out.line(d.stopGateway() ? "Stopped." : "Not running.")
+        case "restart":
+            if d.stopGateway() { Thread.sleep(forTimeInterval: 2) }
+            try start()
+        case "status":
+            let s = d.gatewayStatus()
+            if args.flag("json") {
+                try Out.json(s)
+                return
+            }
+            Out.line(s.answering ? "UP   :\(port)" : (s.installed ? "DOWN :\(port)" : "DOWN :\(port) (not installed: spillover delegate gateway install)"))
+        case "check":
+            let (model, ok) = d.checkGateway(model: args.positional(3))
+            guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
+            if ok {
+                Out.line("OK   gateway and provider reachable (\(model))")
+            } else {
+                throw CLIError.failed("FAIL gateway up but the round trip failed (\(model)); see: spillover delegate gateway logs")
+            }
+        case "logs":
+            Out.line(d.logTail(Int(args.positional(3) ?? "") ?? 40))
+        default:
+            throw CLIError.usage("spillover delegate gateway start|stop|restart|status|check [model]|logs [N]|install")
         }
     }
 

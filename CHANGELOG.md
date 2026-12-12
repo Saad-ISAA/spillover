@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.23 (2026-12-12)
+
+- Delegates: hand bounded work to models on other providers (Alibaba Cloud Model Studio, or any
+  OpenAI- or Anthropic-style endpoint) so it doesn't use up your Claude limits. A new Delegation
+  page, and `spillover delegate "<task>"`, run a headless Claude Code agent through a local,
+  pinned LiteLLM gateway on 127.0.0.1. The agent is read-only unless you allow edits (`-w`) or
+  shell commands (`-x`), and gets only a shell environment and a local gateway key. Provider keys
+  are kept in an owner-only file and never shown. Set a default model and an optional cheaper one
+  for a night window, see token use per model, and take in an existing LiteLLM gateway folder
+  with `spillover delegate import`. "Let Claude delegate" adds a short block to Claude's global
+  instructions (`spillover delegate instructions on|off`).
+
 ## 0.1.22 (2026-12-12)
 
 - Choose which MCP servers each folder gets. On the Folders page, each folder has an MCP menu next

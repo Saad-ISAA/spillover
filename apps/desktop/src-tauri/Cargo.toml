@@ -1,6 +1,6 @@
 [package]
 name = "spillover-desktop"
-version = "0.1.22"
+version = "0.1.23"
 description = "Spillover: one Claude subscription per folder, window and terminal"
 license = "MIT"
 edition = "2021"

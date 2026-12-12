@@ -69,6 +69,10 @@ final class AppModel: ObservableObject {
     @Published var mcpCandidates: [McpLogins.Candidate] = []
     /// The MCP servers each folder on the Folders page gets.
     @Published var mcpFolders: [McpLogins.FolderServers] = []
+    /// Delegates page: providers, models, gateway and usage (files only, no requests).
+    @Published var delegateState: Delegates.State?
+    /// What the Delegates page is doing that takes a while (installing the gateway), or nil.
+    @Published var delegateBusy: String?
     /// Chats being paused at a cap right now (by conversation id).
     var pausingChats: Set<String> = []
     /// When stopped chats were last checked (shows that resuming is alive).
@@ -214,6 +218,32 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 if let failure { self.show(.error, failure) } else if let done { self.show(.success, done) }
                 self.refreshMcpLogins()
+            }
+        }
+    }
+
+    func refreshDelegate() {
+        let env = self.env
+        Task.detached(priority: .utility) {
+            let state = Delegates(env: env).state()
+            await MainActor.run { self.delegateState = state }
+        }
+    }
+
+    /// Runs a change to the delegate setup off the main thread (installing the gateway takes
+    /// minutes), then shows the result and reads the state again. `busy` is shown meanwhile.
+    func delegate(done: String? = nil, busy: String? = nil, _ change: @escaping @Sendable (Delegates) throws -> String?) {
+        let env = self.env
+        delegateBusy = busy
+        Task.detached(priority: .userInitiated) {
+            let outcome: Result<String?, Error> = Result { try change(Delegates(env: env)) }
+            await MainActor.run {
+                self.delegateBusy = nil
+                switch outcome {
+                case .failure(let error): self.show(.error, error.localizedDescription)
+                case .success(let message): if let text = message ?? done { self.show(.success, text) }
+                }
+                self.refreshDelegate()
             }
         }
     }
@@ -496,6 +526,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshAll() {
+        refreshDelegate()
         refreshLocal()
         refreshAuth()
         refreshSessions()

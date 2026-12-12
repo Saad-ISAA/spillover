@@ -319,6 +319,18 @@ class AppState {
     await this.refreshState();
   }
 
+  /** Delegates: `spillover delegate <args>`, then the state again. Returns what it printed, or nothing when it failed. */
+  async delegate(args: string[], done?: string, stdin?: string): Promise<string | undefined> {
+    const out = await cli(["delegate", ...args], stdin);
+    if (!out.ok) {
+      this.show("error", failure(out));
+      return undefined;
+    }
+    if (done) this.show("success", done);
+    await this.refreshState();
+    return out.stdout;
+  }
+
   /** Signs an MCP server in, once for every account, in a terminal window. */
   async mcpLogin(name: string) {
     try {

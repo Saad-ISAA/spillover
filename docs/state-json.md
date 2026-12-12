@@ -52,6 +52,7 @@ Top level:
 | `setup` | What is connected. See below. |
 | `policy` | Automatic switching settings. See below. |
 | `stoppedChats` | Chats stopped by a usage limit or a cap, and what happens to them. See below. |
+| `delegate` | Delegates (headless agents on other model providers). See below. |
 | `launches` | Recent lines from the launch log, newest first. Arguments and prompts are never logged. |
 
 ### Accounts
@@ -151,6 +152,16 @@ Each has `conversationId`, `title`, `cwd`, `profileId` (the account it stopped o
 `attemptedAt`, `outcome` (`resumed` or the reason it was not), `tries`, `retrying` and `missed`
 (its account has had room for a long time, so it is left as it is). Reading the state never
 changes this list.
+
+### Delegate
+
+`providers` (each `name`, `kind` (`openai` or `anthropic`), `baseURL` (scheme, host and path),
+`models` and `hasKey`; keys themselves never appear), `models` (every model name), `defaultModel`,
+`nightModel`, `nightStart` and `nightEnd` (local `HH:mm`; the window may cross midnight),
+`currentModel` (what a run started now would use), `gatewayInstalled`, `gatewayRunning` (the
+gateway process Spillover started is alive; no request is made), `port`, `instructions` (the "Let
+Claude delegate" block is in `~/.claude/CLAUDE.md`), and `usageToday` and `usage7Days`, each with
+`requests`, `failures`, `inputTokens` and `outputTokens`.
 
 ## Other read commands
 

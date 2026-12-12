@@ -2,7 +2,7 @@ import SwiftUI
 import SpilloverCore
 
 enum MainSection: String, CaseIterable, Identifiable, Hashable {
-    case overview, accounts, folders, sessions, usage, mcp, setup, health
+    case overview, accounts, folders, sessions, usage, mcp, delegates, setup, health
 
     var id: String { rawValue }
 
@@ -14,6 +14,7 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         case .sessions: return "Sessions"
         case .usage: return "Usage"
         case .mcp: return "MCP servers"
+        case .delegates: return "Delegates"
         case .setup: return "Setup"
         case .health: return "Health"
         }
@@ -27,12 +28,13 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         case .sessions: return "bolt.horizontal"
         case .usage: return "chart.bar.xaxis"
         case .mcp: return "powerplug"
+        case .delegates: return "arrow.triangle.branch"
         case .setup: return "wrench.and.screwdriver"
         case .health: return "stethoscope"
         }
     }
 
-    static let work: [MainSection] = [.overview, .accounts, .folders, .sessions, .usage, .mcp]
+    static let work: [MainSection] = [.overview, .accounts, .folders, .sessions, .usage, .mcp, .delegates]
     static let system: [MainSection] = [.setup, .health]
 }
 
@@ -108,6 +110,7 @@ struct MainWindow: View {
         case .sessions: SessionsView()
         case .usage: UsageView()
         case .mcp: McpView()
+        case .delegates: DelegatesView()
         case .setup: SetupView()
         case .health: HealthView()
         }

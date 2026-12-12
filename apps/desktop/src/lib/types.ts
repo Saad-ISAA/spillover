@@ -217,6 +217,38 @@ export interface McpLoginsState {
   folders: McpFolder[];
 }
 
+export interface DelegateProvider {
+  name: string;
+  kind: "openai" | "anthropic";
+  baseURL: string;
+  models: string[];
+  hasKey: boolean;
+}
+
+export interface DelegateTotals {
+  requests: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** The `delegate` section of `spillover state --json`. */
+export interface DelegateState {
+  providers: DelegateProvider[];
+  models: string[];
+  defaultModel?: string;
+  nightModel?: string;
+  nightStart: string;
+  nightEnd: string;
+  currentModel?: string;
+  gatewayInstalled: boolean;
+  gatewayRunning: boolean;
+  port: number;
+  instructions: boolean;
+  usageToday: DelegateTotals;
+  usage7Days: DelegateTotals;
+}
+
 export interface LoginChange {
   profileId: string;
   /** Masked email and organization, e.g. "j***@example.com (Acme)". */
@@ -235,6 +267,7 @@ export interface StateReport {
   /** Accounts that started holding another Claude login, until the user says it is right. */
   loginChanges?: LoginChange[];
   mcpLogins?: McpLoginsState;
+  delegate?: DelegateState;
   folders: Folder[];
   sessions: Session[];
   openWindows: OpenWindow[];
@@ -292,4 +325,4 @@ export interface Resolution {
 
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";
 
-export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "mcp" | "setup" | "health";
+export type Section = "overview" | "accounts" | "folders" | "sessions" | "usage" | "mcp" | "delegates" | "setup" | "health";

@@ -7,7 +7,9 @@ struct Args {
     private var options: [String: String] = [:]
 
     /// Options that take a value; everything else starting with `--` is a boolean flag.
-    static let valued: Set<String> = ["editor", "from", "days", "file", "profile", "as", "on", "off", "only"]
+    static let valued: Set<String> = [
+        "editor", "from", "days", "file", "profile", "as", "on", "off", "only", "models", "preset", "night", "window", "since",
+    ]
 
     init(_ raw: [String]) {
         var i = 0

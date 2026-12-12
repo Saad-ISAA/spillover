@@ -234,6 +234,8 @@ public struct StateReport: Encodable, Sendable {
     public let routesProblem: String?
     public let loginChanges: [LoginChange]
     public let mcpLogins: McpLoginsState
+    /// Delegates: providers (never their keys), models, the gateway, the CLAUDE.md switch, usage.
+    public let delegate: Delegates.State
     public let folders: [Folder]
     public let sessions: [Session]
     public let openWindows: [OpenWindow]
@@ -328,6 +330,7 @@ extension StateReport {
                 LoginChange(profileId: $0.profileId, from: $0.from.label, to: $0.to.label, at: $0.at)
             },
             mcpLogins: mcpLogins(env: env, folders: folders.map(\.path)),
+            delegate: Delegates(env: env).state(now: now),
             folders: folders,
             sessions: assessed.map(session),
             openWindows: windows,

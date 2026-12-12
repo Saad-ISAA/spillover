@@ -13,11 +13,13 @@
   import Usage from "./Usage.svelte";
   import Setup from "./Setup.svelte";
   import McpServers from "./McpServers.svelte";
+  import Delegates from "./Delegates.svelte";
   import Health from "./Health.svelte";
 
   const work: { id: Section; title: string }[] = [
     { id: "overview", title: "Overview" }, { id: "accounts", title: "Accounts" }, { id: "folders", title: "Folders" },
     { id: "sessions", title: "Sessions" }, { id: "usage", title: "Usage" }, { id: "mcp", title: "MCP servers" },
+    { id: "delegates", title: "Delegates" },
   ];
   const system: { id: Section; title: string }[] = [{ id: "setup", title: "Setup" }, { id: "health", title: "Health" }];
 
@@ -60,6 +62,7 @@
         {:else if app.section === "sessions"}<Sessions />
         {:else if app.section === "usage"}<Usage />
         {:else if app.section === "mcp"}<McpServers />
+        {:else if app.section === "delegates"}<Delegates />
         {:else if app.section === "setup"}<Setup />
         {:else}<Health />{/if}
       {/if}

@@ -12,6 +12,7 @@
   import CircleUser from "@lucide/svelte/icons/circle-user";
   import Code from "@lucide/svelte/icons/code";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import GitFork from "@lucide/svelte/icons/git-fork";
   import Folder from "@lucide/svelte/icons/folder";
   import Gauge from "@lucide/svelte/icons/gauge";
   import Info from "@lucide/svelte/icons/info";
@@ -37,6 +38,7 @@
     "sessions": Activity,
     "usage": ChartColumn,
     "mcp": Plug,
+    "delegates": GitFork,
     "setup": Wrench,
     "health": Stethoscope,
     "refresh": RotateCw,
