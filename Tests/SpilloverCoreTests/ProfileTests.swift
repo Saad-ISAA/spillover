@@ -221,6 +221,29 @@ final class ProfileSharingTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: box.home.path + "/.claude/skills"))
     }
 
+    func testSharedPluginsAreTurnedOnAsInTheirSourceAccount() throws {
+        let box = try Sandbox()
+        try box.write(".claude/settings.json", #"{"enabledPlugins":{"a@m":true,"b@m":false},"extraKnownMarketplaces":{"m":{"source":"x"}},"theme":"dark"}"#)
+        try box.mkdir(".claude/plugins")
+        let work = try ProfileStore(env: box.env).create(displayName: "work")
+        let sharing = ProfileSharing(env: box.env)
+        XCTAssertFalse(sharing.syncPluginSwitches(for: work), "nothing happens until the plugins folder is shared")
+        try sharing.share("plugins", from: Profile.builtInDefault(), to: work)
+        try box.write(".spillover/profiles/work/settings.json", #"{"enabledPlugins":{"c@n":true,"a@m":false},"voice":true}"#)
+        XCTAssertTrue(sharing.syncPluginSwitches(for: work))
+        let data = try Data(contentsOf: URL(fileURLWithPath: work.configDir!).appendingPathComponent("settings.json"))
+        let d = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let on = try XCTUnwrap(d["enabledPlugins"] as? [String: Bool])
+        XCTAssertEqual(on, ["a@m": true, "b@m": false, "c@n": true], "the source wins; the account's own extra stays")
+        XCTAssertNotNil((d["extraKnownMarketplaces"] as? [String: Any])?["m"])
+        XCTAssertEqual(d["voice"] as? Bool, true, "other settings stay")
+        XCTAssertNil(d["theme"], "only the plugin switches are copied")
+        XCTAssertFalse(sharing.syncPluginSwitches(for: work), "a second run changes nothing")
+        try box.write(".spillover/profiles/work/settings.json", "not json")
+        XCTAssertFalse(sharing.syncPluginSwitches(for: work), "a broken settings file is left alone")
+        XCTAssertEqual(box.read(URL(fileURLWithPath: work.configDir!).appendingPathComponent("settings.json")), "not json")
+    }
+
     func testNeverShareWinsOverShareable() {
         for item in ProfileSharing.neverShare {
             XCTAssertFalse(ProfileSharing.isShareable(item), item)

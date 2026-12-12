@@ -148,6 +148,8 @@ public struct LaunchPlanner {
         if Self.isChat(claudeArgs, mode: request.mode),
             !claudeArgs.contains(where: { $0.hasPrefix("--mcp-config") || $0 == "--strict-mcp-config" })
         {
+            // Shared plugins are turned on as they are in the account they come from.
+            if ProfileSharing(env: env).syncPluginSwitches(for: target) { outcome += "+plugins" }
             if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target) {
                 extraArgs.append("--mcp-config=\(mcp.path)")
                 outcome += "+mcp"

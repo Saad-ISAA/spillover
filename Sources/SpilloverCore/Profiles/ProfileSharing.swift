@@ -93,6 +93,47 @@ public struct ProfileSharing {
         return FileManager.default.fileExists(atPath: link.path) ? link : nil
     }
 
+    /// Keys of settings.json that say which plugins are on and where they come from.
+    static let pluginSwitches = ["enabledPlugins", "extraKnownMarketplaces"]
+
+    /// An account that shares the plugins folder also gets the source account's plugin switches
+    /// (`enabledPlugins`, `extraKnownMarketplaces`), so the shared plugins are actually on. The
+    /// source's entries win; the account's own extra entries and every other setting stay.
+    /// Returns true when the account's settings.json changed.
+    @discardableResult
+    public func syncPluginSwitches(for profile: Profile) -> Bool {
+        guard !profile.isDefault, case .linked(let dest) = state(of: "plugins", in: profile) else { return false }
+        // A shared settings.json already carries them.
+        if case .linked = state(of: "settings.json", in: profile) { return false }
+        let pluginsLink = directory(of: profile).appendingPathComponent("plugins")
+        let source = URL(fileURLWithPath: dest, relativeTo: pluginsLink.deletingLastPathComponent())
+            .standardizedFileURL.deletingLastPathComponent().appendingPathComponent("settings.json")
+        let target = directory(of: profile).appendingPathComponent("settings.json")
+        guard let data = try? Data(contentsOf: source),
+            let from = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return false }
+        var settings: [String: Any] = [:]
+        if let existing = try? Data(contentsOf: target) {
+            // Never rewrite a settings file that is not a JSON object.
+            guard let parsed = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] else { return false }
+            settings = parsed
+        }
+        var changed = false
+        for key in Self.pluginSwitches {
+            guard let theirs = from[key] as? [String: Any], !theirs.isEmpty else { continue }
+            var mine = settings[key] as? [String: Any] ?? [:]
+            for (k, v) in theirs where !(mine[k].map { NSDictionary(dictionary: ["v": $0]).isEqual(to: ["v": v]) } ?? false) {
+                mine[k] = v
+                changed = true
+            }
+            settings[key] = mine
+        }
+        guard changed,
+            let out = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
+        else { return false }
+        return (try? SafeFS.writeAtomic(out, to: target)) != nil
+    }
+
     public func state(of item: String, in profile: Profile) -> ItemState {
         let url = directory(of: profile).appendingPathComponent(item)
         let fm = FileManager.default
