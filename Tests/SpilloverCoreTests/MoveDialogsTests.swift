@@ -72,14 +72,25 @@ final class MoveDialogsTests: XCTestCase {
         XCTAssertEqual(box.read(teamFile), #"{"projects":{}}"#)
     }
 
-    func testTheDefaultLoginAndUnusableStateFilesAreNeverWritten() throws {
+    func testAChatMovedToTheDefaultLoginKeepsItsFoldersTrust() throws {
+        let box = try Sandbox(caseInsensitive: false)
+        let (env, work, _, folder) = try accounts(box)
+        try box.write(".spillover/profiles/work/.claude.json", #"{"projects":{"\#(folder.path)":{"hasTrustDialogAccepted":true}}}"#)
+        let defaultFile = try box.write(".claude.json", #"{"numStartups":3,"projects":{}}"#, mode: 0o600)
+        let state = ClaudeAccountState(env: env)
+        let main = Profile.builtInDefault()
+        XCTAssertEqual(try state.carryTrust(folder: folder.path, from: work, to: main), .carried)
+        XCTAssertTrue(state.trusts(folder: folder.path, in: main))
+        let written = try XCTUnwrap(ClaudeAccountState.object(Data(contentsOf: defaultFile)))
+        XCTAssertEqual(written["numStartups"] as? Int, 3)
+        XCTAssertEqual(SafeFS.permissions(of: defaultFile), 0o600)
+    }
+
+    func testUnusableStateFilesAreNeverWritten() throws {
         let box = try Sandbox(caseInsensitive: false)
         let (env, work, team, folder) = try accounts(box)
         try box.write(".spillover/profiles/work/.claude.json", #"{"projects":{"\#(folder.path)":{"hasTrustDialogAccepted":true}}}"#)
-        let defaultFile = try box.write(".claude.json", #"{"projects":{}}"#)
         let state = ClaudeAccountState(env: env)
-        XCTAssertEqual(try state.carryTrust(folder: folder.path, from: work, to: Profile.builtInDefault()), .targetNotWritable)
-        XCTAssertEqual(box.read(defaultFile), #"{"projects":{}}"#)
 
         // Never used for Claude Code: no state file is made up.
         XCTAssertEqual(try state.carryTrust(folder: folder.path, from: work, to: team), .targetNotWritable)

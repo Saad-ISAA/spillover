@@ -54,23 +54,22 @@ public struct ClaudeAccountState {
         case carried
         /// The source never trusted it: nothing is written, Claude asks on the target.
         case notTrustedBySource
-        /// The target has no state file Spillover can safely change (never used, a link, not
-        /// JSON, or the built-in Default login, which is left to Claude).
+        /// The target has no state file Spillover can safely change (never used, a link, or not
+        /// JSON).
         case targetNotWritable
     }
 
     /// When a conversation in `folder` moves from `source` to `target`: the trust the person gave
     /// that folder on `source` is recorded on `target` too, so Claude does not stop the moved chat
     /// to ask again. Never trusts a folder the person did not trust, and only for the exact folder
-    /// (not the parent the source may have trusted). Only accounts Spillover made are written;
-    /// the Default login's state file is left to Claude.
+    /// (not the parent the source may have trusted). The Default login's `~/.claude.json` is
+    /// written the same way: one key added, every other key kept, replaced in one step.
     @discardableResult
     public func carryTrust(folder: String, from source: Profile, to target: Profile) throws -> TrustCarry {
         guard let key = Self.projectKey(folder) else { return .notTrustedBySource }
         guard let sourceState = load(source),
             Self.trusts(folder: key, state: sourceState, caseInsensitive: env.caseInsensitivePaths)
         else { return .notTrustedBySource }
-        guard target.configDir != nil else { return .targetNotWritable }
         let file = stateFile(for: target)
         guard let data = Self.regularFileData(file), let targetState = Self.object(data) else { return .targetNotWritable }
         if Self.trusts(folder: key, state: targetState, caseInsensitive: env.caseInsensitivePaths) { return .alreadyTrusted }

@@ -208,8 +208,10 @@ final class HerdrTests: XCTestCase {
         // (The refused restart line is not logged: hc fails it for the ended terminal first.)
         XCTAssertEqual(made.count, 2)
         guard made.count == 2 else { return }
-        XCTAssertEqual(made[0], ["rm", "t9"])
-        XCTAssertEqual(made[1], [
+        // The new terminal starts before the ended one goes, so its space is never left empty
+        // (a Herdr window drops an empty space and the name the person gave it).
+        XCTAssertEqual(made[1], ["rm", "t9"])
+        XCTAssertEqual(made[0], [
             "run", "--bg", "--no-parent", "--cwd", "/Users/example/app", "--name", "app-docs",
             "--label", "herdr.space=app", "--label", "herdr.tab=docs", "--keep",
             "--", shim, "--permission-mode", "bypassPermissions", "--model", "opus", "--resume", chatID,

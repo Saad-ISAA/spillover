@@ -144,9 +144,11 @@ public struct Herdr {
         }
         // The new terminal takes the ended one's place: its name, its labels (which space and tab a
         // Herdr window shows it in), its keep setting and claude's options (such as the permission
-        // mode). The ended terminal is removed so it does not linger next to it.
+        // mode). The ended terminal is removed after the new one starts: a Herdr window drops a
+        // space that is left empty, and with it the name the person gave that space. A finished
+        // terminal does not hold its name, so the new one can take it while the old one is there.
         let ended = (try? run(["get", "--json", terminal.id], socket: terminal.socket)).flatMap(Self.parseEnded)
-        if ended != nil { _ = try? run(["rm", terminal.id], socket: terminal.socket) }
+        defer { if ended != nil { _ = try? run(["rm", terminal.id], socket: terminal.socket) } }
         do {
             try run(Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: ended), socket: terminal.socket)
         } catch Failure.failed where ended?.name != nil {
