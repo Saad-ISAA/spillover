@@ -424,18 +424,19 @@ final class DelegatesTests: XCTestCase {
         let started = Locked(false)
         runner.handler = { exe, _ in
             if exe.hasSuffix("/curl") { return CommandResult(status: started.value ? 0 : 7) }
-            if exe == "/bin/sh" {
+            if exe == d.venvPython.path {
                 started.value = true
                 return CommandResult(status: 0, stdout: "4242\n")
             }
             return CommandResult(status: 0)
         }
         XCTAssertEqual(try d.startGateway(), 4242)
-        let sh = try XCTUnwrap(runner.calls.first { $0.executable == "/bin/sh" })
+        let sh = try XCTUnwrap(runner.calls.first { $0.executable == d.venvPython.path })
         XCTAssertEqual(
-            Array(sh.args.suffix(5)),
-            ["sh", d.litellmBinary.path, d.gatewayConfig.path, String(Delegates.port), d.logFile.path])
-        XCTAssertTrue(sh.args[1].contains("--host 127.0.0.1"))
+            Array(sh.args.suffix(4)),
+            [d.litellmBinary.path, d.gatewayConfig.path, String(Delegates.port), d.logFile.path])
+        XCTAssertTrue(sh.args[1].contains("\"127.0.0.1\""))
+        XCTAssertTrue(sh.args[1].contains("close_fds=True"))
         XCTAssertFalse(sh.args.contains(providerKey), "keys go in the environment, not the command line")
         XCTAssertEqual(sh.env?["ACME_API_KEY"], providerKey)
         XCTAssertNotNil(sh.env?["SPILLOVER_GATEWAY_KEY"])

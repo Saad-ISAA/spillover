@@ -464,6 +464,19 @@ public struct Delegates {
         try SafeFS.writeAtomic(Data((version + "\n").utf8), to: installStamp)
     }
 
+    /// Starts LiteLLM detached and prints its process id.
+    static let launcher = """
+        import subprocess, sys
+        binary, config, port, log = sys.argv[1:5]
+        with open(log, "wb") as out:
+            p = subprocess.Popen([binary, "--config", config, "--host", "127.0.0.1", "--port", port],
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                 close_fds=True, start_new_session=True)
+        print(p.pid)
+        """
+
+    var venvPython: URL { venv.appendingPathComponent("bin/python") }
+
     /// Starts the gateway on 127.0.0.1 when it is not answering. Returns the new process id, or
     /// nil when it was already up.
     @discardableResult
@@ -482,10 +495,10 @@ public struct Delegates {
         var childEnv = env.processEnv
         for (k, v) in keys { childEnv[k] = v }
         childEnv["PYTHONPATH"] = folder.path + (env.processEnv["PYTHONPATH"].map { ":" + $0 } ?? "")
-        // Detached: its output goes to the log, so the shell returns at once with its pid.
-        let script = "nohup \"$1\" --config \"$2\" --host 127.0.0.1 --port \"$3\" >\"$4\" 2>&1 </dev/null & echo $!"
+        // Detached in its own session, its output in the log, and with no other open files: a
+        // shell's `&` lets it keep this process's pipe on Linux, and the call would then wait it out.
         let result = runner.run(
-            "/bin/sh", ["-c", script, "sh", litellmBinary.path, gatewayConfig.path, String(Self.port), logFile.path],
+            venvPython.path, ["-c", Self.launcher, litellmBinary.path, gatewayConfig.path, String(Self.port), logFile.path],
             env: childEnv, timeout: 15)
         guard result.succeeded, let pid = Int32(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw DelegateError.startFailed(hide(String(result.stderr.suffix(300))))
