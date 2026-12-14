@@ -855,7 +855,11 @@ struct Commands {
             case .unrouted:
                 Out.line("\(folder): no route — Claude runs with your normal (Default) account.")
             case .routed(let p, let r):
-                Out.line("\(folder): \(p.displayName) [\(p.id)] via \(r.folder)")
+                if Resolver(env: env).followsMainRepository(cwd: folder, route: r) {
+                    Out.line("\(folder): \(p.displayName) [\(p.id)] via its main repository (\(r.folder))")
+                } else {
+                    Out.line("\(folder): \(p.displayName) [\(p.id)] via \(r.folder)")
+                }
             case .refused(let refusal):
                 Out.line("\(folder): Claude would REFUSE to start — \(refusal.message)")
             }

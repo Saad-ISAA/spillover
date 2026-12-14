@@ -65,8 +65,34 @@ public struct Resolver {
         }
 
         let table = RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
-        guard let route = table.match(path) else { return unassigned(cwd, preferring: preferring, record: record) }
+        guard let route = mainRepositoryRoute(path, table: table) ?? table.match(path) else {
+            return unassigned(cwd, preferring: preferring, record: record)
+        }
         return resolve(route, preferring: preferring, record: record)
+    }
+
+    /// A folder inside a git worktree with no route of its own (on it or its parents up to the
+    /// worktree's top) uses its main repository's route, if the main repository has one.
+    private func mainRepositoryRoute(_ path: NormalizedPath, table: RouteTable) -> Route? {
+        guard let found = WorktreeRule.find(from: path.display),
+            let root = PathNormalizer.normalize(found.worktreeRoot, caseInsensitive: env.caseInsensitivePaths),
+            table.match(path, within: root) == nil,
+            let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: env.caseInsensitivePaths)
+        else { return nil }
+        return table.match(main)
+    }
+
+    /// Whether `cwd` got `route` through its main repository (a worktree without a route of its
+    /// own), for explaining a resolution.
+    public func followsMainRepository(cwd: String, route: Route) -> Bool {
+        guard
+            let path = PathNormalizer.normalize(cwd, caseInsensitive: env.caseInsensitivePaths, home: env.home.path),
+            let routeFolder = PathNormalizer.normalize(route.folder, caseInsensitive: env.caseInsensitivePaths),
+            RouteTable(routes: [route], caseInsensitive: env.caseInsensitivePaths).match(path) == nil,
+            let found = WorktreeRule.find(from: path.display),
+            let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: env.caseInsensitivePaths)
+        else { return false }
+        return main.key == routeFolder.key || main.key.hasPrefix(routeFolder.key + "/") || routeFolder.key == "/"
     }
 
     /// A folder without an assignment uses what the user chose for such folders

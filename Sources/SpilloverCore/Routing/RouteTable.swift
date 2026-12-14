@@ -37,11 +37,23 @@ public struct RouteTable: Sendable {
 
     public func match(_ path: NormalizedPath) -> Route? {
         var best: Entry?
-        for entry in entries {
-            let covers =
-                entry.key == "/" || path.key == entry.key || path.key.hasPrefix(entry.key + "/")
-            if covers, entry.key.count > (best?.key.count ?? -1) { best = entry }
+        for entry in entries where Self.covers(entry.key, path.key) {
+            if entry.key.count > (best?.key.count ?? -1) { best = entry }
         }
         return best?.route
+    }
+
+    /// The longest route covering `path` that sits at `root` or below it (nil if the nearest
+    /// route is above `root`).
+    public func match(_ path: NormalizedPath, within root: NormalizedPath) -> Route? {
+        var best: Entry?
+        for entry in entries where Self.covers(entry.key, path.key) && Self.covers(root.key, entry.key) {
+            if entry.key.count > (best?.key.count ?? -1) { best = entry }
+        }
+        return best?.route
+    }
+
+    private static func covers(_ folder: String, _ path: String) -> Bool {
+        folder == "/" || path == folder || path.hasPrefix(folder + "/")
     }
 }

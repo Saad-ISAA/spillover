@@ -1,0 +1,150 @@
+import Foundation
+import XCTest
+
+@testable import SpilloverCore
+
+/// A folder in a git worktree with no route of its own follows its main repository's route.
+/// Layouts are faked with plain files in a temporary HOME; git never runs.
+final class WorktreeRoutingTests: XCTestCase {
+    private struct Layout {
+        let box: Sandbox
+        let service: AppService
+        let main: URL
+        let worktree: URL
+        let work: Profile
+    }
+
+    /// `<home>/repos/app` (main repository) and `<home>/orca/workspaces/app/wt` (its worktree).
+    private func layout(relativeGitdir: Bool = false) throws -> Layout {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let work = try service.profiles.create(displayName: "Work")
+        let main = try box.mkdir("repos/app")
+        _ = try box.mkdir("repos/app/.git/worktrees/wt")
+        _ = try box.write("repos/app/.git/worktrees/wt/commondir", "../..\n")
+        let worktree = try box.mkdir("orca/workspaces/app/wt")
+        let gitdir = relativeGitdir ? "../../../../repos/app/.git/worktrees/wt" : main.path + "/.git/worktrees/wt"
+        _ = try box.write("orca/workspaces/app/wt/.git", "gitdir: \(gitdir)\n")
+        try service.assign(folder: main.path, to: work.id)
+        return Layout(box: box, service: service, main: main, worktree: worktree, work: work)
+    }
+
+    private func profileId(_ box: Sandbox, _ cwd: String) -> String? {
+        guard case .routed(let p, _) = Resolver(env: box.env).resolve(cwd: cwd, record: false) else { return nil }
+        return p.id
+    }
+
+    func testWorktreeWithoutRouteFollowsMainRepository() throws {
+        let l = try layout()
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+        guard case .routed(_, let route) = Resolver(env: l.box.env).resolve(cwd: l.worktree.path, record: false) else {
+            return XCTFail("expected routed")
+        }
+        XCTAssertTrue(Resolver(env: l.box.env).followsMainRepository(cwd: l.worktree.path, route: route))
+    }
+
+    func testSubfolderOfWorktreeFollowsIt() throws {
+        let l = try layout()
+        let sub = try l.box.mkdir("orca/workspaces/app/wt/src/deep")
+        XCTAssertEqual(profileId(l.box, sub.path), l.work.id)
+    }
+
+    func testWorktreesOwnRouteWins() throws {
+        let l = try layout()
+        let other = try l.service.profiles.create(displayName: "Other")
+        try l.service.assign(folder: l.worktree.path, to: other.id)
+        XCTAssertEqual(profileId(l.box, l.worktree.path + "/src"), other.id)
+        guard case .routed(_, let route) = Resolver(env: l.box.env).resolve(cwd: l.worktree.path, record: false) else {
+            return XCTFail("expected routed")
+        }
+        XCTAssertFalse(Resolver(env: l.box.env).followsMainRepository(cwd: l.worktree.path, route: route))
+    }
+
+    func testRouteInsideWorktreeWins() throws {
+        let l = try layout()
+        let other = try l.service.profiles.create(displayName: "Other")
+        let sub = try l.box.mkdir("orca/workspaces/app/wt/docs")
+        try l.service.assign(folder: sub.path, to: other.id)
+        XCTAssertEqual(profileId(l.box, sub.path), other.id)
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+    }
+
+    func testRouteAboveWorktreeGivesWayToMainRepository() throws {
+        let l = try layout()
+        let other = try l.service.profiles.create(displayName: "Other")
+        try l.service.assign(folder: l.box.home.path + "/orca", to: other.id)
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+    }
+
+    func testRouteAboveWorktreeStillAppliesWhenMainRepositoryHasNone() throws {
+        let l = try layout()
+        let other = try l.service.profiles.create(displayName: "Other")
+        try l.service.unassign(folder: l.main.path)
+        try l.service.assign(folder: l.box.home.path + "/orca", to: other.id)
+        XCTAssertEqual(profileId(l.box, l.worktree.path), other.id)
+    }
+
+    func testRelativeGitdirWorks() throws {
+        let l = try layout(relativeGitdir: true)
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+    }
+
+    func testGarbledGitFileFallsThrough() throws {
+        let l = try layout()
+        for text in ["", "nonsense\n", "gitdir:\n", "gitdir: /definitely/missing/.git/worktrees/wt\n"] {
+            _ = try l.box.write("orca/workspaces/app/wt/.git", text)
+            XCTAssertNil(profileId(l.box, l.worktree.path), "for \(text.debugDescription)")
+        }
+    }
+
+    func testGarbledCommondirFallsThrough() throws {
+        let l = try layout()
+        _ = try l.box.write("repos/app/.git/worktrees/wt/commondir", "../../../elsewhere\n")
+        XCTAssertNil(profileId(l.box, l.worktree.path))
+    }
+
+    func testSubmoduleIsNotAWorktree() throws {
+        let l = try layout()
+        _ = try l.box.mkdir("repos/app/.git/modules/lib")
+        _ = try l.box.write("repos/app/.git/modules/lib/commondir", "../..\n")
+        let lib = try l.box.mkdir("orca/lib")
+        _ = try l.box.write("orca/lib/.git", "gitdir: \(l.main.path)/.git/modules/lib\n")
+        XCTAssertNil(profileId(l.box, lib.path))
+    }
+
+    func testMissingMainRepositoryFallsThrough() throws {
+        let l = try layout()
+        try FileManager.default.removeItem(at: l.main)
+        XCTAssertNil(profileId(l.box, l.worktree.path))
+    }
+
+    func testBareRepositoryFallsThrough() throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let work = try service.profiles.create(displayName: "Work")
+        let bare = try box.mkdir("repos/app.git")
+        _ = try box.mkdir("repos/app.git/worktrees/wt")
+        _ = try box.write("repos/app.git/worktrees/wt/commondir", "../..\n")
+        let wt = try box.mkdir("wt")
+        _ = try box.write("wt/.git", "gitdir: \(bare.path)/worktrees/wt\n")
+        try service.assign(folder: box.home.path + "/repos", to: work.id)
+        XCTAssertNil(profileId(box, wt.path))
+    }
+
+    func testNormalCheckoutStopsTheSearch() {
+        // A `.git` folder below an outer worktree's `.git` file: the inner checkout is its own repository.
+        let probe: (String) -> WorktreeRule.Entry = { path in
+            switch path {
+            case "/w/inner/.git": return .directory
+            case "/w/.git": return .file("gitdir: /m/.git/worktrees/w\n")
+            case "/m/.git/worktrees/w/commondir": return .file("../..\n")
+            case "/m/.git": return .directory
+            default: return .missing
+            }
+        }
+        XCTAssertNil(WorktreeRule.find(from: "/w/inner/src", probe: probe))
+        XCTAssertEqual(
+            WorktreeRule.find(from: "/w/src", probe: probe),
+            WorktreeRule.Found(worktreeRoot: "/w", mainRepository: "/m"))
+    }
+}
