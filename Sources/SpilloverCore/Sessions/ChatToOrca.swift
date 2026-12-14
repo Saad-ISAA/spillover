@@ -71,23 +71,40 @@ public struct ConnectionMoveStore {
 /// answers a person moving the chat by hand gives). Pure, tested.
 public enum ClaudeScreenAnswers {
     public enum Key: Equatable, Sendable {
-        case down, up, enter
+        case down, up, enter, escape
     }
 
-    /// The keys to press for the question on `screen`, or nil when none of these is showing.
+    /// How many of the screen's last non-empty lines a question must be in: a dialog Claude shows
+    /// now sits at the bottom, while text further up (the conversation, a quoted prompt) is never
+    /// answered.
+    static let dialogLines = 12
+
+    /// The bottom of `screen`, where a dialog showing now is.
+    static func bottom(_ screen: String) -> String {
+        screen.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            .suffix(dialogLines).joined(separator: "\n")
+    }
+
+    /// The keys to press for the question at the bottom of `screen`, or nil when none of these is
+    /// showing. Only questions a move answers for the person are answered yes: continuing the
+    /// conversation on the folder's account (already decided by moving it) and trusting the folder
+    /// it already ran in. Anything that would install or change something is declined.
     public static func answer(_ screen: String) -> [Key]? {
+        let screen = bottom(screen)
         // "This session belongs to another account": choose "Copy to … and continue".
         if screen.contains("belongs to another account"), screen.contains("Copy to") { return [.down, .down, .enter] }
         // The organization follow-up: "Copy this session to …", confirm rather than go back.
         if screen.contains("Copy this session to"), screen.contains("Go Back") { return [.up, .enter] }
         if screen.contains("Make auto mode your default?") { return [.down, .enter] }
-        if screen.contains("Install this LSP plugin?") { return [.enter] }
+        // Never install a plugin on the person's behalf: decline it (they can install it later).
+        if screen.contains("Install this LSP plugin?") { return [.escape] }
         if screen.contains("trust the files in this folder") || screen.contains("Do you trust") { return [.enter] }
         return nil
     }
 
     /// Claude's prompt is up and waits for a message: its mode line shows, and no question does.
     public static func isReady(_ screen: String) -> Bool {
+        let screen = bottom(screen)
         guard answer(screen) == nil, !screen.lowercased().contains("enter to confirm") else { return false }
         let lower = screen.lowercased()
         return readyMarks.contains { lower.contains($0) }
@@ -102,6 +119,7 @@ public enum ClaudeScreenAnswers {
         switch key {
         case .down: return "\u{1B}[B"
         case .up: return "\u{1B}[A"
+        case .escape: return "\u{1B}"
         case .enter: return nil
         }
     }
