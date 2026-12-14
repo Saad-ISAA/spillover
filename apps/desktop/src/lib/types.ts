@@ -68,6 +68,9 @@ export interface Resolved {
   auto: boolean;
   fromUnassignedChoice: boolean;
   message?: string;
+  /** The folder is in a git worktree without a route of its own: `via` is its main repository's
+   *  route. */
+  viaMainRepository?: boolean;
 }
 
 export interface Folder {
