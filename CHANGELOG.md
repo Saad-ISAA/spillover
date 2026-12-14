@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.27 (2026-12-15)
+
+- Use with Orca: one switch in Setup (or `spillover orca on|off|status`) makes Orca start its
+  Claude chats and bots through Spillover, so they get your account routing, shared MCP servers and
+  delegates, and turns on Orca's session search over every account's chats. Spillover backs up
+  Orca's settings first, writes them only while Orca is stopped, checks that Orca starts again and
+  puts the backup back if it doesn't. It waits while an Orca chat is working or waiting on you
+  (`--force` goes ahead); a refusal exits 3 when chats are busy and 4 otherwise. `off` restores
+  what was there before.
+- Orca chats move and resume like other chats: a move ends the idle chat so Orca restarts it on the
+  new account with its history, and a resume after a usage limit is typed into the Orca chat. Both
+  follow the chat's current conversation after `/clear`, and never reach a process left running on
+  the old account.
+- A folder in a git worktree with no route of its own follows its main repository's account, so
+  Orca's worktrees and any other worktree tool land on the right account. `spillover route which
+  --json` says when a route came from the main repository.
+- Folders Spillover creates stay owner-only under a permissive umask (0002 on Ubuntu), parents
+  included.
+
 ## 0.1.26 (2026-12-13)
 
 - A ComfyUI provider lists every model on its server, read on each check, with what each can do:
