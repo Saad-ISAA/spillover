@@ -14,6 +14,8 @@ public enum SafeFS {
 
     /// Create a directory (and parents). The mode is applied only to directories this call
     /// creates; existing directories (possibly the user's own) are never re-moded.
+    /// Every folder created here is chmod-ed after creation, parents included, so a permissive
+    /// umask (0002 on Ubuntu) can never leave a Spillover folder group-writable.
     public static func ensureDir(_ url: URL, mode: UInt16 = dirMode) throws {
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -21,10 +23,28 @@ public enum SafeFS {
             guard isDir.boolValue else { throw Failure(description: "\(url.path) is not a folder") }
             return
         }
-        try fm.createDirectory(
-            at: url, withIntermediateDirectories: true,
-            attributes: [.posixPermissions: NSNumber(value: mode)])
-        try fm.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: url.path)
+        // Collect the missing folders, outermost first.
+        var missing: [URL] = []
+        var cursor = url.standardizedFileURL
+        while !fm.fileExists(atPath: cursor.path) {
+            missing.insert(cursor, at: 0)
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path { break }
+            cursor = parent
+        }
+        for dir in missing {
+            do {
+                try fm.createDirectory(
+                    at: dir, withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: NSNumber(value: mode)])
+            } catch {
+                // Another process may have made it in the meantime; that one is not ours to re-mode.
+                var raced: ObjCBool = false
+                if fm.fileExists(atPath: dir.path, isDirectory: &raced), raced.boolValue { continue }
+                throw error
+            }
+            try fm.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: dir.path)
+        }
     }
 
     /// Final target of a path when it is a symlink (followed through chains), else the path.

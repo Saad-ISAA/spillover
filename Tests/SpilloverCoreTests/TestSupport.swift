@@ -16,7 +16,8 @@ final class Sandbox {
         // Resolve /var -> /private/var so expectations match normalised paths.
         root = URL(fileURLWithPath: PathNormalizer.normalize(base.path, caseInsensitive: false)!.display)
         home = root.appendingPathComponent("home", isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: NSNumber(value: 0o755)])
         env = SBEnvironment(home: home, processEnv: processEnv, caseInsensitivePaths: caseInsensitive)
     }
 
@@ -27,15 +28,27 @@ final class Sandbox {
     @discardableResult
     func mkdir(_ relative: String) throws -> URL {
         let url = home.appendingPathComponent(relative, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try makeFolder(url, relative: relative)
         return url
+    }
+
+    /// Folders under ~/.spillover are made the way Spillover makes them (0700 whatever the umask),
+    /// so the registry's "writable by other users" check sees what a real install leaves behind.
+    private func makeFolder(_ url: URL, relative: String) throws {
+        if relative == ".spillover" || relative.hasPrefix(".spillover/") {
+            try SafeFS.ensureDir(url)
+        } else {
+            // Other folders (~/.claude, projects) get 0755 as Claude Code and a umask of 022 leave
+            // them, so tests do not depend on the shell's umask.
+            try FileManager.default.createDirectory(
+                at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: NSNumber(value: 0o755)])
+        }
     }
 
     @discardableResult
     func write(_ relative: String, _ text: String, mode: UInt16 = 0o644) throws -> URL {
         let url = home.appendingPathComponent(relative)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try makeFolder(url.deletingLastPathComponent(), relative: relative)
         try Data(text.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: url.path)
         return url

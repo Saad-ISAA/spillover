@@ -96,6 +96,38 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(SafeFS.permissions(of: dir), 0o755)
     }
 
+    // Ubuntu's default umask (0002) must not leave any folder Spillover creates group-writable,
+    // parents included, while folders that already existed keep their mode.
+    func testEnsureDirIsOwnerOnlyUnderPermissiveUmask() throws {
+        let box = try Sandbox()
+        let old = umask(0o002)
+        defer { umask(old) }
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: box.home.path)
+        let leaf = box.env.paths.root.appendingPathComponent("a/b", isDirectory: true)
+        try SafeFS.ensureDir(leaf)
+        for dir in [box.env.paths.root, box.env.paths.root.appendingPathComponent("a"), leaf] {
+            XCTAssertEqual(SafeFS.permissions(of: dir), 0o700, dir.path)
+        }
+        XCTAssertEqual(SafeFS.permissions(of: box.home), 0o755)
+    }
+
+    // A fresh install under umask 0002 (CLI copied into ~/.spillover/bin, an account, the status
+    // line) passes the registry's own trust check instead of refusing its own folder.
+    func testFreshInstallUnderPermissiveUmaskIsTrusted() throws {
+        let box = try Sandbox()
+        let old = umask(0o002)
+        defer { umask(old) }
+        let cli = box.env.paths.binDir.appendingPathComponent("spillover")
+        try SafeFS.writeAtomic(Data("#!/bin/sh\nexit 0\n".utf8), to: cli, mode: 0o755)
+        let work = try ProfileStore(env: box.env).create(displayName: "work")
+        try StatuslineInstaller(env: box.env).install(for: work)
+        XCTAssertNil(SafeFS.trustProblem(box.env.paths.root, name: "the Spillover folder"))
+        for dir in [box.env.paths.root, box.env.paths.binDir, box.env.paths.profilesDir] {
+            XCTAssertFalse(SafeFS.isWritableByOthers(dir), dir.path)
+        }
+        XCTAssertTrue(try ProfileStore(env: box.env).all().contains { $0.id == work.id })
+    }
+
     // profiles.json gets the same trust checks as routes.json.
     func testWritableProfilesFileRefusesRoutedLaunch() throws {
         let box = try Sandbox()
