@@ -19,6 +19,26 @@
   (`spillover connect moves`) so it can be moved back; one cut off by a quit is marked failed when
   Spillover starts again.
 
+## 0.1.28 (2026-12-15)
+
+- Connections in Setup (or `spillover connect herdr|orca [--check]`): Spillover finds Herdr and
+  Orca, checks them read-only, and shows what it found: Herdr spaces and tabs with their chats, and
+  Orca bots, workspaces and chats. It pulls them into its chat lists and routing.
+- Move Herdr chats into Orca: an idle chat continues in an Orca terminal, in the same folder and
+  the same conversation, and its Herdr tab is removed afterwards. It uses the same move path as
+  account moves: it never ends a chat that is working, waiting on you or running background tasks,
+  and a lock stops two moves of the same chat. Spillover never types into the conversation. It only
+  declines Claude's plugin and auto-mode offers, and it puts the chat back in Herdr, with its
+  options and labels, on a trust or account question. Once the chat runs in Orca, the move is
+  never undone; a leftover Herdr tab is reported instead.
+- MCP servers added for one folder only (`claude mcp add`, Claude's local scope) are listed in
+  Accounts, in `spillover status` and with `spillover mcp local`, because they don't reach other
+  accounts. `spillover mcp local --share <name>` (or the button) gives one to every account. A
+  server with a login moves into Spillover's MCP logins and stays limited to its folders; any other
+  server becomes a user-wide server. Spillover asks first, lists every place that changes, refuses
+  a name clash, and never prints or copies a server's settings.
+- A child process that exits before reading its input can no longer stop the app or the CLI.
+
 ## 0.1.27 (2026-12-15)
 
 - Use with Orca: one switch in Setup (or `spillover orca on|off|status`) makes Orca start its
