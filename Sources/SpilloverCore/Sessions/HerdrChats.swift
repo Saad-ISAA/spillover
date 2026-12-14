@@ -108,7 +108,10 @@ public struct HerdrChats {
                 do {
                     guard try end(session) else { return .failed(ResumeFailure.stillOnOldAccount.localizedDescription) }
                 } catch SessionControl.EndError.notTheSameSession {
-                    // It ended by itself meanwhile.
+                    // It ended by itself meanwhile, if it is really gone.
+                    guard SessionControl.isGone(session) else {
+                        return .failed(ResumeFailure.stillOnOldAccount.localizedDescription)
+                    }
                 }
                 try MoveConsents(env: env).grant(stop.conversationId, to: target.id)
                 try herdr.restart(conversationId: stop.conversationId, cwd: session.cwd ?? stop.cwd, in: terminal)

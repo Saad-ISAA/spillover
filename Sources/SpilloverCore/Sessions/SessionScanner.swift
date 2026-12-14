@@ -15,8 +15,13 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
     /// Set when the session was started through Spillover's launcher.
     public let spilloverProfile: String?
     public let startedAt: Date?
-    /// The conversation this process continues (`--resume`), when it says.
+    /// The conversation this process holds: the one its arguments name (`--resume`,
+    /// `--session-id`), or for an Orca chat the one Claude records for it now (see
+    /// `SessionScanner.currentConversation`).
     public let conversationId: String?
+    /// The conversation its arguments name. It never changes while the process runs, so it is
+    /// part of the process's identity (`SessionControl.isSameChat`), unlike `conversationId`.
+    public let argumentsConversationId: String?
     /// The Herdr terminal the process runs in, when it runs in one.
     public let herdr: HerdrTerminal?
     /// The Orca chat the process belongs to, when Orca started it.
@@ -28,7 +33,8 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
 
     public init(
         pid: Int32, executable: String, cwd: String?, configDir: String?, spilloverProfile: String?,
-        startedAt: Date?, conversationId: String? = nil, herdr: HerdrTerminal? = nil, orca: OrcaChat? = nil
+        startedAt: Date?, conversationId: String? = nil, herdr: HerdrTerminal? = nil, orca: OrcaChat? = nil,
+        argumentsConversationId: String?? = nil
     ) {
         self.pid = pid
         self.executable = executable
@@ -37,6 +43,7 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
         self.spilloverProfile = spilloverProfile
         self.startedAt = startedAt
         self.conversationId = conversationId
+        self.argumentsConversationId = argumentsConversationId ?? conversationId
         self.herdr = herdr
         self.orca = orca
     }
@@ -45,7 +52,8 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
     public func with(conversationId: String?) -> RunningSession {
         RunningSession(
             pid: pid, executable: executable, cwd: cwd, configDir: configDir, spilloverProfile: spilloverProfile,
-            startedAt: startedAt, conversationId: conversationId, herdr: herdr, orca: orca)
+            startedAt: startedAt, conversationId: conversationId, herdr: herdr, orca: orca,
+            argumentsConversationId: .some(argumentsConversationId))
     }
 }
 

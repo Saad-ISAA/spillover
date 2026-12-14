@@ -83,7 +83,12 @@ public struct OrcaChats {
             do {
                 guard try end(session) else { return .failed(ResumeFailure.stillOnOldAccount.localizedDescription) }
             } catch SessionControl.EndError.notTheSameSession {
-                // It ended by itself meanwhile.
+                // Ended by itself meanwhile only if its process is really gone. One still running
+                // stays on the old account: no consent is granted and nothing is sent to it.
+                let stillRuns = sessions().contains {
+                    !SessionControl.isGone(session, now: $0.pid == session.pid ? $0 : nil)
+                }
+                if stillRuns { return .failed(ResumeFailure.stillOnOldAccount.localizedDescription) }
             } catch {
                 return .failed(error.localizedDescription)
             }

@@ -113,7 +113,9 @@ public struct ChatResumes {
             do {
                 guard try ChatMover.end(session) else { throw ResumeFailure.stillOnOldAccount }
             } catch SessionControl.EndError.notTheSameSession {
-                continue  // it ended by itself meanwhile
+                // Ended by itself meanwhile, if it is really gone; otherwise it still runs there.
+                guard SessionControl.isGone(session) else { throw ResumeFailure.stillOnOldAccount }
+                continue
             }
         }
         // Its next message continues it on `target`, which the person's Auto folder (or their

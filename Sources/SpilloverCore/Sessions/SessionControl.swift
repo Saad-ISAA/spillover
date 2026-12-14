@@ -21,8 +21,10 @@ public enum SessionControl {
         }
     }
 
-    /// Ends `session` after checking that its pid still belongs to the same chat: same executable,
-    /// same folder, same conversation, same user. It is sent SIGINT, which a chat between turns
+    /// Ends `session` after checking that its pid still belongs to the same chat process: same
+    /// executable, folder, start, user, and the conversation its arguments name. (Not the
+    /// conversation it holds now: after `/clear` the same process holds another, and it is still
+    /// the process to end.) It is sent SIGINT, which a chat between turns
     /// handles as a clean exit; the editor then shows no error. `force` sends SIGTERM instead, for a
     /// chat that did not exit (the editor reports that exit as an error until the chat reopens).
     public static func end(_ session: RunningSession, force: Bool = false) throws {
@@ -51,7 +53,20 @@ public enum SessionControl {
     }
 
     static func isSameChat(_ a: RunningSession, _ b: RunningSession) -> Bool {
-        a.pid == b.pid && a.executable == b.executable && a.cwd == b.cwd && a.conversationId == b.conversationId
-            && a.startedAt == b.startedAt
+        a.pid == b.pid && a.executable == b.executable && a.cwd == b.cwd
+            && a.argumentsConversationId == b.argumentsConversationId && a.startedAt == b.startedAt
+    }
+
+    /// True when `session`'s process has really ended: no Claude process with its pid, or one that
+    /// started at another time (the pid was reused). After `end` throws `notTheSameSession`, only
+    /// this counts as "it ended by itself"; anything else is still running on its old account.
+    public static func isGone(_ session: RunningSession) -> Bool {
+        isGone(session, now: SessionScanner.session(pid: session.pid))
+    }
+
+    /// Pure rule (tested): `current` is what runs as the pid now.
+    static func isGone(_ session: RunningSession, now current: RunningSession?) -> Bool {
+        guard let current else { return true }
+        return current.startedAt != session.startedAt || current.executable != session.executable
     }
 }

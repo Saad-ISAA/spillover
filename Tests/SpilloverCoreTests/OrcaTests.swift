@@ -1296,4 +1296,163 @@ final class OrcaTests: XCTestCase {
         XCTAssertEqual(chats.resume(newStop, target: Profile.builtInDefault(), profiles: [Profile.builtInDefault()]), .resumed)
         XCTAssertEqual(client.sent.map(\.1), [chatSession])
     }
+
+    // MARK: Final review: ending and resuming a chat after /clear
+
+    func testTheSameProcessAfterClearIsStillTheSameChat() {
+        let started = Date()
+        let byArguments = RunningSession(
+            pid: 4242, executable: "/Users/u/.local/bin/claude", cwd: "/Users/example/app", configDir: nil,
+            spilloverProfile: nil, startedAt: started, conversationId: conversation,
+            orca: OrcaChat(sessionId: chatSession, structured: true))
+        let cleared = byArguments.with(conversationId: self.cleared)
+        XCTAssertEqual(cleared.argumentsConversationId, conversation)
+        XCTAssertTrue(SessionControl.isSameChat(cleared, byArguments), "scan and session(pid:) agree on the process")
+        XCTAssertTrue(SessionControl.isSameChat(byArguments, cleared))
+        let other = RunningSession(
+            pid: 4242, executable: "/Users/u/.local/bin/claude", cwd: "/Users/example/app", configDir: nil,
+            spilloverProfile: nil, startedAt: started.addingTimeInterval(60), conversationId: conversation)
+        XCTAssertFalse(SessionControl.isSameChat(cleared, other), "a reused pid is another process")
+        XCTAssertFalse(SessionControl.isGone(cleared, now: byArguments))
+        XCTAssertTrue(SessionControl.isGone(cleared, now: nil))
+        XCTAssertTrue(SessionControl.isGone(cleared, now: other))
+    }
+
+    #if os(Linux)
+    func testAClearedOrcaChatIsEndedThroughTheRealEndPath() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        // A copy of sh named claude (its arguments name `conversation`), started by a copy of sh
+        // in an `orcad` folder, as Orca's provider starts a chat.
+        let fake = box.root.appendingPathComponent("bin/claude")
+        let wrapper = box.root.appendingPathComponent("orca-server/orcad/bin/orca-provider-exec")
+        for url in [fake, wrapper] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(atPath: URL(fileURLWithPath: "/bin/sh").resolvingSymlinksInPath().path, toPath: url.path)
+        }
+        let config = try box.mkdir("config")
+        let child = Process()
+        child.executableURL = wrapper
+        child.arguments = ["-c", "\"$0\" -c 'sleep 20 & trap \"kill $!; exit 0\" INT TERM; wait' --resume \(conversation); :", fake.path]
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        child.currentDirectoryURL = try box.mkdir("app")
+        child.environment = [
+            "CLAUDE_CONFIG_DIR": config.path, "ORCA_AGENT_SESSION_ID": "orca_session_id:\(chatSession)",
+            "ORCA_STRUCTURED_SESSION": "1", "PATH": "/usr/bin:/bin",
+        ]
+        try child.run()
+        defer { if child.isRunning { child.terminate() }; child.waitUntilExit() }
+
+        let scanner = SessionScanner(env: box.env)
+        var found: RunningSession?
+        for _ in 0..<50 where found == nil {
+            found = scanner.scan().first { $0.executable == fake.path }
+            if found == nil { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        let byArguments = try XCTUnwrap(found)
+        XCTAssertEqual(byArguments.orca?.sessionId, chatSession)
+        XCTAssertEqual(byArguments.conversationId, conversation)
+        // The chat ran /clear: Claude's record of the process now names another conversation.
+        let procStart = try XCTUnwrap(SessionScanner.procStart(byArguments.pid))
+        try SafeFS.ensureDir(config.appendingPathComponent("sessions"))
+        try registry(pid: byArguments.pid, sessionId: cleared, procStart: procStart, startedAt: byArguments.startedAt ?? Date())
+            .write(to: config.appendingPathComponent("sessions/\(byArguments.pid).json"))
+        let session = try XCTUnwrap(scanner.scan().first { $0.pid == byArguments.pid })
+        XCTAssertEqual(session.conversationId, cleared)
+        XCTAssertEqual(SessionScanner.session(pid: session.pid)?.conversationId, conversation, "the arguments still name the old one")
+
+        XCTAssertNoThrow(try SessionControl.end(session, force: true))
+        var ended = false
+        for _ in 0..<50 where !ended {
+            ended = SessionScanner.session(pid: session.pid) == nil
+            if !ended { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(SessionControl.isGone(session))
+    }
+    #endif
+
+    final class Granted: @unchecked Sendable { var ends: [Int32] = [] }
+
+    func testResumingAClearedChatOnAnotherAccountEndsItsProcessFirst() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        let work = Profile(id: "work", displayName: "Work", configDir: "/Users/example/.spillover/profiles/work")
+        let process = orcaSession().with(conversationId: cleared)
+        let client = FakeClient()
+        let ended = Granted()
+        let chats = OrcaChats(env: box.env, client: client, sessions: { [process] }, end: { ended.ends.append($0.pid); return true })
+        let stopped = LimitStop(
+            conversationId: cleared, cwd: "/Users/example/app", title: "After clear", stoppedAt: Date(), profileId: Profile.defaultID,
+            transcript: URL(fileURLWithPath: "/dev/null"), entrypoint: "orca")
+        XCTAssertEqual(chats.resume(stopped, target: work, profiles: [Profile.builtInDefault(), work]), .resumed)
+        XCTAssertEqual(ended.ends, [4242], "the process on the old account is ended before the message")
+        XCTAssertEqual(client.sent.map(\.1), [chatSession])
+    }
+
+    func testAResumeNeverSendsToAProcessThatCouldNotBeEnded() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        let work = Profile(id: "work", displayName: "Work", configDir: "/Users/example/.spillover/profiles/work")
+        let process = orcaSession().with(conversationId: cleared)
+        let client = FakeClient()
+        let stopped = LimitStop(
+            conversationId: cleared, cwd: "/Users/example/app", title: "After clear", stoppedAt: Date(), profileId: Profile.defaultID,
+            transcript: URL(fileURLWithPath: "/dev/null"), entrypoint: "orca")
+        // end says it is not the same session, but the process still runs on the old account.
+        let refused = OrcaChats(
+            env: box.env, client: client, sessions: { [process] }, end: { _ in throw SessionControl.EndError.notTheSameSession })
+        guard case .failed = refused.resume(stopped, target: work, profiles: [Profile.builtInDefault(), work]) else {
+            return XCTFail("expected a failure")
+        }
+        XCTAssertTrue(client.sent.isEmpty)
+        XCTAssertFalse(MoveConsents(env: box.env).allows(cleared, on: work.id), "no consent for a chat still on the old account")
+        // Any other end failure: the same.
+        let failing = OrcaChats(env: box.env, client: client, sessions: { [process] }, end: { _ in false })
+        guard case .failed = failing.resume(stopped, target: work, profiles: [Profile.builtInDefault(), work]) else {
+            return XCTFail("expected a failure")
+        }
+        XCTAssertTrue(client.sent.isEmpty)
+        // It really ended meanwhile (gone from the process list): the resume goes ahead.
+        final class Calls: @unchecked Sendable { var n = 0 }
+        let calls = Calls()
+        let gone = OrcaChats(
+            env: box.env, client: client,
+            sessions: { calls.n += 1; return calls.n == 1 ? [process] : [] },
+            end: { _ in throw SessionControl.EndError.notTheSameSession })
+        XCTAssertEqual(gone.resume(stopped, target: work, profiles: [Profile.builtInDefault(), work]), .resumed)
+        XCTAssertEqual(client.sent.map(\.1), [chatSession])
+    }
+
+    func testTheCommandExits3WhenBusyAnd4ForOtherRefusals() throws {
+        let f = try fixture()
+        let s = setup(f, service: FakeService())
+        final class Out: @unchecked Sendable { var lines: [String] = [] }
+        func run(_ verb: String?, force: Bool = false, json: Bool = true) throws -> (Int32, String) {
+            let out = Out()
+            let code = try OrcaCommand.run(verb, force: force, json: json, setup: s, home: f.box.home.path) { out.lines.append($0) }
+            return (code, out.lines.joined(separator: "\n"))
+        }
+        func outcome(_ text: String) -> String? {
+            (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])?["outcome"] as? String
+        }
+        try agents(f, [(chatSession, "chat", "working")])
+        let busy = try run("on")
+        XCTAssertEqual(busy.0, 3)
+        XCTAssertEqual(outcome(busy.1), "busy")
+        let busyText = try run("off", json: false)
+        XCTAssertEqual(busyText.0, 0, "off with nothing to undo is not refused")
+        let locked = try SafeFS.withLockOrFail(s.lockFile, busy: OrcaSetup.Failure.locked) { try run("on", force: true) }
+        XCTAssertEqual(locked.0, 4)
+        XCTAssertEqual(outcome(locked.1), "refused")
+        let lockedText = try SafeFS.withLockOrFail(s.lockFile, busy: OrcaSetup.Failure.locked) { try run("on", force: true, json: false) }
+        XCTAssertEqual(lockedText.0, 4)
+        XCTAssertTrue(lockedText.1.hasPrefix(OrcaSetup.Failure.locked.localizedDescription), lockedText.1)
+        let done = try run("on", force: true)
+        XCTAssertEqual(done.0, 0)
+        XCTAssertEqual(outcome(done.1), "on")
+        XCTAssertEqual(try run(nil).0, 0)
+        XCTAssertThrowsError(try run("sideways")) { XCTAssertEqual($0 as? OrcaCommand.UsageError, OrcaCommand.UsageError(text: OrcaCommand.usage)) }
+    }
 }

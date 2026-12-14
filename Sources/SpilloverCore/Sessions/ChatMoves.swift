@@ -55,6 +55,8 @@ public struct ChatMove: Equatable, Sendable {
 public enum MoveFailure: Error, Equatable, LocalizedError {
     case stillBusy
     case transcriptMissing
+    /// The chat's process could not be ended (it still runs, on its current account).
+    case notEnded
 
     public var errorDescription: String? {
         switch self {
@@ -62,6 +64,8 @@ public enum MoveFailure: Error, Equatable, LocalizedError {
             return "the chat (or a background task it started) was still working. It keeps its current account; try again when it is idle."
         case .transcriptMissing:
             return "its conversation file was not found, so it was left running on its current account."
+        case .notEnded:
+            return "its process could not be ended, so it was left running on its current account."
         }
     }
 }
@@ -360,6 +364,8 @@ public struct ChatMover {
         do {
             _ = try Self.end(session)
         } catch SessionControl.EndError.notTheSameSession {
+            // Closed meanwhile, if it is really gone; a process still running was not moved.
+            guard SessionControl.isGone(session) else { throw MoveFailure.notEnded }
             return .closed
         }
         // Nothing is opened in the editor: a chat ended this way keeps its conversation in its
