@@ -524,3 +524,86 @@ export interface OrcaStatus {
   /** After a restart: passed, or unavailable when Orca's log could not be read. */
   corruptionCheck?: "passed" | "unavailable";
 }
+
+/** `spillover connect herdr|orca [--check] --json`: what Spillover uses to reach the tool, whether
+ *  it answers, and what it holds, each folder with the account it routes to. */
+export type ConnectionTool = "herdr" | "orca";
+
+export interface ConnectionSetting {
+  key: string;
+  label: string;
+  value?: string;
+  /** chosen (in Setup), environment, found, or missing. */
+  source: "chosen" | "environment" | "found" | "missing";
+}
+
+export interface ConnectionAccount {
+  /** The account's id, "auto" for an Auto folder; absent when no route covers the folder. */
+  profileId?: string;
+  name: string;
+  /** route, auto, mainRepository, unrouted or refused. */
+  source: string;
+  routeFolder?: string;
+}
+
+export interface ConnectionChat {
+  /** Herdr: the terminal's address. Orca: the agent's session id (may be empty). */
+  id: string;
+  title: string;
+  tab?: string;
+  kind: string;
+  state?: string;
+  conversationId?: string;
+  folder?: string;
+  account?: ConnectionAccount;
+  /** An idle Herdr Claude chat that can move into Orca now. */
+  movable: boolean;
+}
+
+export interface ConnectionSpace {
+  id: string;
+  name: string;
+  folder?: string;
+  account?: ConnectionAccount;
+  chats: ConnectionChat[];
+}
+
+export interface ConnectionBot {
+  id: string;
+  name: string;
+  agent: string;
+  purpose?: string;
+  paused: boolean;
+  chats: number;
+}
+
+export interface ConnectionReport {
+  tool: ConnectionTool;
+  reachable: boolean;
+  reason?: string;
+  version?: string;
+  settings: ConnectionSetting[];
+  spaces: ConnectionSpace[];
+  bots: ConnectionBot[];
+}
+
+/** `spillover connect move <terminal> --json` (and `connect moves --json`, a list of these). */
+export interface ConnectionMoveRecord {
+  id: string;
+  conversationId: string;
+  folder: string;
+  herdrTerminal: string;
+  herdrSocket?: string;
+  space?: string;
+  tab?: string;
+  title: string;
+  claudeOptions: string[];
+  account?: string;
+  orcaWorkspace?: string;
+  orcaTerminal?: string;
+  forced: boolean;
+  status: "started" | "moved" | "rolledBack" | "failed";
+  reason?: string;
+  startedAt: string;
+  finishedAt?: string;
+}

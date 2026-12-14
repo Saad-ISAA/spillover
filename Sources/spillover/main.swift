@@ -101,6 +101,16 @@ let help = """
                                               refused while Orca agents work or wait for an
                                               answer, unless --force; exits 3 when refused for
                                               that, 4 when refused for another reason)
+      spillover connect herdr [--hc <path>] [--socket <path>] [--reset] [--check] [--json]
+      spillover connect orca [--data <folder>] [--profile <id>] [--cli <path>] [--reset] [--check] [--json]
+                                              Save what Spillover uses to reach Herdr or Orca (found
+                                              by itself unless given), then check it (read-only) and
+                                              list its spaces, chats and bots with their accounts;
+                                              --check only checks
+      spillover connect move <herdr-terminal> [--force] [--json]
+                                              Move an idle Herdr chat into Orca (same conversation
+                                              and folder); put back if any step fails
+      spillover connect moves [--json]        Chats moved between Herdr and Orca
       spillover chats continue <id> [--moved] --json
                                               After you answered Claude in a Herdr chat, continue it
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
@@ -159,6 +169,8 @@ do {
         try commands.open(args)
     case "orca":
         try commands.orca(args)
+    case "connect":
+        try commands.connect(args)
     case let other?:
         Out.err("Unknown command '\(other)'.\n")
         print(help)

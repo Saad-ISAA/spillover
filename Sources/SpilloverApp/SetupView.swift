@@ -61,6 +61,15 @@ struct SetupView: View {
                 }
             }
 
+            if Herdr(env: model.env).isFound || Orca(env: model.env).isInstalled {
+                settingRow(
+                    "Connections",
+                    "What Spillover uses to reach Herdr and Orca, found by itself unless you change it. Check reads what each holds (nothing is changed): Herdr's spaces and chats, Orca's workspaces, chats and bots, each folder with the account it uses. An idle Herdr chat can move into Orca, with the same conversation and folder; if any step fails it is put back."
+                ) {
+                    ConnectionsSection()
+                }
+            }
+
             settingRow(
                 "Auto",
                 "Folders set to Auto stay on one account until it reaches the threshold, then switch to the account with the most room (session and week limits both count). Open chats move after their current reply, with their history; one that had background work running is resumed on the new account to pick that work up again."

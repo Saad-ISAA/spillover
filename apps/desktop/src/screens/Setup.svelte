@@ -12,6 +12,7 @@
   import Icon from "../components/Icon.svelte";
   import AppIcon from "../components/AppIcon.svelte";
   import Modal from "../components/Modal.svelte";
+  import Connections from "./Connections.svelte";
 
   let confirmUndo = $state(false);
   let replaceTarget = $state<EditorState | undefined>(undefined);
@@ -55,6 +56,10 @@
 
   {#if setup?.orca?.found}
     {@render settingRow("Orca", "Orca starts its chats with its own claude. With this on, it starts them through Spillover's claude instead, so they use the folder's account, can be moved and resumed, and Orca's session search covers every account. Turning it on or off restarts Orca; its settings are backed up first and put back if Orca does not start.", orca)}
+  {/if}
+
+  {#if setup?.herdr?.found || setup?.orca?.found}
+    {@render settingRow("Connections", "What Spillover uses to reach Herdr and Orca, found by itself unless you change it. Check reads what each holds (nothing is changed): Herdr's spaces and chats, Orca's workspaces, chats and bots, each folder with the account it uses. An idle Herdr chat can move into Orca, with the same conversation and folder; if any step fails it is put back.", connections)}
   {/if}
 
   {#if setup?.usageTimer !== undefined}
@@ -261,6 +266,10 @@
     <span class="spacer"></span>
     <Switch checked={on} {label} {disabled} onchange={set} />
   </div>
+{/snippet}
+
+{#snippet connections()}
+  <Connections />
 {/snippet}
 
 {#snippet timer()}

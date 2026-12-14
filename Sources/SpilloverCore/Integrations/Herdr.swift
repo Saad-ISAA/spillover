@@ -23,7 +23,11 @@ public struct HerdrTerminal: Equatable, Sendable, Codable {
 /// (`--` keeps claude's own options away from hc), `hc rm <terminal>` for that ended terminal, and
 /// `hc get --json <terminal>`, of which only the program's status word, and for an ended chat its
 /// terminal's name, labels, keep setting and claude's own options, are read. Nothing on a
-/// terminal's screen is read.
+/// terminal's screen is read. For Setup's Connections (read-only): `hc server status --json`
+/// (its version) and `hc ls --json` (each terminal's address, name, folder, labels, status and the
+/// program in front). Moving a chat to Orca removes its tab: `hc kill <terminal>`, then `hc rm`.
+///
+/// The person can choose the `hc` to use and the core's socket in Setup (`ConnectionSettings`).
 public struct Herdr {
     public static let terminalKey = "HC_TERMINAL_ID"
     public static let socketKey = "HC_TERMINAL_SOCKET"
@@ -67,6 +71,9 @@ public struct Herdr {
     /// a desktop often have a short PATH).
     public func executable() -> String? {
         let fm = FileManager.default
+        if let chosen = ConnectionSettingsStore(env: env).load().herdr.hc {
+            return fm.isExecutableFile(atPath: chosen) ? chosen : nil
+        }
         var dirs = (env.processEnv["PATH"] ?? "").split(separator: ":").map(String.init)
         dirs.append(env.home.appendingPathComponent(".local/bin").path)
         for dir in dirs where !dir.isEmpty {
@@ -124,6 +131,97 @@ public struct Herdr {
             let error = obj["error"] as? [String: Any]
         else { return nil }
         return error["kind"] as? String
+    }
+
+    // MARK: Listing (read-only, for Setup's Connections)
+
+    /// One terminal as `hc ls --json` / `hc get --json` show it; only these fields are read.
+    public struct TerminalInfo: Equatable, Sendable, Codable {
+        public let address: String
+        public let name: String?
+        /// The program's folder (the one in front, else the terminal's).
+        public let cwd: String?
+        /// running or finished.
+        public let state: String?
+        /// The program's own status word (idle, working, done, blocked, error).
+        public let status: String?
+        public let space: String?
+        public let tab: String?
+        /// What Herdr shows for it (`where` label), such as `App / 1 · Docs`.
+        public let place: String?
+        /// The program in front: its arguments and pid.
+        public let argv: [String]
+        public let pid: Int32?
+
+        /// A Claude chat: the program in front is a claude.
+        public var isClaude: Bool { argv.first.map { ($0 as NSString).lastPathComponent == "claude" } ?? false }
+
+        /// The conversation its claude was started with (`--resume` or `--session-id`).
+        public var conversationId: String? { ConversationID.of(args: argv) }
+
+        /// A title for the chat: the tab's part of `where`, else the terminal's name, else its folder.
+        public var title: String {
+            if let place, let range = place.range(of: " · ") {
+                let tail = String(place[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !tail.isEmpty { return tail }
+            }
+            if let name, !name.isEmpty { return name }
+            return cwd.map { ($0 as NSString).lastPathComponent } ?? address
+        }
+
+        public var isWaitingOnAQuestion: Bool { status == "blocked" }
+        /// Between turns: a chat that can be ended without cutting work off.
+        public var isIdle: Bool { status == "idle" || status == "done" }
+    }
+
+    /// The core's version (`hc server status --json`), or a failure saying why it is not reachable.
+    public func serverVersion() throws -> String {
+        let out = try run(["server", "status", "--json"], socket: nil)
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] else {
+            throw Failure.failed("hc server status did not answer in JSON")
+        }
+        return obj["version"] as? String ?? "unknown"
+    }
+
+    /// Live terminals (`hc ls --json`).
+    public func terminals() throws -> [TerminalInfo] {
+        Self.parseTerminals(try run(["ls", "--json"], socket: nil))
+    }
+
+    /// One terminal (`hc get --json`), or nil when hc does not know it.
+    public func info(of terminal: HerdrTerminal) -> TerminalInfo? {
+        guard let out = try? run(["get", "--json", terminal.id], socket: terminal.socket),
+            let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any]
+        else { return nil }
+        return Self.terminalInfo(obj)
+    }
+
+    /// Ends the program in `terminal` and removes it, with its tab. hc refuses to remove a live
+    /// terminal, so a failed `kill` (its program had already ended) is not an error; `rm` is.
+    public func remove(_ terminal: HerdrTerminal) throws {
+        _ = try? run(["kill", terminal.id], socket: terminal.socket)
+        try run(["rm", terminal.id], socket: terminal.socket)
+    }
+
+    /// Pure rule (tested): `terminals` of `hc ls --json` (or a bare list).
+    static func parseTerminals(_ json: String) -> [TerminalInfo] {
+        let any = try? JSONSerialization.jsonObject(with: Data(json.utf8))
+        let list = (any as? [String: Any])?["terminals"] as? [[String: Any]] ?? any as? [[String: Any]] ?? []
+        return list.compactMap(terminalInfo)
+    }
+
+    static func terminalInfo(_ t: [String: Any]) -> TerminalInfo? {
+        guard let address = t["address"] as? String ?? t["id"] as? String, !address.isEmpty else { return nil }
+        let labels = t["labels"] as? [String: Any] ?? [:]
+        let front = t["foreground"] as? [String: Any] ?? [:]
+        let argv = (front["argv"] as? [String]) ?? (t["argv"] as? [String]) ?? []
+        let status = (t["status"] as? [String: Any])?["state"] as? String
+        let nonEmpty = { (v: Any?) -> String? in (v as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        return TerminalInfo(
+            address: address, name: nonEmpty(t["name"]), cwd: nonEmpty(front["cwd"]) ?? nonEmpty(t["cwd"]),
+            state: nonEmpty(t["state"]), status: status, space: nonEmpty(labels["herdr.space"]),
+            tab: nonEmpty(labels["herdr.tab"]), place: nonEmpty(labels["where"]), argv: argv,
+            pid: (front["pid"] as? NSNumber).map { Int32(truncating: $0) })
     }
 
     /// Starts the conversation again, through Spillover's claude so it runs on the folder's
@@ -264,7 +362,11 @@ public struct Herdr {
         // Talk to the core the chat's terminal belongs to, as an outside caller (never as that
         // terminal itself).
         environment.removeValue(forKey: Self.terminalKey)
-        if let socket { environment[Self.socketKey] = socket } else { environment.removeValue(forKey: Self.socketKey) }
+        if let socket = socket ?? ConnectionSettingsStore(env: env).load().herdr.socket {
+            environment[Self.socketKey] = socket
+        } else {
+            environment.removeValue(forKey: Self.socketKey)
+        }
         let result = runner.run(hc, args, env: environment, timeout: 30)
         guard result.succeeded else {
             if Self.errorKind(result.stderr) == "blocked" { throw Failure.blocked }

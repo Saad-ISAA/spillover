@@ -33,6 +33,14 @@ public struct ProcessAncestor: Equatable, Sendable {
 /// each agent's `orcaSessionId`, `kind`, `agent` and `state` are read), `orca-ide agent send <id>
 /// <text> --json` (to an Orca chat only, never a terminal agent), and `orca-ide status --json`
 /// (whether its runtime is reachable).
+///
+/// For Setup's Connections, read-only: `orca-ide --version`, `repo list --json`, `worktree list
+/// --json` and `bot list --json` (ids, names, folders and chat counts only). Moving a Herdr chat
+/// in uses `terminal create` (in the chat's workspace, running Spillover's claude to resume it),
+/// `terminal read` (to answer Claude's questions on the way), `terminal send` and, to undo it,
+/// `terminal close`.
+///
+/// The person can choose Orca's data folder, profile and `orca-ide` in Setup (`ConnectionSettings`).
 public struct Orca: Sendable {
     public static let sessionKey = "ORCA_AGENT_SESSION_ID"
     public static let structuredKey = "ORCA_STRUCTURED_SESSION"
@@ -101,6 +109,7 @@ public struct Orca: Sendable {
     /// unit and its chats carry), else the usual place on this system that holds Orca's profile
     /// index.
     public var dataDir: URL {
+        if let chosen = settings.dataDir { return URL(fileURLWithPath: chosen, isDirectory: true) }
         if let set = env.processEnv["ORCA_USER_DATA_PATH"], set.hasPrefix("/") {
             return URL(fileURLWithPath: set, isDirectory: true)
         }
@@ -123,12 +132,15 @@ public struct Orca: Sendable {
         return out
     }
 
-    public var paths: OrcaPaths { OrcaPaths(dataDir: dataDir) }
+    public var paths: OrcaPaths { OrcaPaths(dataDir: dataDir, chosenProfile: settings.profile) }
+
+    private var settings: ConnectionSettings.OrcaChoice { ConnectionSettingsStore(env: env).load().orca }
 
     /// `orca-ide` on the PATH, else in Orca's own `cli/bin` folder, else where the Orca server
     /// package puts it.
     public func executable() -> String? {
         let fm = FileManager.default
+        if let chosen = settings.cli { return fm.isExecutableFile(atPath: chosen) ? chosen : nil }
         var dirs = (env.processEnv["PATH"] ?? "").split(separator: ":").map(String.init)
         dirs.append(dataDir.appendingPathComponent("cli/bin").path)
         dirs.append("/opt/orca-server/bin")
@@ -161,6 +173,9 @@ public struct Orca: Sendable {
         public let agent: String
         /// working, blocked, waiting or done.
         public let state: String
+        /// The Orca workspace (worktree) it is open in, and its tab title, when Orca said.
+        public var worktreeId: String? = nil
+        public var title: String? = nil
 
         public var isChat: Bool { kind == "chat" }
         /// blocked and waiting both mean the agent needs a person.
@@ -171,7 +186,8 @@ public struct Orca: Sendable {
         Self.parseAgents(try run(["agent", "list", "--json"]))
     }
 
-    /// Pure rule (tested): `result.agents` of `orca-ide agent list --json`; only the four fields.
+    /// Pure rule (tested): `result.agents` of `orca-ide agent list --json`; only the four fields,
+    /// and where it is open (workspace and title).
     static func parseAgents(_ json: String) -> [Agent] {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
             let result = obj["result"] as? [String: Any], let list = result["agents"] as? [[String: Any]]
@@ -180,7 +196,9 @@ public struct Orca: Sendable {
             guard let kind = a["kind"] as? String else { return nil }
             return Agent(
                 sessionId: (a["orcaSessionId"] as? String).flatMap(bareSessionId), kind: kind,
-                agent: a["agent"] as? String ?? "", state: a["state"] as? String ?? "")
+                agent: a["agent"] as? String ?? "", state: a["state"] as? String ?? "",
+                worktreeId: (a["worktreeId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                title: (a["title"] as? String).flatMap { $0.isEmpty ? nil : $0 })
         }
     }
 
@@ -214,6 +232,140 @@ public struct Orca: Sendable {
         return runtime["reachable"] as? Bool == true
     }
 
+    // MARK: Listing (read-only, for Setup's Connections)
+
+    /// A workspace: an Orca worktree, or a project folder Orca opens as one. Its id is Orca's
+    /// worktree id, `<repo id>::<folder>`, which agents name as their `worktreeId`.
+    public struct Workspace: Equatable, Sendable, Codable {
+        public let id: String
+        public let repoId: String
+        public let name: String
+        public let path: String
+        public let branch: String?
+
+        /// How `orca-ide terminal create --worktree` names it.
+        public var selector: String { "id:\(repoId)::\(path)" }
+    }
+
+    public struct Bot: Equatable, Sendable, Codable {
+        public let id: String
+        public let name: String
+        public let agent: String
+        public let specialty: String?
+        public let paused: Bool
+        public let chats: Int
+    }
+
+    /// Orca's version: what its runtime reports, else `orca-ide --version`.
+    public func version() -> String? {
+        if let out = try? run(["status", "--json"], timeout: 20), let v = Self.parseAppVersion(out) { return v }
+        guard let out = try? run(["--version"], timeout: 10) else { return nil }
+        let first = out.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return first.first?.isNumber == true && first.count < 40 ? first : nil
+    }
+
+    static func parseAppVersion(_ json: String) -> String? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let runtime = result["runtime"] as? [String: Any],
+            let v = runtime["appVersion"] as? String, !v.isEmpty
+        else { return nil }
+        return v
+    }
+
+    /// Worktrees, then project folders that are not one (`repo list`), by folder.
+    public func workspaces() throws -> [Workspace] {
+        Self.parseWorkspaces(worktrees: try run(["worktree", "list", "--json"]), repos: try run(["repo", "list", "--json"]))
+    }
+
+    /// Pure rule (tested).
+    static func parseWorkspaces(worktrees: String, repos: String) -> [Workspace] {
+        func list(_ json: String, _ key: String) -> [[String: Any]] {
+            guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                let result = obj["result"] as? [String: Any]
+            else { return [] }
+            return result[key] as? [[String: Any]] ?? []
+        }
+        var out: [Workspace] = []
+        var repoNames: [String: String] = [:]
+        for r in list(repos, "repos") {
+            if let id = r["id"] as? String, let name = r["displayName"] as? String, !name.isEmpty { repoNames[id] = name }
+        }
+        for w in list(worktrees, "worktrees") where w["isArchived"] as? Bool != true {
+            guard let id = w["id"] as? String, let repo = w["repoId"] as? String, let path = w["path"] as? String,
+                path.hasPrefix("/")
+            else { continue }
+            // A repository's main worktree goes by the repository's name; another by both.
+            let own = (w["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (path as NSString).lastPathComponent
+            let name: String
+            if let repoName = repoNames[repo] {
+                name = w["isMainWorktree"] as? Bool == true || own == repoName ? repoName : "\(repoName) / \(own)"
+            } else {
+                name = own
+            }
+            out.append(Workspace(id: id, repoId: repo, name: name, path: path, branch: w["branch"] as? String))
+        }
+        let known = Set(out.map(\.path))
+        for r in list(repos, "repos") {
+            guard let id = r["id"] as? String, let path = r["path"] as? String, path.hasPrefix("/"), !known.contains(path)
+            else { continue }
+            let name = (r["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (path as NSString).lastPathComponent
+            out.append(Workspace(id: "\(id)::\(path)", repoId: id, name: name, path: path, branch: nil))
+        }
+        return out.sorted { $0.path < $1.path }
+    }
+
+    public func bots() throws -> [Bot] {
+        Self.parseBots(try run(["bot", "list", "--json"]))
+    }
+
+    /// Pure rule (tested): `result.bots`; only names, agent, purpose, paused and the chat count.
+    static func parseBots(_ json: String) -> [Bot] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let list = result["bots"] as? [[String: Any]]
+        else { return [] }
+        return list.compactMap { b in
+            guard let id = b["id"] as? String else { return nil }
+            return Bot(
+                id: id, name: b["name"] as? String ?? id, agent: b["agent"] as? String ?? "",
+                specialty: (b["specialty"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                paused: b["paused"] as? Bool ?? false,
+                chats: ((b["chats"] as? [String: Any])?["count"] as? NSNumber)?.intValue ?? 0)
+        }
+    }
+
+    // MARK: Terminals (moving a chat in)
+
+    /// Opens a terminal tab in `workspace` running `command`; returns its handle.
+    public func createTerminal(in workspace: String, title: String, command: String) throws -> String {
+        let out = try run(["terminal", "create", "--worktree", workspace, "--title", title, "--command", command, "--json"])
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let terminal = result["terminal"] as? [String: Any],
+            let handle = terminal["handle"] as? String, !handle.isEmpty
+        else { throw Failure.failed("terminal create did not return a handle") }
+        return handle
+    }
+
+    /// The terminal's screen, as lines.
+    public func readTerminal(_ handle: String) throws -> [String] {
+        let out = try run(["terminal", "read", "--terminal", handle, "--screen", "--json"])
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let terminal = result["terminal"] as? [String: Any]
+        else { return [] }
+        return terminal["tail"] as? [String] ?? []
+    }
+
+    /// Types `text` (keys such as an arrow are escape sequences) and, with `enter`, presses Enter.
+    public func sendToTerminal(_ handle: String, text: String?, enter: Bool) throws {
+        var args = ["terminal", "send", "--terminal", handle]
+        if let text { args += ["--text", text] }
+        if enter { args.append("--enter") }
+        try run(args + ["--json"])
+    }
+
+    public func closeTerminal(_ handle: String) throws {
+        try run(["terminal", "close", "--terminal", handle, "--json"])
+    }
+
     @discardableResult
     private func run(_ args: [String], timeout: TimeInterval = 30) throws -> String {
         guard let cli = executable() else { throw Failure.notFound }
@@ -235,9 +387,12 @@ public struct Orca: Sendable {
 public struct OrcaPaths: Equatable, Sendable {
     public static let profileIndexName = "orca-profile-index.json"
     public let dataDir: URL
+    /// The profile the person chose in Setup, used while it has a state database.
+    public let chosenProfile: String?
 
-    public init(dataDir: URL) {
+    public init(dataDir: URL, chosenProfile: String? = nil) {
         self.dataDir = dataDir
+        self.chosenProfile = chosenProfile
     }
 
     /// `{"activeProfileId": …, "profiles": [{"id": …}]}`.
@@ -253,8 +408,8 @@ public struct OrcaPaths: Equatable, Sendable {
     /// Which Orca profile is in use, and how that was decided.
     public struct ActiveProfile: Equatable, Sendable {
         public let id: String
-        /// activeProfileId (Orca's profile index names it), onlyProfile (the one profile folder
-        /// with a state database) or none.
+        /// chosen (in Setup), activeProfileId (Orca's profile index names it), onlyProfile (the one
+        /// profile folder with a state database) or none.
         public let source: String
     }
 
@@ -262,6 +417,9 @@ public struct OrcaPaths: Equatable, Sendable {
     /// state database, else the only profile folder that has one.
     public func activeProfile() -> ActiveProfile? {
         let fm = FileManager.default
+        if let id = chosenProfile, Self.isProfileId(id), fm.fileExists(atPath: stateDatabase(id).path) {
+            return ActiveProfile(id: id, source: "chosen")
+        }
         if let data = try? Data(contentsOf: profileIndex),
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let id = obj["activeProfileId"] as? String, Self.isProfileId(id),
