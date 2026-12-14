@@ -30,7 +30,7 @@ public struct LimitStops {
     static let terminalEntrypoint = "cli"
     /// How Claude marks a chat Orca runs. Spillover reaches one through `orca-ide`, so these count
     /// only with Spillover's Orca setup on.
-    static let orcaEntrypoint = "orca"
+    public static let orcaEntrypoint = "orca"
 
     /// The entrypoints of chats Spillover can resume: the panel's, and a terminal's with Herdr on.
     static func resumable(herdr: Bool) -> Set<String> {
