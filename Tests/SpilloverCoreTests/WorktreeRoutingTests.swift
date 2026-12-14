@@ -25,6 +25,7 @@ final class WorktreeRoutingTests: XCTestCase {
         let worktree = try box.mkdir("orca/workspaces/app/wt")
         let gitdir = relativeGitdir ? "../../../../repos/app/.git/worktrees/wt" : main.path + "/.git/worktrees/wt"
         _ = try box.write("orca/workspaces/app/wt/.git", "gitdir: \(gitdir)\n")
+        _ = try box.write("repos/app/.git/worktrees/wt/gitdir", worktree.path + "/.git\n")
         try service.assign(folder: main.path, to: work.id)
         return Layout(box: box, service: service, main: main, worktree: worktree, work: work)
     }
@@ -109,7 +110,33 @@ final class WorktreeRoutingTests: XCTestCase {
         _ = try l.box.write("repos/app/.git/modules/lib/commondir", "../..\n")
         let lib = try l.box.mkdir("orca/lib")
         _ = try l.box.write("orca/lib/.git", "gitdir: \(l.main.path)/.git/modules/lib\n")
+        _ = try l.box.write("repos/app/.git/modules/lib/gitdir", lib.path + "/.git\n")
         XCTAssertNil(profileId(l.box, lib.path))
+    }
+
+    func testWorktreeGitdirNotPointingBackFallsThrough() throws {
+        let l = try layout()
+        // A copy of the worktree's .git file elsewhere: git's record names the real worktree.
+        let copy = try l.box.mkdir("elsewhere")
+        _ = try l.box.write("elsewhere/.git", "gitdir: \(l.main.path)/.git/worktrees/wt\n")
+        XCTAssertNil(profileId(l.box, copy.path))
+        // And with git's record missing, the worktree itself falls through.
+        try FileManager.default.removeItem(at: l.main.appendingPathComponent(".git/worktrees/wt/gitdir"))
+        XCTAssertNil(profileId(l.box, l.worktree.path))
+    }
+
+    func testGitFifoDoesNotBlock() throws {
+        let box = try Sandbox()
+        let folder = try box.mkdir("odd")
+        XCTAssertEqual(mkfifo(folder.path + "/.git", 0o600), 0)
+        XCTAssertEqual(WorktreeRule.diskProbe(folder.path + "/.git"), .file(nil))
+        XCTAssertNil(WorktreeRule.find(from: folder.path))
+    }
+
+    func testOversizedGitFileIsNotRead() throws {
+        let box = try Sandbox()
+        _ = try box.write("big/.git", "gitdir: " + String(repeating: "a", count: 5000))
+        XCTAssertEqual(WorktreeRule.diskProbe(box.home.path + "/big/.git"), .file(nil))
     }
 
     func testMissingMainRepositoryFallsThrough() throws {
@@ -127,6 +154,7 @@ final class WorktreeRoutingTests: XCTestCase {
         _ = try box.write("repos/app.git/worktrees/wt/commondir", "../..\n")
         let wt = try box.mkdir("wt")
         _ = try box.write("wt/.git", "gitdir: \(bare.path)/worktrees/wt\n")
+        _ = try box.write("repos/app.git/worktrees/wt/gitdir", wt.path + "/.git\n")
         try service.assign(folder: box.home.path + "/repos", to: work.id)
         XCTAssertNil(profileId(box, wt.path))
     }
@@ -138,6 +166,7 @@ final class WorktreeRoutingTests: XCTestCase {
             case "/w/inner/.git": return .directory
             case "/w/.git": return .file("gitdir: /m/.git/worktrees/w\n")
             case "/m/.git/worktrees/w/commondir": return .file("../..\n")
+            case "/m/.git/worktrees/w/gitdir": return .file("/w/.git\n")
             case "/m/.git": return .directory
             default: return .missing
             }

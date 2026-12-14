@@ -44,18 +44,33 @@ public enum WorktreeRule {
         find(from: path, probe: diskProbe)
     }
 
+    /// Never blocks: only a regular file (after following links) is read, opened without
+    /// waiting, and at most 4 KiB of it; a FIFO, device or larger file reads as unreadable.
     public static func diskProbe(_ path: String) -> Entry {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return .missing }
-        if isDir.boolValue { return .directory }
-        // A .git file is one short line; refuse anything large rather than read it.
-        if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
-            size.intValue > 4096
-        {
-            return .file(nil)
+        var info = stat()
+        guard stat(path, &info) == 0 else { return .missing }
+        let type = info.st_mode & S_IFMT
+        if type == S_IFDIR { return .directory }
+        guard type == S_IFREG, info.st_size <= limit else { return .file(nil) }
+
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .file(nil) }
+        defer { close(fd) }
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG else { return .file(nil) }
+        var buffer = [UInt8](repeating: 0, count: limit + 1)
+        var count = 0
+        while count <= limit {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + count, limit + 1 - count) }
+            if n < 0 { return .file(nil) }
+            if n == 0 { break }
+            count += n
         }
-        return .file(try? String(contentsOfFile: path, encoding: .utf8))
+        guard count <= limit else { return .file(nil) }
+        return .file(String(bytes: buffer[..<count], encoding: .utf8))
     }
+
+    private static let limit = 4096
 
     private static func worktree(root: String, gitFile: String, probe: (String) -> Entry) -> Found? {
         // `gitdir: <main>/.git/worktrees/<name>`, absolute or relative to the worktree.
@@ -73,6 +88,13 @@ public enum WorktreeRule {
         else { return nil }
         // It must be the folder holding `worktrees/`, and a non-bare repository's `.git`.
         guard commonDir == parent(worktreesFolder), lastComponent(commonDir) == ".git" else { return nil }
+
+        // Git's own record of where this worktree lives must point back at it, so a `.git` file
+        // copied or planted elsewhere does not borrow another repository's account.
+        guard case .file(let back?) = probe(join(gitDir, "gitdir")), let backLine = firstLine(back),
+            let backPath = clean(backLine.hasPrefix("/") ? backLine : join(gitDir, backLine)),
+            backPath == join(root, ".git")
+        else { return nil }
 
         let main = parent(commonDir)
         guard main != root, probe(join(main, ".git")) == .directory else { return nil }
