@@ -30,7 +30,7 @@ public enum ConnectCommand {
         verb: String?, target: String?, options: [String: String], reset: Bool, check: Bool, force: Bool, json: Bool,
         connections: Connections, mover: () -> ChatToOrca, moves: ConnectionMoveStore, home: String,
         line: (String) -> Void
-    ) throws -> Int32 {
+    ) async throws -> Int32 {
         let tilde = { (path: String) in path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path }
         switch verb {
         case "herdr", "orca":
@@ -52,7 +52,7 @@ public enum ConnectCommand {
         case "move":
             guard let address = target, !address.isEmpty, !address.hasPrefix("-") else { throw UsageError(text: usage) }
             do {
-                let record = try mover().move(terminal: address, force: force)
+                let record = try await mover().move(terminal: address, force: force)
                 if json { try line(encode(record)) } else { line(text(record, tilde: tilde)) }
                 return record.status == .moved ? 0 : 1
             } catch let failure as ChatToOrca.Failure {
@@ -67,6 +67,7 @@ public enum ConnectCommand {
                 return busy ? 3 : 4
             }
         case "moves":
+            moves.settle()
             let all = moves.all()
             if json { try line(encode(all)); return 0 }
             if all.isEmpty { line("No chats were moved between Herdr and Orca.") }
@@ -120,6 +121,7 @@ public enum ConnectCommand {
         if let handle = r.orcaTerminal, r.status == .moved { out += " → Orca terminal \(handle)" }
         if let account = r.account { out += " on \(account)" }
         if let reason = r.reason { out += "\n  \(reason)" }
+        if let warning = r.warning { out += "\n  \(warning)" }
         return out
     }
 

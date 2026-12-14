@@ -8,11 +8,16 @@
   it answers and why not, and what it holds: Herdr's spaces and the chats in their tabs, Orca's
   workspaces, chats and bots, each folder with the account it routes to and a way to change it.
 - Move a Herdr chat into Orca (`spillover connect move <terminal> [--force]`, or Move to Orca in
-  Setup): an idle chat is ended in Herdr and resumed with the same conversation in an Orca terminal
-  in its folder's workspace, on the folder's account; Claude's questions on the way are answered,
-  then the Herdr tab is removed. A busy chat moves only with `--force` (exit 3 otherwise). If any
-  step fails the chat is put back in its Herdr terminal. Every move is recorded
-  (`spillover connect moves`) so it can be moved back.
+  Setup): at its turn boundary, with no background task running, the chat is ended in Herdr and
+  resumed with the same conversation in an Orca terminal in its folder's workspace, on the
+  folder's account, the same way any other move readies it. Offers to install a plugin or change
+  defaults are declined; a question Spillover should not answer (folder trust, which account)
+  puts the chat back. Once it runs in Orca the move stands and the Herdr tab is removed (a tab hc
+  leaves behind is reported). A busy chat moves only with `--force` (exit 3 otherwise). Before
+  that point any failure puts the chat back in its Herdr terminal with its name, tabs and claude
+  options. One move of a chat runs at a time, shared with Auto's moves. Every move is recorded
+  (`spillover connect moves`) so it can be moved back; one cut off by a quit is marked failed when
+  Spillover starts again.
 
 ## 0.1.27 (2026-12-15)
 

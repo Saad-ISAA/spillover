@@ -170,7 +170,7 @@ do {
     case "orca":
         try commands.orca(args)
     case "connect":
-        try commands.connect(args)
+        try await commands.connect(args)
     case let other?:
         Out.err("Unknown command '\(other)'.\n")
         print(help)
