@@ -95,9 +95,13 @@ public struct Resolver {
         let insensitive = env.caseInsensitivePaths
         guard let found = WorktreeRule.find(from: path.display),
             let root = PathNormalizer.normalize(found.worktreeRoot, caseInsensitive: insensitive),
-            let recorded = PathNormalizer.normalize(found.recordedGitFile, caseInsensitive: insensitive),
-            let expected = PathNormalizer.normalize(found.worktreeRoot + "/.git", caseInsensitive: insensitive),
-            recorded.key == expected.key,
+            // Git's record must name this folder's `.git`. Compare the folders, not the files: a
+            // `.git` symlinked to a real worktree's `.git` resolves to the same file, but sits in
+            // another folder.
+            (found.recordedGitFile as NSString).lastPathComponent.lowercased() == ".git",
+            let recordedFolder = PathNormalizer.normalize(
+                (found.recordedGitFile as NSString).deletingLastPathComponent, caseInsensitive: insensitive),
+            recordedFolder.key == root.key,
             table.match(path, within: root) == nil,
             let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: insensitive),
             let route = table.match(main),

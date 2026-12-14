@@ -173,6 +173,15 @@ final class WorktreeRoutingTests: XCTestCase {
         XCTAssertEqual(profileId(box, wt.path), work.id)
     }
 
+    func testGitSymlinkedToARealWorktreeFallsThrough() throws {
+        let l = try layout()
+        let other = try l.box.mkdir("borrower")
+        try FileManager.default.createSymbolicLink(
+            at: other.appendingPathComponent(".git"), withDestinationURL: l.worktree.appendingPathComponent(".git"))
+        XCTAssertNil(profileId(l.box, other.path))
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+    }
+
     func testGitFifoDoesNotBlock() throws {
         let box = try Sandbox()
         let folder = try box.mkdir("odd")
