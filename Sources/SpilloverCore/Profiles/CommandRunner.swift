@@ -92,6 +92,9 @@ public struct SystemCommandRunner: CommandRunning {
             return CommandResult(status: -1, stderr: "\(error.localizedDescription)")
         }
         if let input, let stdin {
+            // A program that exits before reading all of its input must not take this process
+            // with it: writing to a pipe nobody reads raises SIGPIPE, which kills by default.
+            Self.ignoreBrokenPipe(input.fileHandleForWriting)
             DispatchQueue.global().async {
                 try? input.fileHandleForWriting.write(contentsOf: stdin)
                 try? input.fileHandleForWriting.close()
@@ -126,6 +129,20 @@ public struct SystemCommandRunner: CommandRunning {
             stderr: String(decoding: errBox.get(), as: UTF8.self),
             timedOut: timedOut)
     }
+
+    /// Makes a write to `handle` fail with EPIPE instead of raising SIGPIPE: per pipe on macOS,
+    /// and for the whole process on Linux, which has no per-descriptor switch.
+    static func ignoreBrokenPipe(_ handle: FileHandle) {
+        #if canImport(Darwin)
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #else
+        _ = ignoreSIGPIPE
+        #endif
+    }
+
+    #if !canImport(Darwin)
+    private static let ignoreSIGPIPE: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
+    #endif
 
     public func runInteractive(
         _ executable: String, _ args: [String], env: [String: String]?

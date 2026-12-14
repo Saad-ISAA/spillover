@@ -249,23 +249,6 @@ public struct McpLogins {
         try setFolder(folder, on: on, off: off)
     }
 
-    /// Turns `name` on in each of `folders`, keeping what their rules already say about others.
-    public func turnOn(_ name: String, in folders: [String]) throws {
-        try SafeFS.withLock(root: env.paths.root) {
-            var store = load()
-            guard store.servers.contains(where: { $0.name == name }) else { throw McpError.unknown(name) }
-            var rules = store.folders ?? [:]
-            for f in folders {
-                var r = rules[Self.key(f)] ?? FolderRule()
-                r.on = Array(Set(r.on + [name])).sorted()
-                r.off.removeAll { $0 == name }
-                rules[Self.key(f)] = r
-            }
-            store.folders = rules.isEmpty ? nil : rules
-            try save(store)
-        }
-    }
-
     /// Whether a server goes to every folder by default, or only to folders that turn it on.
     public func setEverywhere(_ name: String, _ everywhere: Bool) throws {
         try SafeFS.withLock(root: env.paths.root) {
@@ -300,9 +283,11 @@ public struct McpLogins {
 
     /// Moves a server (by candidate id, or by name when only one has it) into Spillover under
     /// `newName` (default: its current name): it is added here first, then removed from every
-    /// place it was set up with Claude's own `claude mcp remove`, run as that account.
+    /// place it was set up with Claude's own `claude mcp remove`, run as that account. With
+    /// `initialFolders`, it is added for those folders only (not every folder), in the same step,
+    /// so a remove that fails can never leave it reaching every folder.
     @discardableResult
-    public func share(_ ref: String, as newName: String? = nil) throws -> Server {
+    public func share(_ ref: String, as newName: String? = nil, initialFolders: [String]? = nil) throws -> Server {
         let all = found()
         let byId = all.filter { $0.id == ref }
         let matches = byId.isEmpty ? all.filter { $0.name == ref } : byId
@@ -312,7 +297,7 @@ public struct McpLogins {
         }
         let name = newName ?? f.name
         guard Self.isName(name) else { throw McpError.badName(name) }
-        let server = try insert(name: name, url: f.url, headers: f.headers)
+        let server = try insert(name: name, url: f.url, headers: f.headers, initialFolders: initialFolders)
         guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw McpError.claudeMissing }
         var problems: [String] = []
         for place in f.places {
@@ -327,7 +312,7 @@ public struct McpLogins {
                 directory = URL(fileURLWithPath: folder, isDirectory: true)
             }
             let result = runner.run(
-                claude, ["mcp", "remove", place.entryName, "-s", place.folder == nil ? "user" : "local"],
+                claude, ["mcp", "remove", "-s", place.folder == nil ? "user" : "local", "--", place.entryName],
                 env: childEnv, timeout: 30, stdin: nil, directory: directory)
             if !result.succeeded {
                 problems.append("\(describe(place)): " + Redaction.scrub(String((result.stderr + result.stdout).prefix(200))))
@@ -585,13 +570,25 @@ public struct McpLogins {
     // MARK: Private
 
     @discardableResult
-    private func insert(name: String, url: String, headers: [String: String]? = nil) throws -> Server {
+    private func insert(name: String, url: String, headers: [String: String]? = nil, initialFolders: [String]? = nil) throws -> Server {
         if headers == nil { try installBridge() }
         let server = try SafeFS.withLock(root: env.paths.root) { () -> Server in
             var store = load()
             guard !store.servers.contains(where: { $0.name == name }) else { throw McpError.exists(name) }
-            let s = Server(name: name, url: url, port: Self.nextPort(after: store.servers), headers: headers)
+            let s = Server(
+                name: name, url: url, port: Self.nextPort(after: store.servers), headers: headers,
+                everywhere: initialFolders == nil ? nil : false)
             store.servers.append(s)
+            if let initialFolders {
+                var rules = store.folders ?? [:]
+                for f in initialFolders {
+                    var r = rules[Self.key(f)] ?? FolderRule()
+                    r.on = Array(Set(r.on + [name])).sorted()
+                    r.off.removeAll { $0 == name }
+                    rules[Self.key(f)] = r
+                }
+                store.folders = rules.isEmpty ? nil : rules
+            }
             try save(store)
             return s
         }
@@ -681,7 +678,7 @@ public struct McpLogins {
         return order.compactMap { byId[$0] }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
-    private func describe(_ place: Place) -> String {
+    func describe(_ place: Place) -> String {
         let account = place.profile.displayName
         guard let folder = place.folder else { return "\(account), every folder (as \(place.entryName))" }
         let home = env.home.path

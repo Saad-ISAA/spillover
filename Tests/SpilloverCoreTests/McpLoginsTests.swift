@@ -70,7 +70,7 @@ final class McpLoginsTests: XCTestCase {
         let s = try logins.share("notes")
         XCTAssertEqual(s.port, 34110)
         XCTAssertTrue(runner.calls.contains { $0.args.contains("--ignore-scripts") && $0.args.contains("mcp-remote@\(McpLogins.bridgeVersion)") })
-        XCTAssertTrue(runner.calls.contains { $0.args == ["mcp", "remove", "notes", "-s", "user"] })
+        XCTAssertTrue(runner.calls.contains { $0.args == ["mcp", "remove", "-s", "user", "--", "notes"] })
         XCTAssertNil(runner.calls.first { $0.args.first == "mcp" }?.env?["CLAUDE_CONFIG_DIR"], "the normal setup is Claude's own folder")
         XCTAssertEqual(logins.status().map(\.signedIn), [false])
     }
@@ -243,7 +243,7 @@ final class McpLoginsTests: XCTestCase {
         let s = try logins.share(brand.id, as: "brand-main")
         XCTAssertEqual(s.name, "brand-main")
         let removes = runner.calls.filter { $0.args.first == "mcp" }
-        XCTAssertEqual(removes.map(\.args), [["mcp", "remove", "brand", "-s", "user"], ["mcp", "remove", "brand-site", "-s", "local"]])
+        XCTAssertEqual(removes.map(\.args), [["mcp", "remove", "-s", "user", "--", "brand"], ["mcp", "remove", "-s", "local", "--", "brand-site"]])
         XCTAssertNil(removes[0].env?["CLAUDE_CONFIG_DIR"])
         XCTAssertNotNil(removes[1].env?["CLAUDE_CONFIG_DIR"], "removed as the account it was set up in")
         XCTAssertEqual(removes[1].directory?.path, project.path)

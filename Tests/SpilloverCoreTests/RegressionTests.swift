@@ -188,4 +188,16 @@ final class RegressionTests: XCTestCase {
         XCTAssertFalse(SessionScanner.isClaudeExecutable("/usr/bin/versions/1.0"))
         XCTAssertFalse(SessionScanner.isClaudeExecutable("/usr/bin/claude-helper"))
     }
+
+    /// A program that exits before reading its input (claude refusing early, say) must not kill
+    /// Spillover with SIGPIPE when the rest of the input is written.
+    func testAChildThatExitsBeforeReadingItsInputDoesNotKillUs() {
+        let big = Data(repeating: 0x61, count: 8 << 20)
+        for _ in 0..<3 {
+            let result = SystemCommandRunner().run("/bin/sh", ["-c", "exit 3"], env: nil, timeout: 10, stdin: big, directory: nil)
+            XCTAssertEqual(result.status, 3)
+        }
+        Thread.sleep(forTimeInterval: 0.3)  // let the writer reach the closed pipe
+        XCTAssertEqual(SystemCommandRunner().run("/bin/sh", ["-c", "cat >/dev/null; echo ok"], env: nil, timeout: 10, stdin: Data("x".utf8), directory: nil).stdout, "ok\n")
+    }
 }
