@@ -851,11 +851,12 @@ struct Commands {
         case "which":
             let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
             if args.flag("json") { return try whichJSON(folder: folder) }
-            switch service.resolve(folder: folder) {
+            let explained = Resolver(env: env).explain(cwd: folder)
+            switch explained.resolution {
             case .unrouted:
                 Out.line("\(folder): no route — Claude runs with your normal (Default) account.")
             case .routed(let p, let r):
-                if Resolver(env: env).followsMainRepository(cwd: folder, route: r) {
+                if explained.viaMainRepository {
                     Out.line("\(folder): \(p.displayName) [\(p.id)] via its main repository (\(r.folder))")
                 } else {
                     Out.line("\(folder): \(p.displayName) [\(p.id)] via \(r.folder)")

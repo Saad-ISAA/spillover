@@ -202,7 +202,11 @@ public struct FrontEndCommands {
 
     public func which(folder: String) -> WhichRow {
         let routes = (try? service.routes.routes()) ?? []
-        return WhichRow(folder: folder, resolution: StateReport.resolved(service.resolve(folder: folder), routes: routes))
+        let explained = Resolver(env: env).explain(cwd: folder)
+        return WhichRow(
+            folder: folder,
+            resolution: StateReport.resolved(
+                explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository))
     }
 
     // MARK: policy

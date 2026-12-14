@@ -103,6 +103,9 @@ public struct StateReport: Encodable, Sendable {
         /// The route comes from the choice for unassigned folders rather than an assigned folder.
         public let fromUnassignedChoice: Bool
         public let message: String?
+        /// The folder is in a git worktree without a route of its own, and `via` is its main
+        /// repository's route.
+        public var viaMainRepository: Bool = false
     }
 
     public struct Folder: Encodable, Sendable {
@@ -373,7 +376,7 @@ extension StateReport {
             outOfRoom: policy.isOutOfRoom(s, now: now))
     }
 
-    public static func resolved(_ r: Resolution, routes: [Route]) -> Resolved {
+    public static func resolved(_ r: Resolution, routes: [Route], viaMainRepository: Bool = false) -> Resolved {
         switch r {
         case .unrouted:
             return Resolved(kind: "unrouted", profileId: nil, via: nil, auto: false, fromUnassignedChoice: false, message: nil)
@@ -382,7 +385,8 @@ extension StateReport {
         case .routed(let p, let route):
             return Resolved(
                 kind: "routed", profileId: p.id, via: route.folder, auto: route.profileId == Profile.autoID,
-                fromUnassignedChoice: !routes.contains { $0.folder == route.folder }, message: nil)
+                fromUnassignedChoice: !routes.contains { $0.folder == route.folder }, message: nil,
+                viaMainRepository: viaMainRepository)
         }
     }
 

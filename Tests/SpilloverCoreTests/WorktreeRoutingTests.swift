@@ -38,10 +38,13 @@ final class WorktreeRoutingTests: XCTestCase {
     func testWorktreeWithoutRouteFollowsMainRepository() throws {
         let l = try layout()
         XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
-        guard case .routed(_, let route) = Resolver(env: l.box.env).resolve(cwd: l.worktree.path, record: false) else {
-            return XCTFail("expected routed")
-        }
-        XCTAssertTrue(Resolver(env: l.box.env).followsMainRepository(cwd: l.worktree.path, route: route))
+        let explained = Resolver(env: l.box.env).explain(cwd: l.worktree.path, record: false)
+        guard case .routed(_, let route) = explained.resolution else { return XCTFail("expected routed") }
+        XCTAssertEqual(route.folder, l.main.path)
+        XCTAssertTrue(explained.viaMainRepository)
+        let row = FrontEndCommands(service: l.service).which(folder: l.worktree.path)
+        XCTAssertTrue(row.resolution.viaMainRepository)
+        XCTAssertEqual(row.resolution.via, l.main.path)
     }
 
     func testSubfolderOfWorktreeFollowsIt() throws {
@@ -55,10 +58,8 @@ final class WorktreeRoutingTests: XCTestCase {
         let other = try l.service.profiles.create(displayName: "Other")
         try l.service.assign(folder: l.worktree.path, to: other.id)
         XCTAssertEqual(profileId(l.box, l.worktree.path + "/src"), other.id)
-        guard case .routed(_, let route) = Resolver(env: l.box.env).resolve(cwd: l.worktree.path, record: false) else {
-            return XCTFail("expected routed")
-        }
-        XCTAssertFalse(Resolver(env: l.box.env).followsMainRepository(cwd: l.worktree.path, route: route))
+        XCTAssertFalse(Resolver(env: l.box.env).explain(cwd: l.worktree.path, record: false).viaMainRepository)
+        XCTAssertFalse(FrontEndCommands(service: l.service).which(folder: l.worktree.path).resolution.viaMainRepository)
     }
 
     func testRouteInsideWorktreeWins() throws {
@@ -125,6 +126,53 @@ final class WorktreeRoutingTests: XCTestCase {
         XCTAssertNil(profileId(l.box, l.worktree.path))
     }
 
+    func testRecordThroughSymlinkedParentStillMatches() throws {
+        // `git worktree add <link>/wt` records the path through the link (as /tmp on macOS does).
+        let l = try layout()
+        let link = l.box.home.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(
+            at: link, withDestinationURL: l.box.home.appendingPathComponent("orca/workspaces"))
+        _ = try l.box.write("repos/app/.git/worktrees/wt/gitdir", link.path + "/app/wt/.git\n")
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+        XCTAssertEqual(profileId(l.box, link.path + "/app/wt/src"), l.work.id)
+    }
+
+    func testRecordInOtherCaseMatchesOnCaseInsensitiveDisk() throws {
+        // The sandbox treats paths as case-insensitive (as APFS does by default).
+        let l = try layout()
+        _ = try l.box.write("repos/app/.git/worktrees/wt/gitdir", l.worktree.path.uppercased() + "/.GIT\n")
+        XCTAssertEqual(profileId(l.box, l.worktree.path), l.work.id)
+    }
+
+    func testCatchAllRouteDoesNotCountAsMainRepositorys() throws {
+        let l = try layout()
+        let catchAll = try l.service.profiles.create(displayName: "Catch-all")
+        let orca = try l.service.profiles.create(displayName: "Orca")
+        try l.service.unassign(folder: l.main.path)
+        try RouteStore(env: l.box.env).set(
+            folder: "/", profileId: catchAll.id, knownProfileIDs: [catchAll.id, orca.id, l.work.id])
+        try l.service.assign(folder: l.box.home.path + "/orca", to: orca.id)
+        XCTAssertEqual(profileId(l.box, l.worktree.path), orca.id)
+        XCTAssertFalse(Resolver(env: l.box.env).explain(cwd: l.worktree.path, record: false).viaMainRepository)
+        // The main repository itself still gets the catch-all.
+        XCTAssertEqual(profileId(l.box, l.main.path), catchAll.id)
+    }
+
+    func testBareRepositoryNamedDotGitFollowsItsParent() throws {
+        // `git init --bare /srv/p/.git`: deliberately treated like a normal repository at /srv/p.
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let work = try service.profiles.create(displayName: "Work")
+        let srv = try box.mkdir("srv/p")
+        _ = try box.mkdir("srv/p/.git/worktrees/wt")
+        _ = try box.write("srv/p/.git/worktrees/wt/commondir", "../..\n")
+        let wt = try box.mkdir("wt")
+        _ = try box.write("wt/.git", "gitdir: \(srv.path)/.git/worktrees/wt\n")
+        _ = try box.write("srv/p/.git/worktrees/wt/gitdir", wt.path + "/.git\n")
+        try service.assign(folder: srv.path, to: work.id)
+        XCTAssertEqual(profileId(box, wt.path), work.id)
+    }
+
     func testGitFifoDoesNotBlock() throws {
         let box = try Sandbox()
         let folder = try box.mkdir("odd")
@@ -174,6 +222,6 @@ final class WorktreeRoutingTests: XCTestCase {
         XCTAssertNil(WorktreeRule.find(from: "/w/inner/src", probe: probe))
         XCTAssertEqual(
             WorktreeRule.find(from: "/w/src", probe: probe),
-            WorktreeRule.Found(worktreeRoot: "/w", mainRepository: "/m"))
+            WorktreeRule.Found(worktreeRoot: "/w", mainRepository: "/m", recordedGitFile: "/w/.git"))
     }
 }

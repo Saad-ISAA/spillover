@@ -6,6 +6,11 @@ import Foundation
 /// The rule reads `.git` files only; it never runs git, so a launch stays fast. Anything it
 /// does not recognise (a normal checkout, a bare repository, a submodule, a garbled or
 /// dangling `.git` file) gives no answer, and routing carries on as before.
+///
+/// A bare repository is told apart by its folder's name: only a common git folder named `.git`
+/// counts, and its parent is the main repository. A bare repository that is itself named `.git`
+/// (`git init --bare /srv/p/.git`) therefore counts too, and its worktrees follow `/srv/p`;
+/// that is deliberate, as `/srv/p` is where such a repository's work is routed.
 public enum WorktreeRule {
     /// What sits at a path: nothing, a folder, or a file with its text (nil if unreadable).
     public enum Entry: Equatable, Sendable {
@@ -19,6 +24,12 @@ public enum WorktreeRule {
         public let worktreeRoot: String
         /// The main repository's folder (the parent of the common `.git` folder).
         public let mainRepository: String
+        /// Where git's own record (`<gitdir>/gitdir`) says this worktree's `.git` is, as written
+        /// there (only cleaned up lexically). The caller must check it names `worktreeRoot/.git`
+        /// once both are normalised (symlinks resolved, case folded where the disk ignores
+        /// case), so a `.git` file copied or planted elsewhere does not borrow another
+        /// repository's account.
+        public let recordedGitFile: String
     }
 
     /// `path` is an absolute, normalised folder. `probe` says what is at a path.
@@ -86,19 +97,17 @@ public enum WorktreeRule {
         guard case .file(let text?) = probe(join(gitDir, "commondir")), let common = firstLine(text), !common.isEmpty,
             let commonDir = clean(common.hasPrefix("/") ? common : join(gitDir, common))
         else { return nil }
-        // It must be the folder holding `worktrees/`, and a non-bare repository's `.git`.
+        // It must be the folder holding `worktrees/`, and named `.git` (not a bare `<name>.git`).
         guard commonDir == parent(worktreesFolder), lastComponent(commonDir) == ".git" else { return nil }
 
-        // Git's own record of where this worktree lives must point back at it, so a `.git` file
-        // copied or planted elsewhere does not borrow another repository's account.
+        // Git's own record of where this worktree lives; `Found.recordedGitFile` says how to check it.
         guard case .file(let back?) = probe(join(gitDir, "gitdir")), let backLine = firstLine(back),
-            let backPath = clean(backLine.hasPrefix("/") ? backLine : join(gitDir, backLine)),
-            backPath == join(root, ".git")
+            let backPath = clean(backLine.hasPrefix("/") ? backLine : join(gitDir, backLine))
         else { return nil }
 
         let main = parent(commonDir)
         guard main != root, probe(join(main, ".git")) == .directory else { return nil }
-        return Found(worktreeRoot: root, mainRepository: main)
+        return Found(worktreeRoot: root, mainRepository: main, recordedGitFile: backPath)
     }
 
     // MARK: paths
