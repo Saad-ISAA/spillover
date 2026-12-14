@@ -1,0 +1,213 @@
+import Foundation
+
+/// MCP servers that the normal setup (the Default account) sets for one folder only: Claude's
+/// local scope, what `claude mcp add` does unless told otherwise. Claude keeps them under
+/// `projects["<folder>"].mcpServers` in `~/.claude.json`. Sharing MCP servers with another
+/// account hands over only the user-wide servers (the top-level `mcpServers`), so these never
+/// reach a routed account, even in their own folder.
+///
+/// This lists them by name, folder and kind only. Their settings (command, arguments,
+/// environment, headers, address) can hold keys: they are never kept, logged or shown. The one
+/// place an entry is read whole is `share`, which hands it straight to `claude mcp add-json`.
+///
+/// Sharing one makes it reach other accounts:
+/// - an http or sse server that Spillover can sign in once for the machine moves into
+///   Spillover's MCP logins (`McpLogins.share`), still only for the folders it was set for;
+/// - any other server (a stdio command, say) moves to the user scope, where every folder and
+///   every account that shares MCP servers gets it: `claude mcp add-json <name> <entry> -s user`,
+///   then `claude mcp remove <name> -s local` in its folder.
+public struct McpScopes {
+    public struct LocalServer: Encodable, Equatable, Sendable {
+        public let name: String
+        /// The folder it is set for, as Claude stores it (absolute).
+        public let folder: String
+        /// stdio, http or sse.
+        public let kind: String
+        /// True when sharing moves it into Spillover's MCP logins (keeping it to its folder);
+        /// false when sharing moves it to the user scope (every folder).
+        public let signsInOnce: Bool
+        /// One line for the apps and `spillover status`.
+        public let hint: String
+        /// What sharing it will do, to ask before `share`.
+        public let confirm: String
+    }
+
+    public enum Shared: Equatable, Sendable {
+        /// Moved into Spillover's MCP logins under this name.
+        case login(McpLogins.Server)
+        /// Moved to the user scope.
+        case everywhere(String)
+    }
+
+    public enum ScopeError: Error, Equatable, LocalizedError {
+        case unknown(String)
+        case severalFolders(String, [String])
+        case notInFolder(String, String)
+        case userClash(String)
+        case loginClash(String)
+        case folderGone(String)
+        case claudeMissing
+        case addFailed(String, String)
+        case removeFailed(name: String, folder: String, why: String)
+        case cantMoveIn(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .unknown(let n): return "Your normal setup has no folder-only MCP server named '\(n)'."
+            case .severalFolders(let n, let folders):
+                return "'\(n)' is set for several folders (\(folders.joined(separator: ", "))). Pick one with --folder <path>."
+            case .notInFolder(let n, let f): return "'\(n)' is not set for \(f) in your normal setup."
+            case .userClash(let n):
+                return "Your normal setup already has a server named '\(n)' for every folder, so this one was left where it is. Rename one of them first."
+            case .loginClash(let n):
+                return "Spillover's MCP logins already have a server named '\(n)', so this one was left where it is. Rename one of them first."
+            case .folderGone(let f): return "\(f) no longer exists, so the server was left where it is."
+            case .claudeMissing: return "Claude Code was not found."
+            case .addFailed(let n, let why): return "Could not add '\(n)' for every folder (nothing was changed): \(why)"
+            case .removeFailed(let n, let f, let why):
+                return "'\(n)' now loads in every folder, but it could not be taken out of \(f)'s own setup, so it is set in both places: \(why). "
+                    + "To finish, run `claude mcp remove \(n) -s local` in that folder."
+            case .cantMoveIn(let n): return "'\(n)' could not move into Spillover's MCP logins (it may be there already)."
+            }
+        }
+    }
+
+    private let env: SBEnvironment
+    private let runner: CommandRunning
+
+    public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
+        self.env = env
+        self.runner = runner
+    }
+
+    // MARK: Reading
+
+    /// The normal setup's folder-only servers, sorted by name then folder.
+    public func local() -> [LocalServer] {
+        entries().map { e in
+            let movesIn = Self.movesIn(e.entry)
+            let folder = shown(e.folder)
+            return LocalServer(
+                name: e.name, folder: e.folder, kind: McpLogins.kind(e.entry), signsInOnce: movesIn,
+                hint: "\(e.name) is set only for \(folder) in your normal setup and won't reach other accounts",
+                confirm: movesIn
+                    ? "'\(e.name)' will move into Spillover's MCP logins: every account gets it in \(folder), and it signs in once for all of them."
+                    : "'\(e.name)' will move out of \(folder) into your user setup. It will then load in every folder, for your normal setup and every account that shares MCP servers.")
+        }
+    }
+
+    /// The one server `name` (in `folder`, when given) names.
+    public func find(_ name: String, folder: String? = nil) throws -> LocalServer {
+        let named = local().filter { $0.name == name }
+        guard !named.isEmpty else { throw ScopeError.unknown(name) }
+        if let folder {
+            let k = McpLogins.key(folder)
+            guard let one = named.first(where: { McpLogins.key($0.folder) == k }) else { throw ScopeError.notInFolder(name, folder) }
+            return one
+        }
+        guard named.count == 1 else { throw ScopeError.severalFolders(name, named.map { shown($0.folder) }) }
+        return named[0]
+    }
+
+    // MARK: Sharing
+
+    /// Makes `name` (in `folder`, when several folders set it) reach other accounts. The caller
+    /// asks first, showing `LocalServer.confirm`.
+    @discardableResult
+    public func share(_ name: String, folder: String? = nil) throws -> Shared {
+        let server = try find(name, folder: folder)
+        let logins = McpLogins(env: env, runner: runner)
+        if logins.normalSetupServers()[name] != nil { throw ScopeError.userClash(name) }
+        if logins.servers().contains(where: { $0.name == name }) { throw ScopeError.loginClash(name) }
+        guard let entry = entries().first(where: { $0.name == name && $0.folder == server.folder })?.entry else {
+            throw ScopeError.unknown(name)
+        }
+        return server.signsInOnce
+            ? try moveIn(server, logins: logins)
+            : try moveToUser(server, entry: entry)
+    }
+
+    /// Through Spillover's MCP logins, then only for the folders it was set for.
+    private func moveIn(_ server: LocalServer, logins: McpLogins) throws -> Shared {
+        let place = { (p: McpLogins.Place) in p.profile.isDefault && p.folder == server.folder && p.entryName == server.name }
+        guard let found = logins.found().first(where: { $0.places.contains(where: place) }) else {
+            throw ScopeError.cantMoveIn(server.name)
+        }
+        let moved = try logins.share(found.id, as: server.name)
+        let folders = found.places.compactMap(\.folder)
+        if folders.count == found.places.count {
+            try logins.turnOn(moved.name, in: folders)
+            try logins.setEverywhere(moved.name, false)
+        }
+        return .login(moved)
+    }
+
+    /// Into the user scope with Claude's own commands, run as the normal setup in the folder.
+    private func moveToUser(_ server: LocalServer, entry: [String: Any]) throws -> Shared {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: server.folder, isDirectory: &isDir), isDir.boolValue else {
+            throw ScopeError.folderGone(shown(server.folder))
+        }
+        guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw ScopeError.claudeMissing }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self)
+        let childEnv = ProfileEnvironment.apply(Profile.builtInDefault(), to: env.processEnv)
+        let directory = URL(fileURLWithPath: server.folder, isDirectory: true)
+        let secrets = Self.values(entry) + [json]
+
+        let add = runner.run(
+            claude, ["mcp", "add-json", server.name, json, "-s", "user"], env: childEnv, timeout: 30, stdin: nil, directory: directory)
+        guard add.succeeded else {
+            throw ScopeError.addFailed(server.name, Self.safe(add.stderr + add.stdout, hiding: secrets, status: add.status))
+        }
+        let remove = runner.run(
+            claude, ["mcp", "remove", server.name, "-s", "local"], env: childEnv, timeout: 30, stdin: nil, directory: directory)
+        guard remove.succeeded else {
+            throw ScopeError.removeFailed(
+                name: server.name, folder: shown(server.folder),
+                why: Self.safe(remove.stderr + remove.stdout, hiding: secrets, status: remove.status))
+        }
+        return .everywhere(server.name)
+    }
+
+    // MARK: Rules (tested)
+
+    /// Spillover's MCP logins can take it: an http or sse server with an https address.
+    static func movesIn(_ entry: [String: Any]) -> Bool {
+        McpLogins.eligibleURL(entry) != nil || McpLogins.tokenEntry(entry) != nil
+    }
+
+    /// Every string inside an entry (commands, arguments, environment, headers, addresses).
+    static func values(_ any: Any) -> [String] {
+        switch any {
+        case let s as String: return [s]
+        case let a as [Any]: return a.flatMap(values)
+        case let d as [String: Any]: return d.values.flatMap(values)
+        default: return []
+        }
+    }
+
+    /// Claude's message about a failure, without any line that repeats a value of the entry.
+    static func safe(_ output: String, hiding secrets: [String], status: Int32) -> String {
+        let hidden = secrets.filter { $0.count >= 3 }
+        let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+            .filter { line in !hidden.contains { line.contains($0) } }
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let text = Redaction.scrub(String(lines.joined(separator: " ").prefix(200)))
+        return text.isEmpty ? "claude exited with status \(status)" : text
+    }
+
+    // MARK: Private
+
+    private func entries() -> [(folder: String, name: String, entry: [String: Any])] {
+        let file = AccountUsageFetcher(env: env).stateFile(for: Profile.builtInDefault())
+        guard let data = try? Data(contentsOf: file),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [] }
+        return McpLogins.folderEntries(obj).sorted { ($0.name, $0.folder) < ($1.name, $1.folder) }
+    }
+
+    private func shown(_ folder: String) -> String {
+        let home = env.home.path
+        return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
+    }
+}

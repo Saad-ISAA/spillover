@@ -153,6 +153,17 @@ Each has `conversationId`, `title`, `cwd`, `profileId` (the account it stopped o
 (its account has had room for a long time, so it is left as it is). Reading the state never
 changes this list.
 
+### MCP logins
+
+`mcpLogins` holds `servers` (Spillover's MCP logins), `candidates` (servers in the accounts'
+settings that could move in), `folders` (the servers each listed folder's chats get) and `local`:
+the servers the normal setup sets for one folder only (Claude's local scope), which other accounts
+never get. Each has `name`, `folder`, `kind` (`stdio`, `http` or `sse`), `signsInOnce` (sharing
+moves it into the MCP logins, still for that folder only; otherwise into the user scope, every
+folder), `hint` (one line to show) and `confirm` (what sharing will do, to show before asking).
+Their commands, arguments, environment, headers and addresses never appear. Share one with
+`spillover mcp local --share <name> --folder <folder> --yes`.
+
 ### Delegate
 
 `providers` (each `name`, `kind` (`openai` or `anthropic`), `baseURL` (scheme, host and path),

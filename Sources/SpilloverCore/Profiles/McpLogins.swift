@@ -249,6 +249,23 @@ public struct McpLogins {
         try setFolder(folder, on: on, off: off)
     }
 
+    /// Turns `name` on in each of `folders`, keeping what their rules already say about others.
+    public func turnOn(_ name: String, in folders: [String]) throws {
+        try SafeFS.withLock(root: env.paths.root) {
+            var store = load()
+            guard store.servers.contains(where: { $0.name == name }) else { throw McpError.unknown(name) }
+            var rules = store.folders ?? [:]
+            for f in folders {
+                var r = rules[Self.key(f)] ?? FolderRule()
+                r.on = Array(Set(r.on + [name])).sorted()
+                r.off.removeAll { $0 == name }
+                rules[Self.key(f)] = r
+            }
+            store.folders = rules.isEmpty ? nil : rules
+            try save(store)
+        }
+    }
+
     /// Whether a server goes to every folder by default, or only to folders that turn it on.
     public func setEverywhere(_ name: String, _ everywhere: Bool) throws {
         try SafeFS.withLock(root: env.paths.root) {
@@ -459,11 +476,27 @@ public struct McpLogins {
         return u.scheme == "https" || (u.scheme == "http" && ["localhost", "127.0.0.1"].contains(host))
     }
 
+    /// What kind of server an entry is: its `type`, else http when it has an address, else stdio.
+    static func kind(_ entry: [String: Any]) -> String {
+        entry["type"] as? String ?? (entry["url"] != nil ? "http" : "stdio")
+    }
+
+    /// The servers a state file (`.claude.json`) sets for single folders (Claude's local scope),
+    /// as (folder, name, entry), sorted by folder then name.
+    static func folderEntries(_ state: [String: Any]) -> [(folder: String, name: String, entry: [String: Any])] {
+        let projects = (state["projects"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+        var out: [(folder: String, name: String, entry: [String: Any])] = []
+        for (folder, project) in projects.sorted(by: { $0.key < $1.key }) {
+            let servers = (project["mcpServers"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
+            for (name, entry) in servers.sorted(by: { $0.key < $1.key }) { out.append((folder, name, entry)) }
+        }
+        return out
+    }
+
     /// An http/sse entry with an address and no headers (headers often hold keys, and a server
     /// that needs them does not sign in through a browser).
     static func eligibleURL(_ entry: [String: Any]) -> String? {
-        let kind = entry["type"] as? String ?? (entry["url"] != nil ? "http" : "stdio")
-        guard ["http", "sse"].contains(kind), entry["headers"] == nil,
+        guard ["http", "sse"].contains(kind(entry)), entry["headers"] == nil,
             let url = entry["url"] as? String, isAddress(url)
         else { return nil }
         return url
@@ -529,8 +562,7 @@ public struct McpLogins {
 
     /// An http/sse entry with an address and headers: a token entry.
     static func tokenEntry(_ entry: [String: Any]) -> (url: String, headers: [String: String])? {
-        let kind = entry["type"] as? String ?? (entry["url"] != nil ? "http" : "stdio")
-        guard ["http", "sse"].contains(kind), let headers = entry["headers"] as? [String: String], !headers.isEmpty,
+        guard ["http", "sse"].contains(kind(entry)), let headers = entry["headers"] as? [String: String], !headers.isEmpty,
             let url = entry["url"] as? String, isAddress(url)
         else { return nil }
         return (url, headers)
@@ -642,12 +674,8 @@ public struct McpLogins {
             for (name, entry) in (obj["mcpServers"] as? [String: Any] ?? [:]).compactMapValues({ $0 as? [String: Any] }).sorted(by: { $0.key < $1.key }) {
                 consider(name, entry, Place(profile: profile, folder: nil, entryName: name))
             }
-            let projects = (obj["projects"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
-            for (folder, project) in projects.sorted(by: { $0.key < $1.key }) {
-                let servers = (project["mcpServers"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
-                for (name, entry) in servers.sorted(by: { $0.key < $1.key }) {
-                    consider(name, entry, Place(profile: profile, folder: folder, entryName: name))
-                }
+            for (folder, name, entry) in Self.folderEntries(obj) {
+                consider(name, entry, Place(profile: profile, folder: folder, entryName: name))
             }
         }
         return order.compactMap { byId[$0] }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
@@ -662,7 +690,7 @@ public struct McpLogins {
     }
 
     /// The normal setup's user-level MCP servers.
-    private func normalSetupServers() -> [String: [String: Any]] {
+    func normalSetupServers() -> [String: [String: Any]] {
         let file = AccountUsageFetcher(env: env).stateFile(for: Profile.builtInDefault())
         guard let data = try? Data(contentsOf: file),
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

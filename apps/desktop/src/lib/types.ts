@@ -216,12 +216,29 @@ export interface McpCandidate {
   places: string[];
 }
 
+/** A server the normal setup sets for one folder only (Claude's local scope). Never its settings. */
+export interface McpLocalServer {
+  name: string;
+  /** Absolute folder it is set for. */
+  folder: string;
+  /** stdio, http or sse. */
+  kind: string;
+  /** Sharing moves it into Spillover's MCP logins (same folder); otherwise into the user scope (every folder). */
+  signsInOnce: boolean;
+  /** "<name> is set only for <folder> in your normal setup and won't reach other accounts". */
+  hint: string;
+  /** What sharing it will do, shown before asking. */
+  confirm: string;
+}
+
 export interface McpLoginsState {
   servers: McpLogin[];
   /** Servers in the accounts' settings that could move in, for every account. */
   candidates: McpCandidate[];
   /** Each folder on the Folders page and the servers it gets. */
   folders: McpFolder[];
+  /** Folder-only servers of the normal setup, which other accounts never get (older cores leave it out). */
+  local?: McpLocalServer[];
 }
 
 export interface DelegateProvider {

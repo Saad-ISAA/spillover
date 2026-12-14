@@ -218,6 +218,9 @@ public struct StateReport: Encodable, Sendable {
         public let candidates: [McpLogins.Candidate]
         /// The servers each listed folder's chats get.
         public let folders: [McpLogins.FolderServers]
+        /// Servers the normal setup sets for one folder only (Claude's local scope): they never
+        /// reach other accounts. Names, folders and kinds only, never their settings.
+        public let local: [McpScopes.LocalServer]
     }
 
     public struct StoppedChat: Encodable, Sendable {
@@ -363,7 +366,9 @@ extension StateReport {
     static func mcpLogins(env: SBEnvironment, folders: [String]) -> McpLoginsState {
         let logins = McpLogins(env: env)
         try? logins.sync()
-        return McpLoginsState(servers: logins.status(), candidates: logins.candidates(), folders: logins.folderServers(folders))
+        return McpLoginsState(
+            servers: logins.status(), candidates: logins.candidates(), folders: logins.folderServers(folders),
+            local: McpScopes(env: env).local())
     }
 
     static var platformName: String {

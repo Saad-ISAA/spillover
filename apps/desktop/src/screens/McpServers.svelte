@@ -2,7 +2,9 @@
   // MCP servers set up once for this computer: every chat on every account gets them. An entry
   // signs in, or takes a token. One server can be listed more than once, each with its own.
   import { app } from "../lib/app.svelte";
-  import type { McpCandidate, McpLogin } from "../lib/types";
+  import type { McpCandidate, McpLocalServer, McpLogin } from "../lib/types";
+  import { shareLocalArgs, shareLocalLabel, sharedLocalMessage } from "../lib/mcpLocal";
+  import Modal from "../components/Modal.svelte";
   import Page from "../components/Page.svelte";
   import Pill from "../components/Pill.svelte";
   import Notice from "../components/Notice.svelte";
@@ -17,6 +19,13 @@
   let moveName = $state("");
   let renaming = $state<string | undefined>(undefined);
   let newName = $state("");
+  /** Folder-only server waiting for the user's yes. */
+  let sharingLocal = $state<McpLocalServer | undefined>(undefined);
+
+  async function shareLocal(s: McpLocalServer) {
+    sharingLocal = undefined;
+    await app.mcp(shareLocalArgs(s), sharedLocalMessage(s));
+  }
 
   async function add() {
     const n = name.trim(), u = url.trim();
@@ -108,6 +117,21 @@
     </div>
   {/each}
 
+  {#if mcp?.local?.length}
+    <div class="col" style="gap:8px;padding-top:6px">
+      <span class="t-meta-strong c-muted">Set for one folder in your normal setup (other accounts don't get these)</span>
+      {#each mcp.local as l (l.folder + "\n" + l.name)}
+        <div class="panel row" style="padding:12px 16px;gap:12px;align-items:center">
+          <div class="col" style="gap:2px;flex:1;min-width:0">
+            <span class="t-body">{l.name} · {l.kind}</span>
+            <span class="t-meta c-faint">{l.hint}.</span>
+          </div>
+          <button class="btn-quiet" onclick={() => (sharingLocal = l)}>{shareLocalLabel(l)}</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
   {#if mcp?.candidates?.length}
     <div class="col" style="gap:8px;padding-top:6px">
       <span class="t-meta-strong c-muted">In your accounts' settings (set up per account or per folder today)</span>
@@ -136,3 +160,18 @@
     </div>
   {/if}
 </Page>
+
+{#if sharingLocal}
+  {@const l = sharingLocal}
+  <Modal width={420} onclose={() => (sharingLocal = undefined)}>
+    <div class="col" style="gap:6px">
+      <span class="t-section">Give {l.name} to every account?</span>
+      <span class="t-body c-muted">{l.confirm}</span>
+    </div>
+    <div class="row" style="gap:8px">
+      <span class="spacer"></span>
+      <button class="btn-quiet" onclick={() => (sharingLocal = undefined)}>Cancel</button>
+      <button class="btn-primary" onclick={() => shareLocal(l)}>{l.signsInOnce ? "Move into Spillover" : "Make available everywhere"}</button>
+    </div>
+  </Modal>
+{/if}

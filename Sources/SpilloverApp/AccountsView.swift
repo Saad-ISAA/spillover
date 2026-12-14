@@ -303,6 +303,7 @@ private struct CapControls: View {
 private struct SharingToggles: View {
     @EnvironmentObject var model: AppModel
     let profile: Profile
+    @State private var sharing: McpScopes.LocalServer?
 
     var body: some View {
         let sharing = ProfileSharing(env: model.env)
@@ -325,6 +326,28 @@ private struct SharingToggles: View {
                     .help(available ? (state == .local ? "This account has its own copy; linking keeps a backup of it." : "") : "Not present in ~/.claude")
                 }
             }
+            // Servers added with `claude mcp add` (Claude's local scope) belong to one folder of
+            // the normal setup: sharing MCP servers does not carry them.
+            ForEach(model.mcpLocal, id: \.hint) { server in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(server.hint + ".")
+                        .font(TypeScale.meta).foregroundStyle(Ink.tone(.warning))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(server.signsInOnce ? "Sign in once for all…" : "Make available everywhere…") { sharing = server }
+                        .controlSize(.small)
+                }
+            }
+        }
+        .confirmationDialog(
+            sharing.map { "Give \($0.name) to every account?" } ?? "",
+            isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } }),
+            presenting: sharing
+        ) { server in
+            Button(server.signsInOnce ? "Move into Spillover" : "Make available everywhere") { model.shareLocalMcp(server) }
+            Button("Cancel", role: .cancel) {}
+        } message: { server in
+            Text(server.confirm)
         }
     }
 }

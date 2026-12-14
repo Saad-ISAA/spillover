@@ -75,6 +75,8 @@ final class AppModel: ObservableObject {
     /// MCP servers signed in once for the Mac, and ones in the normal setup that could be.
     @Published var mcpLogins: [McpLogins.Status] = []
     @Published var mcpCandidates: [McpLogins.Candidate] = []
+    /// Servers the normal setup sets for one folder only; other accounts never get them.
+    @Published var mcpLocal: [McpScopes.LocalServer] = []
     /// The MCP servers each folder on the Folders page gets.
     @Published var mcpFolders: [McpLogins.FolderServers] = []
     /// Delegates page: providers, models, gateway and usage (files only, no requests).
@@ -179,13 +181,14 @@ final class AppModel: ObservableObject {
             let changes = LoginWatch(env: env).observe(profiles)
             let mcp = McpLogins(env: env)
             try? mcp.sync()
-            let mcpServers = mcp.status(), mcpCandidates = mcp.candidates()
+            let mcpServers = mcp.status(), mcpCandidates = mcp.candidates(), mcpLocal = McpScopes(env: env).local()
             let mcpFolders = mcp.folderServers(await MainActor.run { self.mcpFolderPaths() })
             await MainActor.run {
                 self.loginChanges = changes
                 self.mcpLogins = mcpServers
                 self.mcpCandidates = mcpCandidates
                 self.mcpFolders = mcpFolders
+                self.mcpLocal = mcpLocal
                 LoginNotifier.check(changes, profiles: profiles)
                 let changed = now.contains { id, login in
                     guard let before = self.logins[id] else { return false }  // first look
@@ -212,10 +215,32 @@ final class AppModel: ObservableObject {
             try? logins.sync()
             let servers = logins.status(), candidates = logins.candidates()
             let folders = logins.folderServers(paths)
+            let local = McpScopes(env: env).local()
             await MainActor.run {
                 self.mcpLogins = servers
                 self.mcpCandidates = candidates
                 self.mcpFolders = folders
+                self.mcpLocal = local
+            }
+        }
+    }
+
+    /// Gives a folder-only server of the normal setup to every account (the caller has asked).
+    func shareLocalMcp(_ server: McpScopes.LocalServer) {
+        let env = self.env
+        Task.detached(priority: .userInitiated) {
+            let message: (Banner.Kind, String)
+            do {
+                switch try McpScopes(env: env).share(server.name, folder: server.folder) {
+                case .login(let s):
+                    message = (.success, s.usesToken ? "\(s.name) is now given to every account in its folder." : "\(s.name) now signs in once for every account. Sign it in from MCP servers.")
+                case .everywhere(let n):
+                    message = (.success, "\(n) now loads in every folder. Restart open chats to give them it.")
+                }
+            } catch { message = (.error, error.localizedDescription) }
+            await MainActor.run {
+                self.show(message.0, message.1)
+                self.refreshMcpLogins()
             }
         }
     }

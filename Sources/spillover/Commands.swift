@@ -24,12 +24,16 @@ struct Commands {
                 let configDir: String?
                 let folders: [String]
                 let usage: UsageSnapshot?
+                /// On the Default row: MCP servers it sets for one folder only, which other accounts never get.
+                let localMcpServers: [McpScopes.LocalServer]?
             }
+            let local = McpScopes(env: env).local()
             try Out.json(
                 profiles.map { p in
                     Row(
                         id: p.id, name: p.displayName, configDir: p.configDir,
-                        folders: routes.filter { $0.profileId == p.id }.map(\.folder), usage: snapshots[p.id])
+                        folders: routes.filter { $0.profileId == p.id }.map(\.folder), usage: snapshots[p.id],
+                        localMcpServers: p.isDefault ? local : nil)
                 })
             return
         }
@@ -81,6 +85,14 @@ struct Commands {
         let delegates = Delegates(env: env)
         let models = delegates.config().models.count
         Out.line("  Delegates: \(models) model(s), Let Claude delegate \(delegates.instructionsOn ? "on" : "off")")
+
+        let local = McpScopes(env: env).local()
+        if !local.isEmpty {
+            Out.line()
+            Out.line("MCP servers only one folder gets")
+            local.forEach { Out.line("  \($0.hint).") }
+            Out.line("  See: spillover mcp local")
+        }
     }
 
     private func describe(_ status: InstallStatus) -> String {
@@ -170,6 +182,8 @@ struct Commands {
             Out.line(value == "on"
                 ? "Every folder gets it, unless a folder turns it off."
                 : "Only folders that turn it on get it: spillover mcp folder <folder> --on \(try name())")
+        case "local":
+            try mcpLocal(args)
         case "import":
             let added = try logins.importServers(FileHandle.standardInput.readDataToEndOfFile())
             Out.line(added.isEmpty ? "Nothing new to add." : "Added: " + added.joined(separator: ", "))
@@ -194,7 +208,50 @@ struct Commands {
             try logins.remove(try name(), forget: args.flag("forget"))
             Out.line("Removed. It's no longer given to chats.")
         default:
-            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|folder|everywhere|export|import")
+            throw CLIError.usage("spillover mcp list|share|add|login|rename|logout|remove|folder|everywhere|local|export|import")
+        }
+    }
+
+    /// `spillover mcp local [--json]` lists the normal setup's folder-only servers (names, folders
+    /// and kinds, never their settings); `--share <name> [--folder <path>] [--yes]` makes one
+    /// reach other accounts, after asking.
+    private func mcpLocal(_ args: Args) throws {
+        let scopes = McpScopes(env: env)
+        guard let name = args.option("share") else {
+            let local = scopes.local()
+            if args.flag("json") {
+                try Out.json(local)
+                return
+            }
+            if local.isEmpty {
+                Out.line("Your normal setup has no MCP servers set for a single folder.")
+                return
+            }
+            Out.table([["NAME", "KIND", "FOLDER", "SHARING"]]
+                + local.map { [$0.name, $0.kind, $0.folder, $0.signsInOnce ? "signs in once, same folder" : "every folder"] })
+            Out.line()
+            local.forEach { Out.line($0.hint + ".") }
+            Out.line("To give one to every account: spillover mcp local --share <name> [--folder <path>]")
+            return
+        }
+        let server = try scopes.find(name, folder: args.option("folder"))
+        Out.line(server.confirm)
+        if !args.flag("yes") {
+            guard isatty(STDIN_FILENO) != 0 else { throw CLIError.usage("Add --yes to go ahead.") }
+            FileHandle.standardOutput.write(Data("Go ahead? [y/N] ".utf8))
+            let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            guard answer == "y" || answer == "yes" else {
+                Out.line("Left as it is.")
+                return
+            }
+        }
+        switch try scopes.share(name, folder: server.folder) {
+        case .login(let s):
+            Out.line(s.usesToken
+                ? "'\(s.name)' is now given to every account in its folder. Restart open chats there to give them it."
+                : "'\(s.name)' now signs in once for every account. Next: spillover mcp login \(s.name)")
+        case .everywhere(let n):
+            Out.line("'\(n)' now loads in every folder. Restart open chats to give them it.")
         }
     }
 

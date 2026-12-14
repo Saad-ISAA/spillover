@@ -115,6 +115,26 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 - Finds servers already set up in any account or folder and moves them in under the name you pick.
 - Copy token entries to your other machine with `spillover mcp export | ssh <machine> spillover mcp import`.
 
+#### MCP scopes
+
+Claude Code keeps MCP servers in three scopes:
+
+| Scope | Where Claude keeps it | Who gets it |
+| --- | --- | --- |
+| user (`claude mcp add -s user`) | top-level `mcpServers` in `~/.claude.json` | every folder; with **Share MCP servers** on, every account too |
+| local (`claude mcp add`, the default) | `projects["<folder>"].mcpServers` in `~/.claude.json` | that folder, in your normal setup only |
+| project (`.mcp.json` in the repository) | the repository | everyone who opens it, on every account |
+
+Sharing MCP servers hands an account your user-scope servers only, so a local server never reaches another account, even in its own folder. Spillover lists these servers by name, folder and kind (never their commands, addresses or keys) in `spillover status`, on the Accounts page and on the MCP servers page:
+
+```bash
+spillover mcp local                          # folder-only servers of your normal setup
+spillover mcp local --share notes            # give one to every account (asks first; --yes skips the question)
+spillover mcp local --share notes --folder ~/Code/site   # when several folders set that name
+```
+
+An http server Spillover can sign in once moves into its MCP servers and still goes only to that folder. Any other server (a command, say) moves to the user scope with Claude's own `claude mcp add-json -s user` and `claude mcp remove -s local`, so it then loads in every folder. Spillover refuses when a user-scope server already has the name.
+
 ### Delegates
 
 - Hand bounded work (a first-pass review, a sweep through a big tree, drafting tests) to models on **other providers**, such as Alibaba Cloud Model Studio, so it doesn't use up your Claude limits.
@@ -290,6 +310,7 @@ spillover sessions                   # running chats and their accounts
 spillover stopped                    # chats stopped by a limit, and when each resumes
 spillover mcp list                   # MCP servers given to every account
 spillover mcp folder ~/Code/app      # which MCP servers chats in that folder get
+spillover mcp local                  # MCP servers your normal setup sets for one folder only
 spillover delegate "summarise src/"  # run a task on another provider's model
 spillover delegate image "a red kite" # make an image there; prints the saved file's path
 spillover doctor                     # read-only health checks

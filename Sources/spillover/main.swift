@@ -31,6 +31,8 @@ let help = """
       spillover mcp add <name> <url> --token-stdin  Add one that takes a token (read from stdin)
       spillover mcp folder <folder> [--only a,b | --on a --off b | --none | --reset]  Servers a folder gets
       spillover mcp everywhere <name> on|off  Every folder by default, or only folders that turn it on
+      spillover mcp local [--json]            Servers your normal setup sets for one folder only
+      spillover mcp local --share <name> [--folder <path>] [--yes]  Give one to every account
       spillover mcp export [<name>...]        Token entries as JSON, into a pipe (never the screen)
       spillover mcp import                    Add token entries exported on another machine
       spillover mcp rename <name> <new-name>  Rename it; its sign-in moves with it
