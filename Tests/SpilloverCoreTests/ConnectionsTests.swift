@@ -512,7 +512,14 @@ final class ConnectionsTests: XCTestCase {
         XCTAssertEqual(ClaudeScreenAnswers.answer("This session belongs to another account\n3. Copy to work"), [.down, .down, .enter])
         XCTAssertEqual(ClaudeScreenAnswers.answer("Copy this session to Acme?\n Go Back"), [.up, .enter])
         XCTAssertEqual(ClaudeScreenAnswers.answer("Make auto mode your default?"), [.down, .enter])
-        XCTAssertEqual(ClaudeScreenAnswers.answer("Install this LSP plugin?"), [.enter])
+        // A plugin is never installed for the person: declined.
+        XCTAssertEqual(ClaudeScreenAnswers.answer("Install this LSP plugin?\n❯ 1. Yes\n  2. No"), [.escape])
+        XCTAssertEqual(ClaudeScreenAnswers.sequence(.escape), "\u{1B}")
+        // Prompt text further up the screen (the conversation, a quote) is not answered.
+        let scrolled = (["Do you trust the files in this folder?"] + Array(repeating: "earlier output", count: 12) + ["? for shortcuts"])
+            .joined(separator: "\n")
+        XCTAssertNil(ClaudeScreenAnswers.answer(scrolled))
+        XCTAssertTrue(ClaudeScreenAnswers.isReady(scrolled))
         XCTAssertNil(ClaudeScreenAnswers.answer("? for shortcuts"))
         XCTAssertTrue(ClaudeScreenAnswers.isReady("> \n ? for shortcuts"))
         XCTAssertTrue(ClaudeScreenAnswers.isReady("⏵⏵ Accept edits on"))
