@@ -303,7 +303,7 @@ private struct CapControls: View {
 private struct SharingToggles: View {
     @EnvironmentObject var model: AppModel
     let profile: Profile
-    @State private var sharing: McpScopes.LocalServer?
+    @State private var toShare: McpScopes.LocalServer?
 
     var body: some View {
         let sharing = ProfileSharing(env: model.env)
@@ -334,15 +334,15 @@ private struct SharingToggles: View {
                         .font(TypeScale.meta).foregroundStyle(Ink.tone(.warning))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Button(server.signsInOnce ? "Sign in once for all…" : "Make available everywhere…") { sharing = server }
+                    Button(server.signsInOnce ? "Sign in once for all…" : "Make available everywhere…") { toShare = server }
                         .controlSize(.small)
                 }
             }
         }
         .confirmationDialog(
-            sharing.map { "Give \($0.name) to every account?" } ?? "",
-            isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } }),
-            presenting: sharing
+            toShare.map { "Give \($0.name) to every account?" } ?? "",
+            isPresented: Binding(get: { toShare != nil }, set: { if !$0 { toShare = nil } }),
+            presenting: toShare
         ) { server in
             Button(server.signsInOnce ? "Move into Spillover" : "Make available everywhere") { model.shareLocalMcp(server) }
             Button("Cancel", role: .cancel) {}
