@@ -118,6 +118,8 @@ final class AppModel: ObservableObject {
         Fmt.home = env.home.path
         Self.shared = self
         refreshInstalledHelpersIfOutdated()
+        // A move to Orca cut off by a quit is marked failed, with how to pick the chat up.
+        ConnectionMoveStore(env: env).settle()
         refreshLocal()
         refreshAuth()
         refreshSessions()

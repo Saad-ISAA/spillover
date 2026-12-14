@@ -3,14 +3,14 @@ import SpilloverCore
 
 extension Commands {
     /// `spillover connect …` (see `ConnectCommand`): exits with its code.
-    func connect(_ args: Args) throws {
+    func connect(_ args: Args) async throws {
         var options: [String: String] = [:]
         for key in ["hc", "socket", "data", "profile", "cli"] {
             if let value = args.option(key) { options[key] = value }
         }
         let code: Int32
         do {
-            code = try ConnectCommand.run(
+            code = try await ConnectCommand.run(
                 verb: args.positional(1), target: args.positional(2), options: options, reset: args.flag("reset"),
                 check: args.flag("check"), force: args.flag("force"), json: args.flag("json"),
                 connections: Connections(env: env), mover: { ChatToOrca(env: env) }, moves: ConnectionMoveStore(env: env),

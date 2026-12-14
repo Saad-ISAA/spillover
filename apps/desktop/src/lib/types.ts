@@ -587,6 +587,9 @@ export interface ConnectionMoveRecord {
   forced: boolean;
   status: "started" | "moved" | "rolledBack" | "failed";
   reason?: string;
+  /** Moved, with something left over (such as the Herdr tab, when hc did not remove it). */
+  warning?: string;
+  herdrSnapshot?: { name?: string; labels: Record<string, string>; keep: boolean; claudeOptions: string[] };
   startedAt: string;
   finishedAt?: string;
 }

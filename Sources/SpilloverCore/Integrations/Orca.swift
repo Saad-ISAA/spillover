@@ -7,10 +7,13 @@ public struct OrcaChat: Equatable, Sendable, Codable {
     /// `ORCA_STRUCTURED_SESSION=1`: an Orca chat, which Orca starts again by itself on its next
     /// message. A terminal agent (a claude typed into an Orca terminal) does not have it.
     public let structured: Bool
+    /// `ORCA_TERMINAL_HANDLE`: the Orca terminal it runs in, when it runs in one.
+    public let terminal: String?
 
-    public init(sessionId: String?, structured: Bool) {
+    public init(sessionId: String?, structured: Bool, terminal: String? = nil) {
         self.sessionId = sessionId
         self.structured = structured
+        self.terminal = terminal
     }
 
     /// An Orca chat (not a terminal agent): ending its process is safe, Orca starts it again.
@@ -44,8 +47,9 @@ public struct ProcessAncestor: Equatable, Sendable {
 public struct Orca: Sendable {
     public static let sessionKey = "ORCA_AGENT_SESSION_ID"
     public static let structuredKey = "ORCA_STRUCTURED_SESSION"
+    public static let terminalKey = "ORCA_TERMINAL_HANDLE"
     /// Environment variables the session scanner keeps from a Claude process for this.
-    public static let keptVariables: Set<String> = [sessionKey, structuredKey]
+    public static let keptVariables: Set<String> = [sessionKey, structuredKey, terminalKey]
     /// How `orca-ide` names a session id.
     public static let sessionPrefix = "orca_session_id:"
 
@@ -94,7 +98,8 @@ public struct Orca: Sendable {
     public static func chat(environment: [String: String], ancestors: [ProcessAncestor]) -> OrcaChat? {
         guard ancestors.contains(where: isOrcaProcess) else { return nil }
         let id = environment[sessionKey].flatMap(bareSessionId)
-        return OrcaChat(sessionId: id, structured: environment[structuredKey] == "1")
+        let terminal = environment[terminalKey].flatMap { $0.isEmpty || $0.count > 200 ? nil : $0 }
+        return OrcaChat(sessionId: id, structured: environment[structuredKey] == "1", terminal: terminal)
     }
 
     /// A session id without `orca_session_id:`, or nil when it is not a UUID.
@@ -337,7 +342,9 @@ public struct Orca: Sendable {
 
     /// Opens a terminal tab in `workspace` running `command`; returns its handle.
     public func createTerminal(in workspace: String, title: String, command: String) throws -> String {
-        let out = try run(["terminal", "create", "--worktree", workspace, "--title", title, "--command", command, "--json"])
+        let out = try run([
+            "terminal", "create", "--worktree=\(workspace)", "--title=\(Self.tabTitle(title))", "--command=\(command)", "--json",
+        ])
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
             let result = obj["result"] as? [String: Any], let terminal = result["terminal"] as? [String: Any],
             let handle = terminal["handle"] as? String, !handle.isEmpty
@@ -345,9 +352,20 @@ public struct Orca: Sendable {
         return handle
     }
 
+    /// Pure rule (tested): a tab title Orca cannot read as anything else: no control characters,
+    /// no leading dashes, at most 80 characters.
+    static func tabTitle(_ title: String) -> String {
+        let plain = String(String.UnicodeScalarView(title.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && $0.properties.generalCategory != .lineSeparator
+                && $0.properties.generalCategory != .paragraphSeparator
+        }))
+        let trimmed = plain.drop { $0 == "-" || $0.isWhitespace }.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? "Claude" : String(trimmed.prefix(80))
+    }
+
     /// The terminal's screen, as lines.
     public func readTerminal(_ handle: String) throws -> [String] {
-        let out = try run(["terminal", "read", "--terminal", handle, "--screen", "--json"])
+        let out = try run(["terminal", "read", "--terminal=\(handle)", "--screen", "--json"])
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
             let result = obj["result"] as? [String: Any], let terminal = result["terminal"] as? [String: Any]
         else { return [] }
@@ -356,14 +374,14 @@ public struct Orca: Sendable {
 
     /// Types `text` (keys such as an arrow are escape sequences) and, with `enter`, presses Enter.
     public func sendToTerminal(_ handle: String, text: String?, enter: Bool) throws {
-        var args = ["terminal", "send", "--terminal", handle]
-        if let text { args += ["--text", text] }
+        var args = ["terminal", "send", "--terminal=\(handle)"]
+        if let text { args.append("--text=\(text)") }
         if enter { args.append("--enter") }
         try run(args + ["--json"])
     }
 
     public func closeTerminal(_ handle: String) throws {
-        try run(["terminal", "close", "--terminal", handle, "--json"])
+        try run(["terminal", "close", "--terminal=\(handle)", "--json"])
     }
 
     @discardableResult

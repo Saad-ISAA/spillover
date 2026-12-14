@@ -143,5 +143,36 @@ public enum SafeFS {
         defer { flock(fd, LOCK_UN) }
         return try body()
     }
-}
 
+    /// An exclusive lock on `file` (made owner-only) that stays held until it is released or the
+    /// value goes away, without waiting: nil when another holder has it. For work that spans more
+    /// than one call, such as a chat move.
+    public static func holdLock(_ file: URL) throws -> HeldLock? {
+        try ensureDir(file.deletingLastPathComponent())
+        let fd = open(file.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw Failure(description: "Could not open the lock file \(file.path): \(String(cString: strerror(errno))).") }
+        _ = fchmod(fd, 0o600)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        return HeldLock(fd: fd)
+    }
+
+    public final class HeldLock: @unchecked Sendable {
+        private var fd: Int32
+
+        init(fd: Int32) {
+            self.fd = fd
+        }
+
+        public func release() {
+            guard fd >= 0 else { return }
+            flock(fd, LOCK_UN)
+            close(fd)
+            fd = -1
+        }
+
+        deinit { release() }
+    }
+}

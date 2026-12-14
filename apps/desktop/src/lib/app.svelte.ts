@@ -206,7 +206,7 @@ class AppState {
       if (force) args.push("--force");
       const result = moveResult(await cli(args));
       switch (result.kind) {
-        case "moved": this.show("success", result.message); break;
+        case "moved": this.show(result.record.warning ? "info" : "success", result.message); break;
         case "busy": this.moveNeedsForce = { terminal, title, message: result.message }; break;
         default: this.show("error", result.message);
       }
@@ -293,6 +293,8 @@ class AppState {
       this.platform = o.platform;
     }).catch(() => {});
     if (view === "main") {
+      // A move to Orca cut off by a quit is marked failed, with how to pick the chat up.
+      void cli(["connect", "moves", "--json"]);
       this.unlisten.push(listen(LIMITS_STALE_EVENT, () => this.refreshLimitsIfStale()));
     } else {
       this.unlisten.push(listen<string[]>(LIMITS_EVENT, (e) => {

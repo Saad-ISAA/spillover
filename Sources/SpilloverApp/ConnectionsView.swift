@@ -185,11 +185,13 @@ private struct ConnectionToolRow: View {
         let env = model.env
         Task {
             let result: Result<ConnectionMoveRecord, Error> = await Task.detached(priority: .userInitiated) {
-                do { return .success(try ChatToOrca(env: env).move(terminal: terminal, force: force)) } catch { return .failure(error) }
+                do { return .success(try await ChatToOrca(env: env).move(terminal: terminal, force: force)) } catch { return .failure(error) }
             }.value
             switch result {
             case .success(let record) where record.status == .moved:
-                model.show(.success, "\(record.title) now runs in Orca\(record.account.map { " on \($0)" } ?? "").")
+                model.show(
+                    record.warning == nil ? .success : .info,
+                    "\(record.title) now runs in Orca\(record.account.map { " on \($0)" } ?? "").\(record.warning.map { " \($0)" } ?? "")")
             case .success(let record):
                 model.show(.error, record.reason ?? "The move did not finish.")
             case .failure(let failure as ChatToOrca.Failure):

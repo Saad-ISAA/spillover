@@ -62,7 +62,8 @@ export function moveResult(out: { ok: boolean; code: number; stdout: string; std
   if (parsed && "status" in parsed) {
     const record = parsed as ConnectionMoveRecord;
     if (record.status === "moved") {
-      return { kind: "moved", record, message: `${record.title} now runs in Orca${record.account ? ` on ${record.account}` : ""}.` };
+      const warning = record.warning ? ` ${record.warning}` : "";
+      return { kind: "moved", record, message: `${record.title} now runs in Orca${record.account ? ` on ${record.account}` : ""}.${warning}` };
     }
     return { kind: "rolledBack", record, message: record.reason ?? "The move did not finish." };
   }

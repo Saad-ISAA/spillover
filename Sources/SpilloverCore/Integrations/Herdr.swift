@@ -169,7 +169,6 @@ public struct Herdr {
             return cwd.map { ($0 as NSString).lastPathComponent } ?? address
         }
 
-        public var isWaitingOnAQuestion: Bool { status == "blocked" }
         /// Between turns: a chat that can be ended without cutting work off.
         public var isIdle: Bool { status == "idle" || status == "done" }
     }
@@ -197,10 +196,22 @@ public struct Herdr {
     }
 
     /// Ends the program in `terminal` and removes it, with its tab. hc refuses to remove a live
-    /// terminal, so a failed `kill` (its program had already ended) is not an error; `rm` is.
+    /// terminal, so a failed `kill` (its program had already ended) is not an error. A terminal
+    /// that is already gone (one started for claude alone ends with it) counts as removed.
     public func remove(_ terminal: HerdrTerminal) throws {
         _ = try? run(["kill", terminal.id], socket: terminal.socket)
-        try run(["rm", terminal.id], socket: terminal.socket)
+        do {
+            try run(["rm", terminal.id], socket: terminal.socket)
+        } catch Failure.failed where info(of: terminal) == nil {
+            return
+        }
+    }
+
+    /// What a terminal running a chat is, to put the chat back as it was: its name, labels, keep
+    /// setting and claude's options. Nil when hc does not know the terminal.
+    public func snapshot(of terminal: HerdrTerminal) -> Snapshot? {
+        guard let out = try? run(["get", "--json", terminal.id], socket: terminal.socket) else { return nil }
+        return Self.parseSnapshot(out)
     }
 
     /// Pure rule (tested): `terminals` of `hc ls --json` (or a bare list).
@@ -227,12 +238,20 @@ public struct Herdr {
     /// Starts the conversation again, through Spillover's claude so it runs on the folder's
     /// account with its history: typed into `terminal` when its shell is back, else in a new
     /// Herdr terminal in `cwd`.
+    ///
+    /// `keeping`: what the terminal was before the chat ended (taken while it ran), restored when
+    /// the terminal is gone and its options passed either way. `prompt`: a first message for the
+    /// resumed chat.
     @discardableResult
-    public func restart(conversationId: String, cwd: String, in terminal: HerdrTerminal) throws -> Restart {
+    public func restart(
+        conversationId: String, cwd: String, in terminal: HerdrTerminal, keeping snapshot: Snapshot? = nil, prompt: String? = nil
+    ) throws -> Restart {
         guard let id = ConversationID.valid(conversationId) else { throw Failure.failed("not a conversation id") }
         let claude = env.paths.shimsDir.appendingPathComponent("claude").path
         guard FileManager.default.isExecutableFile(atPath: claude) else { throw Failure.launcherMissing }
-        if let line = Self.restartLine(claude: claude, cwd: cwd, conversationId: id) {
+        if let line = Self.restartLine(
+            claude: claude, cwd: cwd, conversationId: id, options: snapshot?.claudeOptions ?? [], prompt: prompt)
+        {
             do {
                 try run(["send", terminal.id, line], socket: terminal.socket)
                 return .sameTerminal
@@ -247,26 +266,41 @@ public struct Herdr {
         // terminal does not hold its name, so the new one can take it while the old one is there.
         let ended = (try? run(["get", "--json", terminal.id], socket: terminal.socket)).flatMap(Self.parseEnded)
         defer { if ended != nil { _ = try? run(["rm", terminal.id], socket: terminal.socket) } }
+        // A snapshot taken while the chat ran knows more than the ended terminal (which may be gone).
+        let replacing = snapshot ?? ended
         do {
-            try run(Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: ended), socket: terminal.socket)
-        } catch Failure.failed where ended?.name != nil {
+            try run(
+                Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: replacing, prompt: prompt),
+                socket: terminal.socket)
+        } catch Failure.failed where replacing?.name != nil {
             // Another live terminal took the name meanwhile: the chat matters more than its name.
-            var unnamed = ended
+            var unnamed = replacing
             unnamed?.name = nil
-            try run(Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: unnamed), socket: terminal.socket)
+            try run(
+                Self.runArguments(claude: claude, cwd: cwd, conversationId: id, replacing: unnamed, prompt: prompt),
+                socket: terminal.socket)
         }
         return .newTerminal
     }
 
-    /// What a new terminal keeps from the chat's ended one.
-    struct EndedTerminal: Equatable, Sendable {
-        var name: String?
+    /// What a new terminal keeps from the chat's ended one (or from a snapshot of it).
+    public struct Snapshot: Equatable, Sendable, Codable {
+        public var name: String?
         /// Without `where`, which Herdr sets itself once it places a terminal.
-        var labels: [String: String]
-        var keep: Bool
-        /// Claude's own options from the ended command line that a restart keeps.
-        var claudeOptions: [String]
+        public var labels: [String: String]
+        public var keep: Bool
+        /// Claude's own options from the command line that a restart keeps.
+        public var claudeOptions: [String]
+
+        public init(name: String?, labels: [String: String], keep: Bool, claudeOptions: [String]) {
+            self.name = name
+            self.labels = labels
+            self.keep = keep
+            self.claudeOptions = claudeOptions
+        }
     }
+
+    typealias EndedTerminal = Snapshot
 
     /// Options that change how a chat behaves and are kept across a restart, and whether each
     /// takes a value.
@@ -278,14 +312,26 @@ public struct Herdr {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
             obj["state"] as? String == "finished"
         else { return nil }
+        return snapshot(obj)
+    }
+
+    /// Pure rule (tested): a live or ended terminal in `hc get --json`; claude's options come from
+    /// the program in front (a chat typed into a shell), else from the terminal's own command.
+    static func parseSnapshot(_ json: String) -> Snapshot? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return nil }
+        return snapshot(obj)
+    }
+
+    private static func snapshot(_ obj: [String: Any]) -> Snapshot {
         let name = (obj["name"] as? String).flatMap { isTerminalName($0) ? $0 : nil }
         var labels: [String: String] = [:]
         for (key, value) in (obj["labels"] as? [String: Any]) ?? [:] {
             guard key != "where", let text = value as? String, isLabel(key, text) else { continue }
             labels[key] = text
         }
-        let argv = (obj["argv"] as? [String]) ?? []
-        return EndedTerminal(name: name, labels: labels, keep: obj["keep"] as? Bool ?? false, claudeOptions: claudeOptions(in: argv))
+        let front = ((obj["foreground"] as? [String: Any])?["argv"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }
+        let argv = front ?? (obj["argv"] as? [String]) ?? []
+        return Snapshot(name: name, labels: labels, keep: obj["keep"] as? Bool ?? false, claudeOptions: claudeOptions(in: argv))
     }
 
     /// Kept options in a command line, in order, as `--option value` (also read as `--option=value`).
@@ -311,14 +357,16 @@ public struct Herdr {
     }
 
     /// Pure rule (tested): `hc run` arguments that start the conversation in a new terminal.
-    static func runArguments(claude: String, cwd: String, conversationId: String, replacing ended: EndedTerminal?) -> [String] {
+    static func runArguments(
+        claude: String, cwd: String, conversationId: String, replacing ended: EndedTerminal?, prompt: String? = nil
+    ) -> [String] {
         var args = ["run", "--bg", "--no-parent", "--cwd", cwd]
         if let ended {
             if let name = ended.name { args += ["--name", name] }
             for (key, value) in ended.labels.sorted(by: { $0.key < $1.key }) { args += ["--label", "\(key)=\(value)"] }
             if ended.keep { args.append("--keep") }
         }
-        return args + ["--", claude] + (ended?.claudeOptions ?? []) + ["--resume", conversationId]
+        return args + ["--", claude] + (ended?.claudeOptions ?? []) + ["--resume", conversationId] + (prompt.map { [$0] } ?? [])
     }
 
     /// hc's own rule for names: 1-32 of a-z 0-9 - _.
@@ -343,9 +391,16 @@ public struct Herdr {
     /// the same inside single quotes in all of them are typed: no quote, no backslash (fish reads
     /// `\\` and `\'` there), no newline or other control character (a newline would end the line
     /// early). Other paths go through `hc run --cwd`, which passes them as arguments.
-    public static func restartLine(claude: String, cwd: String, conversationId: String) -> String? {
-        guard ConversationID.valid(conversationId) != nil, isPlain(cwd), isPlain(claude) else { return nil }
-        return "cd -- '\(cwd)' && '\(claude)' --resume \(conversationId)"
+    /// `options` are claude's kept options (their values are letters, digits and `._:-[]`, quoted
+    /// so a shell never globs `[]`); `prompt`, a first message, is typed only when plain too.
+    public static func restartLine(
+        claude: String, cwd: String, conversationId: String, options: [String] = [], prompt: String? = nil
+    ) -> String? {
+        guard ConversationID.valid(conversationId) != nil, isPlain(cwd), isPlain(claude), prompt.map(isPlain) ?? true,
+            options.allSatisfy({ $0.hasPrefix("--") || isOptionValue($0) })
+        else { return nil }
+        let quoted = options.map { $0.hasPrefix("-") ? " \($0)" : " '\($0)'" }.joined()
+        return "cd -- '\(cwd)' && '\(claude)'\(quoted) --resume \(conversationId)\(prompt.map { " '\($0)'" } ?? "")"
     }
 
     static func isPlain(_ path: String) -> Bool {

@@ -57,6 +57,8 @@ public enum MoveFailure: Error, Equatable, LocalizedError {
     case transcriptMissing
     /// The chat's process could not be ended (it still runs, on its current account).
     case notEnded
+    /// Another move of the same conversation is under way (Auto, the app or the command line).
+    case alreadyMoving
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +68,8 @@ public enum MoveFailure: Error, Equatable, LocalizedError {
             return "its conversation file was not found, so it was left running on its current account."
         case .notEnded:
             return "its process could not be ended, so it was left running on its current account."
+        case .alreadyMoving:
+            return "another move of this chat is under way, so this one was not started."
         }
     }
 }
@@ -317,6 +321,20 @@ public struct ChatMover {
 
     // MARK: Moving
 
+    /// One move of a conversation at a time, across processes: Auto, the app and the command line
+    /// all take it before they end a chat. Nil when another move holds it.
+    public static func lockMove(of conversationId: String, env: SBEnvironment) throws -> SafeFS.HeldLock? {
+        guard let id = ConversationID.valid(conversationId) else { throw MoveFailure.transcriptMissing }
+        return try SafeFS.holdLock(env.paths.root.appendingPathComponent("locks/move-\(id).lock"))
+    }
+
+    /// True while some move holds the conversation's lock.
+    public static func isMoving(_ conversationId: String, env: SBEnvironment) -> Bool {
+        guard let lock = try? lockMove(of: conversationId, env: env) else { return ConversationID.valid(conversationId) != nil }
+        lock.release()
+        return false
+    }
+
     /// Waits for the chat's next turn boundary (up to `maxWait`), copies its conversation to the
     /// target account, checks again, and ends its process.
     ///
@@ -325,17 +343,34 @@ public struct ChatMover {
     /// told to resume it after the switch, or its account is about to stop working anyway).
     /// `stillBehind` is asked on every poll of an automatic move; once it says no, the move is
     /// dropped. `switching` is called just before the process is ended.
+    ///
+    /// `force` ends the chat without waiting for its turn to end (the person asked for that);
+    /// `alsoReady` is one more condition checked with the turn boundary, both times. `end` ends the
+    /// process (tests stand in for it). The conversation's move lock is taken for the whole move
+    /// unless the caller passes the one it holds.
     public func perform(
         _ request: MoveRequest, automatic: Bool, profiles: [Profile],
         stillBehind: @escaping @Sendable () async -> Bool,
         stopsWork: @escaping @Sendable () async -> Bool,
         switching: @escaping @Sendable () async -> Void,
-        poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600
+        poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600,
+        force: Bool = false,
+        alsoReady: @escaping @Sendable () async -> Bool = { true },
+        end: @escaping @Sendable (RunningSession) throws -> Bool = { try ChatMover.end($0) },
+        holding held: SafeFS.HeldLock? = nil
     ) async throws -> Ending {
+        let lock = try held ?? Self.lockMove(of: request.conversationId, env: env)
+        guard lock != nil else { throw MoveFailure.alreadyMoving }
+        defer { if held == nil { lock?.release() } }
         let conversations = ConversationStore(env: env)
         let id = request.conversationId, cwd = request.cwd, session = request.session
         var hadBackgroundWork = false
         var ready = false
+        let readyNow = { (transcript: URL, waitsForTasks: Bool) async -> Bool in
+            guard force || Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks)
+            else { return false }
+            return await alsoReady()
+        }
         let deadline = Date().addingTimeInterval(maxWait)
         while Date() < deadline {
             if automatic, !(await stillBehind()) { return .dropped }
@@ -345,9 +380,9 @@ public struct ChatMover {
             let waitsForTasks = !(await stopsWork())
             // Copy, and check again right before ending the process: a prompt sent during the copy
             // would otherwise be cut off.
-            if Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks) {
+            if await readyNow(transcript, waitsForTasks) {
                 try conversations.ensure(id: id, cwd: cwd, target: request.target, among: profiles)
-                if Self.isReady(transcript, since: session.startedAt, acceptStalled: !automatic, waitsForTasks: waitsForTasks) {
+                if await readyNow(transcript, waitsForTasks) {
                     try MoveConsents(env: env).grant(id, to: request.target.id)
                     hadBackgroundWork = !ConversationActivity.pendingBackgroundTasks(
                         transcript: transcript, since: session.startedAt
@@ -362,7 +397,7 @@ public struct ChatMover {
 
         await switching()
         do {
-            _ = try Self.end(session)
+            guard try end(session) else { throw MoveFailure.notEnded }
         } catch SessionControl.EndError.notTheSameSession {
             // Closed meanwhile, if it is really gone; a process still running was not moved.
             guard SessionControl.isGone(session) else { throw MoveFailure.notEnded }

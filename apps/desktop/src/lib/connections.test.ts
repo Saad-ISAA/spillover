@@ -53,6 +53,9 @@ describe("connectResult", () => {
 describe("moveResult", () => {
   it("reads a move, a rollback, a busy chat and a refusal", () => {
     expect(moveResult(out(0, JSON.stringify(record)))).toEqual({ kind: "moved", record, message: "Docs now runs in Orca on work." });
+    const left = { ...record, warning: "Herdr did not remove its old tab t1; close it there." };
+    expect(moveResult(out(0, JSON.stringify(left))))
+      .toEqual({ kind: "moved", record: left, message: "Docs now runs in Orca on work. Herdr did not remove its old tab t1; close it there." });
     const back = { ...record, status: "rolledBack", reason: "Orca did not open a terminal; the chat was resumed in its Herdr terminal." };
     expect(moveResult(out(1, JSON.stringify(back)))).toMatchObject({ kind: "rolledBack", message: back.reason });
     expect(moveResult(out(3, JSON.stringify({ outcome: "busy", message: "The chat is working." }))))
