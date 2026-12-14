@@ -198,6 +198,9 @@ private struct OrcaRow: View {
     @EnvironmentObject var model: AppModel
     @State private var report: OrcaSetup.Report?
     @State private var busy = false
+    /// Orca agents were working, so the change was refused: which change to force, if asked.
+    @State private var forceOn: Bool?
+    @State private var forceMessage = ""
 
     var body: some View {
         HStack {
@@ -207,6 +210,16 @@ private struct OrcaRow: View {
                 .toggleStyle(.switch).controlSize(.small).labelsHidden().disabled(busy)
         }
         .padding(.vertical, 8)
+        .alert(
+            "Restart Orca while its agents work?",
+            isPresented: Binding(get: { forceOn != nil }, set: { if !$0 { forceOn = nil } }),
+            presenting: forceOn
+        ) { on in
+            Button("Restart Orca now", role: .destructive) { change(on: on, force: true) }
+            Button("Wait", role: .cancel) {}
+        } message: { _ in
+            Text(forceMessage)
+        }
         if busy {
             Text("Restarting Orca…").font(TypeScale.meta).foregroundStyle(Ink.faint)
         } else if let report {
@@ -233,18 +246,26 @@ private struct OrcaRow: View {
         report = status
     }
 
-    private func change(on: Bool) {
+    private func change(on: Bool, force: Bool = false) {
         guard !busy else { return }
         busy = true
+        forceOn = nil
         let env = model.env
         Task {
             let result: Result<OrcaSetup.Report, Error> = await Task.detached(priority: .userInitiated) {
-                do { return .success(on ? try OrcaSetup(env: env).on() : try OrcaSetup(env: env).off()) } catch { return .failure(error) }
+                do {
+                    let setup = OrcaSetup(env: env)
+                    return .success(on ? try setup.on(force: force) : try setup.off(force: force))
+                } catch { return .failure(error) }
             }.value
             switch result {
             case .success(let r):
                 report = r
                 model.show(.success, r.message)
+            case .failure(let failure as OrcaSetup.Failure) where failure.needsForce:
+                forceMessage = failure.localizedDescription
+                    + " Restarting Orca may interrupt a turn in progress."
+                forceOn = on
             case .failure(let error):
                 model.show(.error, error.localizedDescription)
             }

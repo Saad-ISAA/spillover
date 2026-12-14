@@ -71,9 +71,11 @@ public struct OrcaChats {
     /// Resumes a chat stopped by a limit that runs in Orca. On another account its process is
     /// ended first (it is between turns), so the message starts it again on `target`.
     public func resume(_ stop: LimitStop, target: Profile, profiles: [Profile]) -> Outcome {
-        let running = sessions().filter { $0.conversationId == stop.conversationId && $0.orca?.isChat == true }
-        remember(running)
-        guard let id = running.first?.orca?.sessionId ?? remembered()[stop.conversationId] else { return .notReachable }
+        let chats = sessions().filter { $0.orca?.isChat == true }
+        // Every running chat's pair first, so a session that moved to another conversation is known.
+        remember(chats)
+        let running = chats.filter { $0.conversationId == stop.conversationId }
+        guard let id = running.first?.orca?.sessionId ?? rememberedSession(for: stop.conversationId) else { return .notReachable }
         if let state = client.chatState(id), state.needsAPerson { return .needsYou(Self.waitingWhat) }
         for session in running {
             let on = SessionScanner.profileId(for: session, profiles: profiles, caseInsensitive: env.caseInsensitivePaths)
@@ -110,16 +112,18 @@ public struct OrcaChats {
     }
 
     private func sessionId(for conversationId: String) -> String? {
-        let running = sessions().filter { $0.conversationId == conversationId && $0.orca?.isChat == true }
-        remember(running)
-        return running.first?.orca?.sessionId ?? remembered()[conversationId]
+        let chats = sessions().filter { $0.orca?.isChat == true }
+        remember(chats)
+        return chats.first { $0.conversationId == conversationId }?.orca?.sessionId ?? rememberedSession(for: conversationId)
     }
 
     // MARK: Which Orca chat holds a conversation
 
     /// Orca lists chats by its own session id, not by conversation, and a chat's process may be
     /// gone (between messages, or ended by a move) when it is to be resumed. So the pairs seen on
-    /// running chats are kept, the newest 200, in `orca-chats.json`.
+    /// running chats are kept, the newest 200, in `orca-chats.json`. An Orca session holds one
+    /// conversation at a time (a new one after /clear or a resume of another): its newest pair is
+    /// kept and the older ones dropped, so a message is never sent into another conversation.
     var memoryFile: URL { env.paths.root.appendingPathComponent("orca-chats.json") }
 
     public func remember(_ running: [RunningSession]) {
@@ -130,6 +134,10 @@ public struct OrcaChats {
             guard let conversation = s.conversationId, let id = s.orca?.sessionId, s.orca?.isChat == true,
                 map[conversation] != id
             else { continue }
+            for (other, otherId) in map where other != "_order" && other != conversation && otherId == id {
+                map.removeValue(forKey: other)
+                order.removeAll { $0 == other }
+            }
             map[conversation] = id
             order.removeAll { $0 == conversation }
             order.append(conversation)
@@ -141,6 +149,17 @@ public struct OrcaChats {
         guard let data = try? JSONSerialization.data(withJSONObject: map, options: [.sortedKeys]) else { return }
         try? SafeFS.ensureDir(env.paths.root)
         try? SafeFS.writeAtomic(data, to: memoryFile)
+    }
+
+    /// The Orca session remembered for `conversation`, only while that pair is the newest for the
+    /// session (a file written before older pairs were dropped may still hold them).
+    public func rememberedSession(for conversation: String) -> String? {
+        let map = remembered()
+        guard let id = map[conversation] else { return nil }
+        let holders = map.filter { $0.key != "_order" && $0.value == id }.map(\.key)
+        if holders == [conversation] { return id }
+        let order = (map["_order"].map { $0.split(separator: ",").map(String.init) }) ?? []
+        return order.last(where: { holders.contains($0) }) == conversation ? id : nil
     }
 
     public func remembered() -> [String: String] {

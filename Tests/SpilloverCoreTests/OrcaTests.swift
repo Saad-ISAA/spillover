@@ -30,6 +30,8 @@ final class OrcaTests: XCTestCase {
         var respawns = false
         /// Runs on each stop (as if Orca wrote something just before it stopped).
         var onStop: (() -> Void)?
+        /// Runs on each start (as if Orca wrote its log as it started).
+        var onStart: (() -> Void)?
         private(set) var calls: [String] = []
 
         init(running: Bool = true) { self.running = running }
@@ -43,6 +45,7 @@ final class OrcaTests: XCTestCase {
         }
         func start() throws {
             calls.append("start")
+            onStart?()
             if startFailures > 0 {
                 startFailures -= 1
                 if respawns { running = true }
@@ -51,6 +54,57 @@ final class OrcaTests: XCTestCase {
             running = true
         }
         func log(since: Date) -> String { logText }
+    }
+
+    /// The system's `ps` and `lsof` for `OrcaProcesses`: a process list made from what runs (the
+    /// fake service's Orca server, an Orca app opened by hand, Orca's daemon and helpers that never
+    /// count), and an lsof answer.
+    final class FakeSystem: CommandRunning, @unchecked Sendable {
+        static let ps = "/fake/bin/ps"
+        static let lsof = "/fake/bin/lsof"
+        let uid = UInt32(getuid())
+        var service: FakeService?
+        /// An Orca app runs outside the service.
+        var appOutside = false
+        var lsofResult = CommandResult(status: 1)
+        private(set) var lsofCalls: [[String]] = []
+
+        init(service: FakeService?) { self.service = service }
+
+        var listing: String {
+            var lines = [
+                "  101 \(uid) /opt/orca-server/runtimes/node-1/bin/node --max-semi-space-size=4 /opt/orca-server/orcad/daemon-entry.js --app-version 0.1.0",
+                "  102 \(uid) /opt/orca-server/orcad/bin/orca-terminal-host --listen /Users/u/.config/orca/daemon/pty-host-v1.sock",
+                "  103 \(uid) /opt/orca-server/orcad/bin/orca-provider-exec --cli-input-fd7",
+                "  104 \(uid) /bin/sh /opt/orca-server/bin/orca-ide status --json",
+                "  105 \(uid + 1) /opt/orca-server/runtimes/node-1/bin/node /opt/orca-server/orcad/orcad-server.js --bind 127.0.0.1",
+                "  106 \(uid) /Applications/Orca.app/Contents/Frameworks/Orca Helper (Renderer).app/Contents/MacOS/Orca Helper (Renderer) --type=renderer",
+            ]
+            if service?.running == true {
+                lines.append("  201 \(uid) /opt/orca-server/runtimes/node-1/bin/node /opt/orca-server/orcad/out/cli/index.js serve --supervise --port 6768")
+                lines.append("  202 \(uid) /opt/orca-server/runtimes/node-1/bin/node /opt/orca-server/orcad/orcad-server.js --bind 127.0.0.1")
+            }
+            if appOutside { lines.append("  301 \(uid) /Applications/Orca.app/Contents/MacOS/Orca") }
+            return lines.joined(separator: "\n") + "\n"
+        }
+
+        func run(
+            _ executable: String, _ args: [String], env: [String: String]?, timeout: TimeInterval, stdin: Data?, directory: URL?
+        ) -> CommandResult {
+            switch executable {
+            case Self.ps: return CommandResult(status: 0, stdout: listing)
+            case Self.lsof:
+                lsofCalls.append(args)
+                return lsofResult
+            default: return CommandResult(status: 127)
+            }
+        }
+
+        func runInteractive(_ executable: String, _ args: [String], env: [String: String]?) -> Int32 { 127 }
+
+        func processes(lsof: Bool = false) -> OrcaProcesses {
+            OrcaProcesses(runner: self, ps: Self.ps, lsof: Self.lsof, useLsof: lsof, ownPid: 999_999)
+        }
     }
 
     struct Fixture {
@@ -66,7 +120,20 @@ final class OrcaTests: XCTestCase {
         boxes.append(box)
         let data = try box.mkdir(".config/orca")
         var env = box.env
-        env.processEnv = ["ORCA_USER_DATA_PATH": data.path, "PATH": "/usr/bin:/bin"]
+        env.processEnv = ["ORCA_USER_DATA_PATH": data.path, "PATH": box.home.appendingPathComponent("tools").path + ":/usr/bin:/bin"]
+        // A fake orca-ide listing the agents in agents.json (none when it is missing), or failing
+        // when agents-fail exists.
+        let agents = box.home.appendingPathComponent("agents.json").path
+        let fail = box.home.appendingPathComponent("agents-fail").path
+        try box.write("tools/orca-ide", """
+            #!/bin/sh
+            if [ "$1" = agent ] && [ "$2" = list ]; then
+              if [ -e '\(fail)' ]; then echo 'runtime not reachable' >&2; exit 1; fi
+              cat '\(agents)' 2>/dev/null || echo '{"ok":true,"result":{"agents":[]}}'
+              exit 0
+            fi
+            exit 1
+            """, mode: 0o755)
         let paths = OrcaPaths(dataDir: data)
         try box.write(".config/orca/orca-profile-index.json", #"{"schemaVersion":1,"activeProfileId":"local-default","profiles":[{"id":"local-default","name":"Personal"}]}"#)
         _ = try box.mkdir(".config/orca/profiles/local-default")
@@ -124,13 +191,22 @@ final class OrcaTests: XCTestCase {
 
     private let clock = Date(timeIntervalSince1970: 1_800_000_000.123)
 
+    /// The setup under test. Whether Orca runs comes from a fake process list (`system`), whether
+    /// its database is open from /proc (or the fake lsof with `system.processes(lsof: true)`),
+    /// and its agents from the fixture's fake orca-ide.
     private func setup(
-        _ f: Fixture, service: FakeService?, serves: Bool = true,
+        _ f: Fixture, service: FakeService?, serves: Bool = true, system: FakeSystem? = nil, lsof: Bool = false,
         copyFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
     ) -> OrcaSetup {
-        OrcaSetup(
-            env: f.env, paths: f.paths, service: .some(service), serves: { serves }, orcaRunsOutsideService: { serves },
-            now: { [clock] in clock }, sleep: { _ in }, databaseInUse: { _ in false }, startTimeout: 4, copyFile: copyFile)
+        let system = system ?? FakeSystem(service: service)
+        return OrcaSetup(
+            env: f.env, paths: f.paths, service: .some(service), serves: { serves }, processes: system.processes(lsof: lsof),
+            now: { [clock] in clock }, sleep: { _ in }, startTimeout: 4, copyFile: copyFile)
+    }
+
+    private func agents(_ f: Fixture, _ list: [(id: String, kind: String, state: String)]) throws {
+        let items = list.map { #"{"orcaSessionId":"orca_session_id:\#($0.id)","kind":"\#($0.kind)","agent":"claude","state":"\#($0.state)"}"# }
+        try f.box.write("agents.json", #"{"ok":true,"result":{"agents":["# + items.joined(separator: ",") + "]}}\n")
     }
 
     private func settings(_ f: Fixture) throws -> String { try OrcaProfileState(database: f.database).readSettings().payload }
@@ -469,10 +545,11 @@ final class OrcaTests: XCTestCase {
         let f = try fixture()
         try setup(f, service: FakeService()).on()
         // A setup pointed at another (empty) Orca folder still undoes the recorded one.
+        let service = FakeService()
         let elsewhere = OrcaSetup(
-            env: f.env, paths: OrcaPaths(dataDir: f.box.root.appendingPathComponent("nowhere")), service: .some(FakeService()),
-            serves: { true }, orcaRunsOutsideService: { false }, now: { [clock] in clock }, sleep: { _ in },
-            databaseInUse: { _ in false }, startTimeout: 4)
+            env: f.env, paths: OrcaPaths(dataDir: f.box.root.appendingPathComponent("nowhere")), service: .some(service),
+            serves: { true }, processes: FakeSystem(service: service).processes(), now: { [clock] in clock }, sleep: { _ in },
+            startTimeout: 4)
         try elsewhere.off()
         XCTAssertEqual(try settings(f), Self.originalSettings)
     }
@@ -486,11 +563,16 @@ final class OrcaTests: XCTestCase {
 
     func testRunningOrcaIsNeverEditedWithoutAService() throws {
         let f = try fixture()
-        let s = OrcaSetup(
-            env: f.env, paths: f.paths, service: .some(nil), serves: { false }, orcaRunsOutsideService: { true },
-            now: { [clock] in clock }, sleep: { _ in }, databaseInUse: { _ in false }, startTimeout: 4)
-        XCTAssertThrowsError(try s.on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .runningUncontrolled) }
+        // Orca's app runs (in the process list) but does not answer (serves is false).
+        let system = FakeSystem(service: nil)
+        system.appOutside = true
+        XCTAssertThrowsError(try setup(f, service: nil, serves: false, system: system).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .runningUncontrolled)
+        }
         XCTAssertEqual(try settings(f), Self.originalSettings)
+        // Only Orca's daemon and helpers left: the change goes ahead.
+        system.appOutside = false
+        XCTAssertEqual(try setup(f, service: nil, serves: false, system: system).on().outcome, "on")
     }
 
     func testStatusReadsWithoutChanging() throws {
@@ -662,10 +744,12 @@ final class OrcaTests: XCTestCase {
 
     private let conversation = "0f3c2a1b-1111-4222-8333-944455556666"
 
-    private func orcaSession(pid: Int32 = 4242, configDir: String? = nil, structured: Bool = true) -> RunningSession {
+    private func orcaSession(
+        pid: Int32 = 4242, configDir: String? = nil, structured: Bool = true, conversationId: String? = nil
+    ) -> RunningSession {
         RunningSession(
             pid: pid, executable: "/Users/u/.local/bin/claude", cwd: "/Users/example/app", configDir: configDir,
-            spilloverProfile: nil, startedAt: Date(), conversationId: conversation,
+            spilloverProfile: nil, startedAt: Date(), conversationId: conversationId ?? conversation,
             orca: OrcaChat(sessionId: chatSession, structured: structured))
     }
 
@@ -807,5 +891,244 @@ final class OrcaTests: XCTestCase {
         let stops = LimitStops(env: box.env).scan(profiles: [Profile.builtInDefault()], now: now)
         XCTAssertEqual(stops.map(\.conversationId), [conversation])
         XCTAssertEqual(stops.first?.entrypoint, "orca")
+    }
+
+    // MARK: Review fixes: processes, lsof, busy agents, lock, log, repeat on, chat memory
+
+    func testOnlyOrcasServerAndAppCountAsOrcaRunning() {
+        let uid = UInt32(getuid())
+        let system = FakeSystem(service: FakeService(running: false))
+        XCTAssertEqual(OrcaProcesses.orcaServerPids(system.listing, uid: uid, ownPid: 1), [], "daemon, helpers and another user's server")
+        system.service?.running = true
+        XCTAssertEqual(OrcaProcesses.orcaServerPids(system.listing, uid: uid, ownPid: 1), [201, 202])
+        system.service?.running = false
+        system.appOutside = true
+        XCTAssertEqual(OrcaProcesses.orcaServerPids(system.listing, uid: uid, ownPid: 1), [301])
+        XCTAssertTrue(OrcaProcesses.isOrcaServer("/Users/u/.config/orca/cli/bin/orca-ide serve --port 6768"))
+        XCTAssertFalse(OrcaProcesses.isOrcaServer("/opt/orca-server/bin/orca-ide agent list --json"))
+        XCTAssertFalse(OrcaProcesses.isOrcaServer("/usr/bin/orca --replace"), "the screen reader is not Orca")
+        XCTAssertFalse(OrcaProcesses.isOrcaServer("/Applications/Orca.app/Contents/MacOS/Orca /Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/main/daemon-entry.js"))
+    }
+
+    func testAnOrcaRunningOutsideTheServiceIsFoundAfterTheStop() throws {
+        let f = try fixture()
+        let service = FakeService()
+        let system = FakeSystem(service: service)
+        system.appOutside = true
+        XCTAssertThrowsError(try setup(f, service: service, system: system).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .otherOrcaRuns)
+        }
+        XCTAssertEqual(service.calls, ["stop", "start"], "the service is started again")
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+        XCTAssertNil(OrcaSetupRecordStore(env: f.env).load())
+    }
+
+    func testAProcessListThatCannotBeReadCountsAsOrcaRunning() throws {
+        let f = try fixture()
+        let service = FakeService(running: false)
+        let blind = OrcaSetup(
+            env: f.env, paths: f.paths, service: .some(service), serves: { false },
+            processes: OrcaProcesses(runner: FakeSystem(service: service), ps: nil, lsof: nil, useLsof: false),
+            now: { [clock] in clock }, sleep: { _ in }, startTimeout: 4)
+        XCTAssertThrowsError(try blind.on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .otherOrcaRuns) }
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+    }
+
+    func testLsofDecidesWhetherTheDatabaseIsInUse() throws {
+        let f = try fixture()
+        let service = FakeService()
+        let system = FakeSystem(service: service)
+        // Another process has it open.
+        system.lsofResult = CommandResult(status: 0, stdout: "4242\n")
+        XCTAssertThrowsError(try setup(f, service: service, system: system, lsof: true).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .inUse)
+        }
+        XCTAssertEqual(service.calls, ["stop", "start"])
+        XCTAssertEqual(system.lsofCalls.last?.prefix(2), ["-t", "--"])
+        XCTAssertTrue(system.lsofCalls.last?.contains(f.database.path) == true)
+        // lsof failed: not known, so taken as in use.
+        system.lsofResult = CommandResult(status: 1, stderr: "lsof: WARNING: can't stat() fuse file system")
+        XCTAssertThrowsError(try setup(f, service: service, system: system, lsof: true).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .inUse)
+        }
+        system.lsofResult = CommandResult(status: 0, timedOut: true)
+        XCTAssertThrowsError(try setup(f, service: service, system: system, lsof: true).on())
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+        // No lsof at all: in use.
+        let noLsof = OrcaProcesses(runner: system, ps: FakeSystem.ps, lsof: nil, useLsof: true)
+        XCTAssertTrue(noLsof.databaseInUse(f.database))
+        // Only Spillover itself, or nobody: not in use, and the change goes ahead.
+        XCTAssertFalse(OrcaProcesses.lsofSaysOpen(CommandResult(status: 0, stdout: "999999\n"), ownPid: 999_999))
+        system.lsofResult = CommandResult(status: 1)
+        XCTAssertEqual(try setup(f, service: service, system: system, lsof: true).on().outcome, "on")
+    }
+
+    func testProcOnLinuxSeesTheDatabaseHeldOpen() throws {
+        #if os(Linux)
+        let f = try fixture()
+        XCTAssertFalse(OrcaSetup.isOpenByAnotherProcess(f.database))
+        // Held open by a process (this one, taken as another here: `ownPid` names none).
+        let fd = open(f.database.path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertTrue(OrcaSetup.isOpenByAnotherProcess(f.database, ownPid: -1))
+        XCTAssertFalse(OrcaSetup.isOpenByAnotherProcess(f.database), "Spillover's own handle does not count")
+        // Through the setup (its process list names another own pid).
+        let service = FakeService()
+        XCTAssertThrowsError(try setup(f, service: service).on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .inUse) }
+        XCTAssertEqual(service.calls, ["stop", "start"])
+        close(fd)
+        XCTAssertFalse(OrcaSetup.isOpenByAnotherProcess(f.database, ownPid: -1))
+        #endif
+    }
+
+    func testAWorkingAgentStopsTheRestartUnlessForced() throws {
+        let f = try fixture()
+        try agents(f, [(chatSession, "chat", "waiting"), (terminalSession, "terminal", "working")])
+        let service = FakeService()
+        XCTAssertThrowsError(try setup(f, service: service).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(1))
+            XCTAssertTrue(($0 as? OrcaSetup.Failure)?.needsForce == true)
+        }
+        XCTAssertEqual(service.calls, [], "Orca was not stopped")
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+        XCTAssertEqual(try setup(f, service: service).on(force: true).outcome, "on")
+        XCTAssertEqual(service.calls, ["stop", "start"])
+        // off is held back the same way.
+        XCTAssertThrowsError(try setup(f, service: service).off()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(1)) }
+        // Done, waiting and blocked agents never hold it back.
+        try agents(f, [(chatSession, "chat", "blocked"), (terminalSession, "terminal", "done")])
+        XCTAssertEqual(try setup(f, service: service).off().outcome, "off")
+    }
+
+    func testTheCallersOwnChatDoesNotCountAsBusy() throws {
+        var f = try fixture()
+        try agents(f, [(chatSession, "chat", "working")])
+        var env = f.env
+        env.processEnv["ORCA_AGENT_SESSION_ID"] = chatSession
+        f = Fixture(box: f.box, env: env, paths: f.paths, database: f.database)
+        XCTAssertEqual(try setup(f, service: FakeService()).on().outcome, "on")
+    }
+
+    func testAgentsThatCannotBeListedStopTheRestartUnlessForced() throws {
+        let f = try fixture()
+        try f.box.write("agents-fail", "")
+        let service = FakeService()
+        XCTAssertThrowsError(try setup(f, service: service).on()) {
+            guard case .busyUnknown(let why)? = $0 as? OrcaSetup.Failure else { return XCTFail("\($0)") }
+            XCTAssertTrue(why.contains("runtime not reachable"), why)
+        }
+        XCTAssertEqual(service.calls, [])
+        XCTAssertEqual(try setup(f, service: service).on(force: true).outcome, "on")
+    }
+
+    func testOnlyOneOnOrOffRunsAtATime() throws {
+        let f = try fixture()
+        let s = setup(f, service: FakeService())
+        try SafeFS.withLockOrFail(s.lockFile, busy: OrcaSetup.Failure.locked) {
+            XCTAssertThrowsError(try s.on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .locked) }
+            XCTAssertThrowsError(try s.off()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .locked) }
+        }
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+        let mode = (try FileManager.default.attributesOfItem(atPath: s.lockFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(mode, 0o600)
+        XCTAssertEqual(try s.on().outcome, "on", "the lock is free again")
+    }
+
+    func testALogRotatedDuringTheRestartIsReadFromItsStart() throws {
+        let f = try fixture()
+        let log = f.paths.daemonLog
+        try SafeFS.ensureDir(log.deletingLastPathComponent())
+        try Data(String(repeating: "old line\n", count: 2000).utf8).write(to: log)
+        XCTAssertEqual(OrcaSetup.logTail(after: 50_000, file: log).count, 18_000, "smaller than the mark: all of it")
+        XCTAssertEqual(OrcaSetup.logTail(after: 17_991, file: log), "old line\n")
+        XCTAssertEqual(OrcaSetup.logTail(after: 18_000, file: log), "")
+        // Through a restart: Orca rotates its log as it starts and reports the profile corrupt.
+        let service = FakeService()
+        service.hasLog = false
+        service.onStart = { try? Data("ProfileStateDocumentCorruptionError: corrupt-document\n".utf8).write(to: log) }
+        XCTAssertThrowsError(try setup(f, service: service).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .corruptDocument)
+        }
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+    }
+
+    func testARepeatOnKeepsAValueThePersonSetInBetween() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        // The person points Orca at another claude and turns session search off meanwhile.
+        try OrcaProfileState(database: f.database).updateSettings { payload in
+            let overrides = CompactJSON.raw("agentCmdOverrides", in: payload)!
+            let p = try CompactJSON.setting(
+                "agentCmdOverrides", raw: CompactJSON.setting("claude", raw: #""/their/claude""#, in: overrides), in: payload)
+            return try CompactJSON.setting("aiVaultSearch", raw: #"{"enabled":false,"historyDays":30}"#, in: p)
+        }
+        // on again sets Spillover's claude and search again, and now remembers the person's values.
+        XCTAssertEqual(try setup(f, service: FakeService()).on().outcome, "on")
+        let record = try XCTUnwrap(OrcaSetupRecordStore(env: f.env).load())
+        XCTAssertEqual(record.previousClaude, #""/their/claude""#)
+        XCTAssertEqual(record.previousSessionSearch, #"{"enabled":false,"historyDays":30}"#)
+        try setup(f, service: FakeService()).off()
+        let after = try settings(f)
+        XCTAssertTrue(after.contains(#""agentCmdOverrides":{"codex":"/opt/codex","claude":"/their/claude"}"#), after)
+        XCTAssertEqual(CompactJSON.raw("aiVaultSearch", in: after), #"{"enabled":false,"historyDays":30}"#)
+    }
+
+    func testARepeatOnWithNothingChangedKeepsTheFirstValues() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        let first = try XCTUnwrap(OrcaSetupRecordStore(env: f.env).load())
+        XCTAssertEqual(try setup(f, service: FakeService()).on().outcome, "alreadyOn")
+        let plan = try OrcaSetup.planOn(payload: try settings(f), shim: first.shim)
+        let again = OrcaSetup.recordAfterOn(first, isNew: false, plan: plan, shim: first.shim)
+        XCTAssertNil(again.previousClaude)
+        XCTAssertEqual(again.hadAgentCmdOverrides, first.hadAgentCmdOverrides)
+        XCTAssertEqual(again.previousSessionSearch, first.previousSessionSearch)
+        try setup(f, service: FakeService()).off()
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+    }
+
+    func testASessionThatMovedToAnotherConversationIsNotSentTheOldOnesMessage() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        let client = FakeClient()
+        let other = "1a2b3c4d-2222-4333-8444-955566667777"
+        let chats = OrcaChats(env: box.env, client: client, sessions: { [] })
+        chats.remember([orcaSession()])
+        XCTAssertEqual(chats.rememberedSession(for: conversation), chatSession)
+        // The same Orca chat now holds another conversation (a /clear, say).
+        chats.remember([orcaSession(conversationId: other)])
+        XCTAssertNil(chats.remembered()[conversation], "the older pair is dropped")
+        XCTAssertNil(chats.rememberedSession(for: conversation))
+        XCTAssertEqual(chats.rememberedSession(for: other), chatSession)
+        XCTAssertEqual(chats.resume(stop(Profile.defaultID), target: Profile.builtInDefault(), profiles: []), .notReachable)
+        XCTAssertTrue(client.sent.isEmpty)
+    }
+
+    func testAnOldMemoryFileWithTwoPairsForOneSessionUsesOnlyTheNewest() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        let client = FakeClient()
+        let other = "1a2b3c4d-2222-4333-8444-955566667777"
+        let chats = OrcaChats(env: box.env, client: client, sessions: { [] })
+        try SafeFS.ensureDir(box.env.paths.root)
+        let map = [conversation: chatSession, other: chatSession, "_order": "\(conversation),\(other)"]
+        try SafeFS.writeAtomic(try JSONSerialization.data(withJSONObject: map), to: chats.memoryFile)
+        XCTAssertNil(chats.rememberedSession(for: conversation))
+        XCTAssertEqual(chats.rememberedSession(for: other), chatSession)
+        XCTAssertEqual(chats.resume(stop(Profile.defaultID), target: Profile.builtInDefault(), profiles: []), .notReachable)
+        XCTAssertTrue(client.sent.isEmpty)
+    }
+
+    func testARunningChatOnTheSessionIsRememberedBeforeAResume() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        let client = FakeClient()
+        let other = "1a2b3c4d-2222-4333-8444-955566667777"
+        let moved = orcaSession(conversationId: other)
+        let chats = OrcaChats(env: box.env, client: client, sessions: { [moved] })
+        // Remembered while it held the first conversation; now its process runs the other.
+        OrcaChats(env: box.env, client: client, sessions: { [] }).remember([orcaSession()])
+        XCTAssertEqual(chats.resume(stop(Profile.defaultID), target: Profile.builtInDefault(), profiles: []), .notReachable)
+        XCTAssertTrue(client.sent.isEmpty)
     }
 }

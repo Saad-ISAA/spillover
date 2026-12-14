@@ -158,6 +158,31 @@ final class WorktreeRoutingTests: XCTestCase {
         XCTAssertEqual(profileId(l.box, l.main.path), catchAll.id)
     }
 
+    /// ~ -> Personal, ~/work/acme -> Acme, repository ~/oss/foo with its worktree in
+    /// ~/work/acme/foo-wt: the route on ~ covers the worktree too, so it is not the repository's,
+    /// and the worktree keeps the nearer ~/work/acme.
+    func testHomeRouteDoesNotCountAsMainRepositorys() throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let personal = try service.profiles.create(displayName: "Personal")
+        let acme = try service.profiles.create(displayName: "Acme")
+        let main = try box.mkdir("oss/foo")
+        _ = try box.mkdir("oss/foo/.git/worktrees/foo-wt")
+        _ = try box.write("oss/foo/.git/worktrees/foo-wt/commondir", "../..\n")
+        let worktree = try box.mkdir("work/acme/foo-wt")
+        _ = try box.write("work/acme/foo-wt/.git", "gitdir: \(main.path)/.git/worktrees/foo-wt\n")
+        _ = try box.write("oss/foo/.git/worktrees/foo-wt/gitdir", worktree.path + "/.git\n")
+        try service.assign(folder: box.home.path, to: personal.id)
+        try service.assign(folder: box.home.path + "/work/acme", to: acme.id)
+        XCTAssertEqual(profileId(box, worktree.path), acme.id)
+        XCTAssertFalse(Resolver(env: box.env).explain(cwd: worktree.path, record: false).viaMainRepository)
+        XCTAssertEqual(profileId(box, main.path), personal.id)
+        // A route of the repository's own still wins over the nearer one.
+        let foo = try service.profiles.create(displayName: "Foo")
+        try service.assign(folder: main.path, to: foo.id)
+        XCTAssertEqual(profileId(box, worktree.path), foo.id)
+    }
+
     func testBareRepositoryNamedDotGitFollowsItsParent() throws {
         // `git init --bare /srv/p/.git`: deliberately treated like a normal repository at /srv/p.
         let box = try Sandbox()

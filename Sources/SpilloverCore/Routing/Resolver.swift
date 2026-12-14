@@ -88,9 +88,10 @@ public struct Resolver {
     }
 
     /// A folder inside a git worktree with no route of its own (on it or its parents up to the
-    /// worktree's top) uses its main repository's route, if the main repository has one. A
-    /// catch-all route on `/` does not count as the main repository's: the worktree then keeps
-    /// its usual match (a nearer route above it, say).
+    /// worktree's top) uses its main repository's route, if the main repository has one that does
+    /// not cover the worktree too. A route covering both (on `/`, `~` or any shared parent) says
+    /// nothing about the repository: the worktree then keeps its usual match (a nearer route
+    /// above it, say).
     private func mainRepositoryRoute(_ path: NormalizedPath, table: RouteTable) -> Route? {
         let insensitive = env.caseInsensitivePaths
         guard let found = WorktreeRule.find(from: path.display),
@@ -104,8 +105,7 @@ public struct Resolver {
             recordedFolder.key == root.key,
             table.match(path, within: root) == nil,
             let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: insensitive),
-            let route = table.match(main),
-            PathNormalizer.normalize(route.folder, caseInsensitive: insensitive)?.key != "/"
+            let route = table.match(main, notCovering: path)
         else { return nil }
         return route
     }

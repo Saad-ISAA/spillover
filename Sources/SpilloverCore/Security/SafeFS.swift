@@ -110,4 +110,18 @@ public enum SafeFS {
         defer { flock(fd, LOCK_UN) }
         return try body()
     }
+
+    /// Run `body` holding an exclusive lock on `file` (made owner-only), without waiting: when
+    /// another process holds it, `busy` is thrown at once.
+    public static func withLockOrFail<T>(_ file: URL, busy: Error, _ body: () throws -> T) throws -> T {
+        try ensureDir(file.deletingLastPathComponent())
+        let fd = open(file.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw Failure(description: "Could not open the lock file \(file.path): \(String(cString: strerror(errno))).") }
+        defer { close(fd) }
+        _ = fchmod(fd, 0o600)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw busy }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
 }
+

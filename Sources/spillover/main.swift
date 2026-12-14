@@ -93,8 +93,10 @@ let help = """
       spillover chats check --json            Note chats stopped by a limit; list the ones due now
       spillover chats prepare <id> --json     Ready a due chat to continue on its account
       spillover chats resume <id> --json      Resume a due chat in its Herdr terminal or Orca
-      spillover orca status|on|off [--json]   Start Orca's chats through Spillover's claude (on
-                                              stops and restarts Orca; off undoes exactly that)
+      spillover orca status|on|off [--force] [--json]
+                                              Start Orca's chats through Spillover's claude (on
+                                              stops and restarts Orca; off undoes exactly that;
+                                              refused while Orca agents work, unless --force)
       spillover chats continue <id> [--moved] --json
                                               After you answered Claude in a Herdr chat, continue it
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>

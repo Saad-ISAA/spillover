@@ -132,18 +132,29 @@ class AppState {
     try { this.orcaStatus = await cliJSON<OrcaStatus>(["orca", "status", "--json"]); } catch { this.orcaStatus = undefined; }
   }
 
-  /** Turns Spillover's Orca setup on or off. Orca is stopped and started again by the core. */
-  async setOrca(on: boolean) {
+  /** Orca agents were working, so the change was refused: Setup asks before forcing it. */
+  orcaNeedsForce = $state<{ on: boolean; message: string } | undefined>(undefined);
+
+  /** Turns Spillover's Orca setup on or off. Orca is stopped and started again by the core,
+   *  which refuses while Orca agents work unless `force` (asked for after a confirm). */
+  async setOrca(on: boolean, force = false) {
     if (this.orcaBusy) return;
     this.orcaBusy = true;
+    this.orcaNeedsForce = undefined;
     try {
-      const out = await cli(["orca", on ? "on" : "off", "--json"]);
+      const args = ["orca", on ? "on" : "off", "--json"];
+      if (force) args.push("--force");
+      const out = await cli(args);
       if (!out.ok) {
         this.show("error", failure(out));
       } else {
         const report = JSON.parse(out.stdout) as OrcaStatus;
-        this.orcaStatus = report;
-        this.show("success", report.message);
+        if (report.outcome === "busy") {
+          this.orcaNeedsForce = { on, message: report.message };
+        } else {
+          this.orcaStatus = report;
+          this.show("success", report.message);
+        }
       }
       await this.refreshState();
       await this.loadOrcaStatus();

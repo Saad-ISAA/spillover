@@ -84,6 +84,22 @@
   </Modal>
 {/if}
 
+{#if app.orcaNeedsForce}
+  {@const ask = app.orcaNeedsForce}
+  <Modal width={400} onclose={() => (app.orcaNeedsForce = undefined)}>
+    <div class="col" style="gap:6px">
+      <span class="t-section">Restart Orca while its agents work?</span>
+      <span class="t-body c-muted">{ask.message}</span>
+      <span class="t-body c-muted">Turning this {ask.on ? "on" : "off"} restarts Orca. Its chats keep running in Orca's agent daemon, but a turn in progress may lose its live view until Orca is back.</span>
+    </div>
+    <div class="row" style="gap:8px">
+      <span class="spacer"></span>
+      <button class="btn-quiet" onclick={() => (app.orcaNeedsForce = undefined)}>Wait</button>
+      <button class="btn-quiet tone-negative" onclick={() => void app.setOrca(ask.on, true)}>Restart Orca now</button>
+    </div>
+  </Modal>
+{/if}
+
 {#if replaceTarget}
   {@const e = replaceTarget}
   <Modal width={400} onclose={() => (replaceTarget = undefined)}>

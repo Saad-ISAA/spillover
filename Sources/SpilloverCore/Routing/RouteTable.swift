@@ -53,6 +53,17 @@ public struct RouteTable: Sendable {
         return best?.route
     }
 
+    /// The route matching `main`, unless that route also covers `path` (then `path`'s own match,
+    /// which may be nearer, decides).
+    public func match(_ main: NormalizedPath, notCovering path: NormalizedPath) -> Route? {
+        var best: Entry?
+        for entry in entries where Self.covers(entry.key, main.key) {
+            if entry.key.count > (best?.key.count ?? -1) { best = entry }
+        }
+        guard let best, !Self.covers(best.key, path.key) else { return nil }
+        return best.route
+    }
+
     private static func covers(_ folder: String, _ path: String) -> Bool {
         folder == "/" || path == folder || path.hasPrefix(folder + "/")
     }

@@ -505,7 +505,12 @@ final class AppModel: ObservableObject {
         let env = self.env
         Task.detached(priority: .utility) {
             let scanner = SessionScanner(env: env)
-            let assessed = scanner.assess(DemoSessions.load(env) ?? scanner.scan())
+            let demo = DemoSessions.load(env)
+            let scanned = demo ?? scanner.scan()
+            // Which Orca session holds which conversation, so a chat stopped by a limit can be
+            // resumed in Orca after its process is gone.
+            if demo == nil { OrcaChats(env: env).remember(scanned) }
+            let assessed = scanner.assess(scanned)
             await MainActor.run {
                 self.sessions = assessed
                 if !DemoSessions.isActive(env) {

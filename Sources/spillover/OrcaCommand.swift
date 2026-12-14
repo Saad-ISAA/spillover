@@ -2,15 +2,24 @@ import Foundation
 import SpilloverCore
 
 extension Commands {
-    /// `spillover orca status|on|off [--json]`.
+    /// `spillover orca status|on|off [--force] [--json]`. on and off are refused while Orca
+    /// agents are working; --force restarts Orca anyway. With --json that refusal is a report
+    /// whose outcome is `busy` (so the app can ask, then run again with --force).
     func orca(_ args: Args) throws {
         let setup = OrcaSetup(env: env)
-        let report: OrcaSetup.Report
-        switch args.positional(1) {
-        case nil, "status": report = setup.status()
-        case "on": report = try setup.on()
-        case "off": report = try setup.off()
-        default: throw CLIError.usage("usage: spillover orca status|on|off [--json]")
+        let force = args.flag("force")
+        var report: OrcaSetup.Report
+        do {
+            switch args.positional(1) {
+            case nil, "status": report = setup.status()
+            case "on": report = try setup.on(force: force)
+            case "off": report = try setup.off(force: force)
+            default: throw CLIError.usage("usage: spillover orca status|on|off [--force] [--json]")
+            }
+        } catch let failure as OrcaSetup.Failure where args.flag("json") && failure.needsForce {
+            report = setup.status()
+            report.outcome = "busy"
+            report.message = failure.localizedDescription
         }
         if args.flag("json") { return try Out.json(report) }
         Out.line(report.message)
