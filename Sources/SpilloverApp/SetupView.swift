@@ -211,7 +211,7 @@ private struct OrcaRow: View {
         }
         .padding(.vertical, 8)
         .alert(
-            "Restart Orca while its agents work?",
+            "Restart Orca while its agents work or wait for you?",
             isPresented: Binding(get: { forceOn != nil }, set: { if !$0 { forceOn = nil } }),
             presenting: forceOn
         ) { on in
@@ -264,7 +264,7 @@ private struct OrcaRow: View {
                 model.show(.success, r.message)
             case .failure(let failure as OrcaSetup.Failure) where failure.needsForce:
                 forceMessage = failure.localizedDescription
-                    + " Restarting Orca may interrupt a turn in progress."
+                    + " Restarting Orca may interrupt a turn in progress or a question waiting for you."
                 forceOn = on
             case .failure(let error):
                 model.show(.error, error.localizedDescription)

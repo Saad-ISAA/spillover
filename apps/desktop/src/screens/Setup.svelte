@@ -88,9 +88,9 @@
   {@const ask = app.orcaNeedsForce}
   <Modal width={400} onclose={() => (app.orcaNeedsForce = undefined)}>
     <div class="col" style="gap:6px">
-      <span class="t-section">Restart Orca while its agents work?</span>
+      <span class="t-section">Restart Orca while its agents work or wait for you?</span>
       <span class="t-body c-muted">{ask.message}</span>
-      <span class="t-body c-muted">Turning this {ask.on ? "on" : "off"} restarts Orca. Its chats keep running in Orca's agent daemon, but a turn in progress may lose its live view until Orca is back.</span>
+      <span class="t-body c-muted">Turning this {ask.on ? "on" : "off"} restarts Orca. Its chats keep running in Orca's agent daemon, but a turn in progress, or a question or permission prompt waiting for you, may lose its live view until Orca is back.</span>
     </div>
     <div class="row" style="gap:8px">
       <span class="spacer"></span>

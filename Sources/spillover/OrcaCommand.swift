@@ -3,24 +3,21 @@ import SpilloverCore
 
 extension Commands {
     /// `spillover orca status|on|off [--force] [--json]`. on and off are refused while Orca
-    /// agents are working; --force restarts Orca anyway. With --json that refusal is a report
-    /// whose outcome is `busy` (so the app can ask, then run again with --force).
+    /// agents are working or waiting for an answer; --force restarts Orca anyway. A refusal prints
+    /// a report (outcome `busy` or `refused`; the JSON is the same report as on success) and exits
+    /// 3 (busy: run again with --force) or 4 (refused: nothing changed, try again later).
     func orca(_ args: Args) throws {
         let setup = OrcaSetup(env: env)
         let force = args.flag("force")
-        var report: OrcaSetup.Report
-        do {
-            switch args.positional(1) {
-            case nil, "status": report = setup.status()
-            case "on": report = try setup.on(force: force)
-            case "off": report = try setup.off(force: force)
-            default: throw CLIError.usage("usage: spillover orca status|on|off [--force] [--json]")
-            }
-        } catch let failure as OrcaSetup.Failure where args.flag("json") && failure.needsForce {
-            report = setup.status()
-            report.outcome = "busy"
-            report.message = failure.localizedDescription
+        let report: OrcaSetup.Report
+        var code: Int32 = 0
+        switch args.positional(1) {
+        case nil, "status": report = setup.status()
+        case "on": (report, code) = try setup.commandResult { try setup.on(force: force) }
+        case "off": (report, code) = try setup.commandResult { try setup.off(force: force) }
+        default: throw CLIError.usage("usage: spillover orca status|on|off [--force] [--json]")
         }
+        defer { if code != 0 { exit(code) } }
         if args.flag("json") { return try Out.json(report) }
         Out.line(report.message)
         guard report.installed else { return }

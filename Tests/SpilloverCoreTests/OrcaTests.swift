@@ -66,6 +66,9 @@ final class OrcaTests: XCTestCase {
         var service: FakeService?
         /// An Orca app runs outside the service.
         var appOutside = false
+        /// An Orca process still exiting: listed for this many more `ps` runs.
+        var exitingFor = 0
+        private(set) var psCalls = 0
         var lsofResult = CommandResult(status: 1)
         private(set) var lsofCalls: [[String]] = []
 
@@ -85,6 +88,7 @@ final class OrcaTests: XCTestCase {
                 lines.append("  202 \(uid) /opt/orca-server/runtimes/node-1/bin/node /opt/orca-server/orcad/orcad-server.js --bind 127.0.0.1")
             }
             if appOutside { lines.append("  301 \(uid) /Applications/Orca.app/Contents/MacOS/Orca") }
+            if exitingFor > 0 { lines.append("  302 \(uid) /opt/orca-server/runtimes/node-1/bin/node /opt/orca-server/orcad/orcad-server.js --bind 127.0.0.1") }
             return lines.joined(separator: "\n") + "\n"
         }
 
@@ -92,7 +96,10 @@ final class OrcaTests: XCTestCase {
             _ executable: String, _ args: [String], env: [String: String]?, timeout: TimeInterval, stdin: Data?, directory: URL?
         ) -> CommandResult {
             switch executable {
-            case Self.ps: return CommandResult(status: 0, stdout: listing)
+            case Self.ps:
+                psCalls += 1
+                defer { if exitingFor > 0 { exitingFor -= 1 } }
+                return CommandResult(status: 0, stdout: listing)
             case Self.lsof:
                 lsofCalls.append(args)
                 return lsofResult
@@ -102,7 +109,17 @@ final class OrcaTests: XCTestCase {
 
         func runInteractive(_ executable: String, _ args: [String], env: [String: String]?) -> Int32 { 127 }
 
-        func processes(lsof: Bool = false) -> OrcaProcesses {
+        /// Whether the open-database check asks lsof (as on macOS) or reads /proc (Linux): each
+        /// platform's own, so every on/off test runs on both.
+        static let lsofByDefault: Bool = {
+            #if os(Linux)
+            return false
+            #else
+            return true
+            #endif
+        }()
+
+        func processes(lsof: Bool = FakeSystem.lsofByDefault) -> OrcaProcesses {
             OrcaProcesses(runner: self, ps: Self.ps, lsof: Self.lsof, useLsof: lsof, ownPid: 999_999)
         }
     }
@@ -195,7 +212,7 @@ final class OrcaTests: XCTestCase {
     /// its database is open from /proc (or the fake lsof with `system.processes(lsof: true)`),
     /// and its agents from the fixture's fake orca-ide.
     private func setup(
-        _ f: Fixture, service: FakeService?, serves: Bool = true, system: FakeSystem? = nil, lsof: Bool = false,
+        _ f: Fixture, service: FakeService?, serves: Bool = true, system: FakeSystem? = nil, lsof: Bool = FakeSystem.lsofByDefault,
         copyFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
     ) -> OrcaSetup {
         let system = system ?? FakeSystem(service: service)
@@ -986,7 +1003,7 @@ final class OrcaTests: XCTestCase {
         try agents(f, [(chatSession, "chat", "waiting"), (terminalSession, "terminal", "working")])
         let service = FakeService()
         XCTAssertThrowsError(try setup(f, service: service).on()) {
-            XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(1))
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(2), "a waiting chat and a working terminal")
             XCTAssertTrue(($0 as? OrcaSetup.Failure)?.needsForce == true)
         }
         XCTAssertEqual(service.calls, [], "Orca was not stopped")
@@ -994,10 +1011,27 @@ final class OrcaTests: XCTestCase {
         XCTAssertEqual(try setup(f, service: service).on(force: true).outcome, "on")
         XCTAssertEqual(service.calls, ["stop", "start"])
         // off is held back the same way.
-        XCTAssertThrowsError(try setup(f, service: service).off()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(1)) }
-        // Done, waiting and blocked agents never hold it back.
-        try agents(f, [(chatSession, "chat", "blocked"), (terminalSession, "terminal", "done")])
+        XCTAssertThrowsError(try setup(f, service: service).off()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(2)) }
+        // Only done agents never hold it back.
+        try agents(f, [(chatSession, "chat", "done"), (terminalSession, "terminal", "done")])
         XCTAssertEqual(try setup(f, service: service).off().outcome, "off")
+    }
+
+    func testEachStateThatWaitsForAPersonHoldsTheRestartBackToo() throws {
+        for state in ["working", "waiting", "blocked"] {
+            let f = try fixture()
+            try agents(f, [(chatSession, "chat", state)])
+            let service = FakeService()
+            XCTAssertThrowsError(try setup(f, service: service).on(), state) {
+                XCTAssertEqual($0 as? OrcaSetup.Failure, .busy(1), state)
+                XCTAssertEqual(($0 as? OrcaSetup.Failure)?.exitCode, OrcaSetup.exitBusy, state)
+            }
+            XCTAssertEqual(service.calls, [], state)
+            XCTAssertEqual(try setup(f, service: service).on(force: true).outcome, "on", state)
+        }
+        let f = try fixture()
+        try agents(f, [(chatSession, "chat", "done"), (terminalSession, "terminal", "done")])
+        XCTAssertEqual(try setup(f, service: FakeService()).on().outcome, "on")
     }
 
     func testTheCallersOwnChatDoesNotCountAsBusy() throws {
@@ -1130,5 +1164,136 @@ final class OrcaTests: XCTestCase {
         OrcaChats(env: box.env, client: client, sessions: { [] }).remember([orcaSession()])
         XCTAssertEqual(chats.resume(stop(Profile.defaultID), target: Profile.builtInDefault(), profiles: []), .notReachable)
         XCTAssertTrue(client.sent.isEmpty)
+    }
+
+    // MARK: Third review: refusal exit codes, exiting Orca, the conversation after /clear
+
+    func testRefusalsExitWithTheirOwnCodes() {
+        XCTAssertEqual(OrcaSetup.Failure.busy(2).exitCode, 3)
+        XCTAssertEqual(OrcaSetup.Failure.busyUnknown("x").exitCode, 3)
+        for refusal: OrcaSetup.Failure in [.inUse, .otherOrcaRuns, .runningUncontrolled, .stillRunning, .locked] {
+            XCTAssertEqual(refusal.exitCode, 4, "\(refusal)")
+            XCTAssertFalse(refusal.needsForce)
+        }
+        XCTAssertEqual(OrcaSetup.Failure.corruptDocument.exitCode, 1)
+        XCTAssertEqual(OrcaSetup.Failure.notUndone("x", backup: "/b").exitCode, 1)
+    }
+
+    func testTheCommandPrintsARefusalAsAReportWithItsExitCode() throws {
+        let f = try fixture()
+        let s = setup(f, service: FakeService())
+        try agents(f, [(chatSession, "chat", "waiting")])
+        let busy = try s.commandResult { try s.on() }
+        XCTAssertEqual(busy.exitCode, 3)
+        XCTAssertEqual(busy.report.outcome, "busy")
+        XCTAssertTrue(busy.report.message.contains("--force"), busy.report.message)
+        let locked = try SafeFS.withLockOrFail(s.lockFile, busy: OrcaSetup.Failure.locked) { try s.commandResult { try s.on(force: true) } }
+        XCTAssertEqual(locked.exitCode, 4)
+        XCTAssertEqual(locked.report.outcome, "refused")
+        XCTAssertEqual(locked.report.message, OrcaSetup.Failure.locked.localizedDescription)
+        let done = try s.commandResult { try s.on(force: true) }
+        XCTAssertEqual(done.exitCode, 0)
+        XCTAssertEqual(done.report.outcome, "on")
+        // Anything that is not a refusal is still an error.
+        XCTAssertThrowsError(try s.commandResult { throw OrcaSetup.Failure.corruptDocument })
+        // The JSON of a refusal is the same report as on success.
+        let json = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(busy.report)) as? [String: Any]
+        XCTAssertEqual(Set(json?.keys.map { $0 } ?? []).isSuperset(of: ["outcome", "message", "installed", "on"]), true)
+    }
+
+    private func setupCountingSleeps(_ f: Fixture, service: FakeService, system: FakeSystem) -> (OrcaSetup, () -> TimeInterval) {
+        final class Slept: @unchecked Sendable { var total: TimeInterval = 0 }
+        let slept = Slept()
+        let s = OrcaSetup(
+            env: f.env, paths: f.paths, service: .some(service), serves: { true }, processes: system.processes(),
+            now: { [clock] in clock }, sleep: { slept.total += $0 }, startTimeout: 4)
+        return (s, { slept.total })
+    }
+
+    func testAnOrcaStillExitingAfterTheStopIsWaitedFor() throws {
+        let f = try fixture()
+        let service = FakeService()
+        let system = FakeSystem(service: service)
+        // Still listed on the first look after the stop, gone on the second.
+        service.onStop = { system.exitingFor = 1 }
+        let (s, slept) = setupCountingSleeps(f, service: service, system: system)
+        XCTAssertEqual(try s.on().outcome, "on")
+        XCTAssertEqual(service.calls, ["stop", "start"])
+        XCTAssertLessThan(slept(), 5, "waited one poll, not the whole bound")
+    }
+
+    func testAnOrcaThatStaysAfterTheStopIsAnotherOrcaAfterTheBound() throws {
+        let f = try fixture()
+        let service = FakeService()
+        let system = FakeSystem(service: service)
+        service.onStop = { system.exitingFor = 1_000 }
+        let (s, slept) = setupCountingSleeps(f, service: service, system: system)
+        XCTAssertThrowsError(try s.on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .otherOrcaRuns) }
+        XCTAssertEqual(slept(), OrcaSetup.exitWait, accuracy: 0.001)
+        XCTAssertEqual(system.psCalls, Int(OrcaSetup.exitWait / OrcaSetup.exitPoll) + 1)
+        XCTAssertEqual(service.calls, ["stop", "start"])
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+    }
+
+    private let cleared = "7d1e9a2b-3333-4444-8555-a66677778888"
+
+    private func registry(pid: Int32, sessionId: String, procStart: String? = "43231074", startedAt: Date = Date()) -> Data {
+        var obj: [String: Any] = [
+            "pid": Int(pid), "sessionId": sessionId, "cwd": "/Users/example/app",
+            "startedAt": Int(startedAt.timeIntervalSince1970 * 1000), "kind": "interactive", "entrypoint": "orca",
+        ]
+        if let procStart { obj["procStart"] = procStart }
+        return try! JSONSerialization.data(withJSONObject: obj)
+    }
+
+    func testClaudesRecordOfTheProcessNamesItsCurrentConversation() {
+        let started = Date()
+        let record = registry(pid: 4242, sessionId: cleared, startedAt: started)
+        XCTAssertEqual(ConversationID.current(registry: record, pid: 4242, procStart: "43231074", started: started), cleared)
+        XCTAssertNil(ConversationID.current(registry: record, pid: 4242, procStart: "1", started: started), "another process with that pid")
+        XCTAssertNil(ConversationID.current(registry: record, pid: 4243, procStart: "43231074", started: started))
+        // Where the start ticks cannot be compared (macOS), the start time decides.
+        XCTAssertEqual(ConversationID.current(registry: record, pid: 4242, procStart: nil, started: started.addingTimeInterval(2)), cleared)
+        XCTAssertNil(ConversationID.current(registry: record, pid: 4242, procStart: nil, started: started.addingTimeInterval(-3600)))
+        XCTAssertNil(ConversationID.current(registry: record, pid: 4242, procStart: nil, started: nil))
+        XCTAssertNil(ConversationID.current(registry: Data("{\"pid\":4242,\"sessionId\":\"../x\"}".utf8), pid: 4242, procStart: nil, started: started))
+        XCTAssertEqual(SessionScanner.procStart(stat: "1059728 (claude (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 43231074 20"), "43231074")
+    }
+
+    func testAChatThatClearedIsPairedWithItsNewConversationAndResumedThere() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        // The process's arguments still name `conversation`; Claude's record says it moved on.
+        let started = Date()
+        let process = RunningSession(
+            pid: 4242, executable: "/Users/u/.local/bin/claude", cwd: "/Users/example/app", configDir: nil,
+            spilloverProfile: nil, startedAt: started, conversationId: conversation,
+            orca: OrcaChat(sessionId: chatSession, structured: true))
+        try box.write(".claude/sessions/4242.json", String(decoding: registry(pid: 4242, sessionId: cleared, startedAt: started), as: UTF8.self))
+        let scanner = SessionScanner(env: box.env)
+        let current = scanner.currentConversation(process, procStart: .some("43231074"))
+        XCTAssertEqual(current.conversationId, cleared)
+        // Not an Orca chat, or a record of another process: the arguments stay.
+        XCTAssertEqual(scanner.currentConversation(process.with(conversationId: conversation), procStart: .some("1")).conversationId, conversation)
+        let terminal = RunningSession(
+            pid: 4242, executable: "/Users/u/.local/bin/claude", cwd: "/Users/example/app", configDir: nil,
+            spilloverProfile: nil, startedAt: started, conversationId: conversation,
+            orca: OrcaChat(sessionId: chatSession, structured: false))
+        XCTAssertEqual(scanner.currentConversation(terminal, procStart: .some("43231074")).conversationId, conversation)
+
+        let client = FakeClient()
+        let chats = OrcaChats(env: box.env, client: client, sessions: { [current] }, end: { _ in true })
+        chats.remember([current])
+        XCTAssertEqual(chats.rememberedSession(for: cleared), chatSession)
+        XCTAssertNil(chats.rememberedSession(for: conversation))
+        // A limit stop of the old conversation is not sent into the new one.
+        XCTAssertEqual(chats.resume(stop(Profile.defaultID), target: Profile.builtInDefault(), profiles: [Profile.builtInDefault()]), .notReachable)
+        XCTAssertTrue(client.sent.isEmpty)
+        // The new conversation's stop resumes in the chat.
+        let newStop = LimitStop(
+            conversationId: cleared, cwd: "/Users/example/app", title: "After clear", stoppedAt: Date(), profileId: Profile.defaultID,
+            transcript: URL(fileURLWithPath: "/dev/null"), entrypoint: "orca")
+        XCTAssertEqual(chats.resume(newStop, target: Profile.builtInDefault(), profiles: [Profile.builtInDefault()]), .resumed)
+        XCTAssertEqual(client.sent.map(\.1), [chatSession])
     }
 }

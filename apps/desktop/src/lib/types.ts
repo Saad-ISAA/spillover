@@ -483,8 +483,9 @@ export type Section = "overview" | "usage" | "accounts" | "folders" | "sessions"
 
 /** `spillover orca status|on|off --json`. */
 export interface OrcaStatus {
-  /** on, off, alreadyOn, alreadyOff, status, or busy (refused: Orca agents are working; run
-   *  again with --force after asking). */
+  /** on, off, alreadyOn, alreadyOff, status; or, when refused (nothing changed), busy (Orca
+   *  agents are working or waiting: exit 3, run again with --force after asking) or refused
+   *  (exit 4: another reason, such as Orca's database in use). */
   outcome: string;
   message: string;
   installed: boolean;

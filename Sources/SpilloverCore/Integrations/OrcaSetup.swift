@@ -262,6 +262,19 @@ public struct OrcaSetup {
         /// the backup folder.
         case notUndone(String, backup: String)
 
+        /// The exit code of `spillover orca on|off` for this failure: 3 when Orca agents are (or
+        /// may be) working or waiting (`--force` would go ahead), 4 for the other refusals that
+        /// left everything as it was (Orca's database in use, another Orca running, Orca running
+        /// where Spillover cannot restart it or not stopping, another on or off running), 1 for
+        /// the rest.
+        public var exitCode: Int32 {
+            switch self {
+            case .busy, .busyUnknown: return OrcaSetup.exitBusy
+            case .inUse, .otherOrcaRuns, .runningUncontrolled, .stillRunning, .locked: return OrcaSetup.exitRefused
+            default: return 1
+            }
+        }
+
         /// Refused only because Orca agents are (or may be) working: `--force` would go ahead.
         public var needsForce: Bool {
             switch self {
@@ -280,7 +293,7 @@ public struct OrcaSetup {
                 return "Another Orca is running outside the service Spillover stopped, so its settings were left alone. Quit it and run this again."
             case .inUse: return "Another program still has Orca's profile state open (or Spillover could not check), so it was left alone."
             case .busy(let n):
-                return "\(n == 1 ? "An Orca agent is" : "\(n) Orca agents are") working, so Orca was not restarted. Run this again when \(n == 1 ? "it finishes" : "they finish"), or with --force to restart Orca now."
+                return "\(n == 1 ? "An Orca agent is" : "\(n) Orca agents are") working or waiting for an answer, so Orca was not restarted. Run this again when \(n == 1 ? "it is done" : "they are done"), or with --force to restart Orca now."
             case .busyUnknown(let why):
                 return "Spillover could not see whether Orca's agents are working (\(why)), so Orca was not restarted. Run this again with --force to restart Orca anyway."
             case .locked: return "Another spillover orca on or off is running. Wait for it to finish, then run this again."
@@ -293,6 +306,24 @@ public struct OrcaSetup {
             case .notUndone(let why, let backup):
                 return "The change could not be undone: \(why). Orca's files from before the change are in \(backup); put them back by hand while Orca is stopped."
             }
+        }
+    }
+
+    /// Exit codes of `spillover orca on|off` (see `Failure.exitCode`).
+    public static let exitBusy: Int32 = 3
+    public static let exitRefused: Int32 = 4
+
+    /// What `spillover orca on|off` prints and exits with. A refusal (`exitCode` 3 or 4) is a
+    /// report too (outcome `busy` or `refused`, with the reason as its message), so `--json`
+    /// always prints a report; any other failure is thrown.
+    public func commandResult(_ run: () throws -> Report) throws -> (report: Report, exitCode: Int32) {
+        do {
+            return (try run(), 0)
+        } catch let failure as Failure where failure.exitCode != 1 {
+            var report = status()
+            report.outcome = failure.needsForce ? "busy" : "refused"
+            report.message = failure.localizedDescription
+            return (report, failure.exitCode)
         }
     }
 
@@ -662,7 +693,8 @@ public struct OrcaSetup {
                 guard waitUntilStopped(service) else { throw Failure.stillRunning }
             }
             // An Orca the service does not run (the app opened by hand) would hold the database.
-            if processes.orcaRuns() {
+            // Right after a stop, Orca's process may still be exiting: give it a few seconds.
+            if wasRunning ? orcaStillRunsAfterStop() : processes.orcaRuns() {
                 if wasRunning { try? service.start() }
                 throw Failure.otherOrcaRuns
             }
@@ -720,8 +752,30 @@ public struct OrcaSetup {
             throw Failure.busyUnknown(error.localizedDescription)
         }
         let own = (env.processEnv["ORCA_AGENT_SESSION_ID"]).flatMap(Orca.bareSessionId)
-        let working = list.filter { $0.state == "working" && ($0.sessionId == nil || $0.sessionId != own) }
+        let working = list.filter { Self.holdsRestart($0) && ($0.sessionId == nil || $0.sessionId != own) }
         if !working.isEmpty { throw Failure.busy(working.count) }
+    }
+
+    /// Pure rule (tested): an agent that is working, or waiting for a person (a question or a
+    /// permission prompt: `blocked` or `waiting`), holds a restart back.
+    static func holdsRestart(_ agent: Orca.Agent) -> Bool {
+        agent.state == "working" || agent.needsAPerson
+    }
+
+    /// How long, and how often, Orca is looked for after a stop before it counts as still running.
+    static let exitWait: TimeInterval = 5
+    static let exitPoll: TimeInterval = 0.25
+
+    /// Whether Orca's server or app still runs after the stop: looked for every `exitPoll` for up
+    /// to `exitWait` (a process still exiting is not another Orca).
+    private func orcaStillRunsAfterStop() -> Bool {
+        var waited: TimeInterval = 0
+        while processes.orcaRuns() {
+            guard waited < Self.exitWait else { return true }
+            sleep(Self.exitPoll)
+            waited += Self.exitPoll
+        }
+        return false
     }
 
     private func waitUntilStopped(_ service: OrcaServiceControl) -> Bool {

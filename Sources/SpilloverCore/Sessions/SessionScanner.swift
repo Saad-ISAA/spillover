@@ -40,6 +40,13 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
         self.herdr = herdr
         self.orca = orca
     }
+
+    /// The same process, holding `conversationId` instead.
+    public func with(conversationId: String?) -> RunningSession {
+        RunningSession(
+            pid: pid, executable: executable, cwd: cwd, configDir: configDir, spilloverProfile: spilloverProfile,
+            startedAt: startedAt, conversationId: conversationId, herdr: herdr, orca: orca)
+    }
 }
 
 /// A running session compared with what the folder's assignment says today.
@@ -72,7 +79,9 @@ public struct SessionAssessment: Equatable, Sendable, Identifiable {
 /// `ORCA_STRUCTURED_SESSION`), its working directory, the conversation id in its arguments and the
 /// few flags in `RunningSession.resumeFlagNames`. Every other environment variable and argument
 /// is discarded while parsing and never stored. Of its parent processes only the names and
-/// program paths are read, to tell whether Orca started it.
+/// program paths are read, to tell whether Orca started it. For an Orca chat, Claude's own record
+/// of the process (`<config>/sessions/<pid>.json`) is read for its pid, start and conversation id
+/// only.
 public struct SessionScanner {
     static let keptVariables: Set<String> = Set([ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey])
         .union(Herdr.keptVariables)
@@ -86,7 +95,42 @@ public struct SessionScanner {
 
     public func scan() -> [RunningSession] {
         Self.allPIDs().compactMap(Self.session(pid:))
+            .map { currentConversation($0) }
             .sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+    }
+
+    /// An Orca chat's conversation as Claude records it for the process now (see
+    /// `ConversationID.current`): after a `/clear` the process holds another conversation than
+    /// its arguments name. The arguments stay the answer when there is no such record.
+    func currentConversation(_ session: RunningSession, procStart: String?? = nil) -> RunningSession {
+        guard session.orca?.isChat == true else { return session }
+        let dir = URL(fileURLWithPath: session.configDir ?? env.paths.defaultClaudeDir.path, isDirectory: true)
+        let file = dir.appendingPathComponent("sessions/\(session.pid).json")
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber,
+            size.intValue < 64 * 1024, let data = try? Data(contentsOf: file),
+            let id = ConversationID.current(
+                registry: data, pid: session.pid, procStart: procStart ?? Self.procStart(session.pid), started: session.startedAt),
+            id != session.conversationId
+        else { return session }
+        return session.with(conversationId: id)
+    }
+
+    /// Linux: field 22 of `/proc/<pid>/stat` (the start in clock ticks after boot), as Claude
+    /// records it. Elsewhere nil.
+    static func procStart(_ pid: Int32) -> String? {
+        #if os(Linux)
+        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8) else { return nil }
+        return procStart(stat: stat)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Pure rule (tested): field 22 of a `/proc/<pid>/stat` line (counted after the name's last `)`).
+    static func procStart(stat: String) -> String? {
+        guard let close = stat.lastIndex(of: ")") else { return nil }
+        let rest = stat[stat.index(after: close)...].split(separator: " ")
+        return rest.count > 19 ? String(rest[19]) : nil
     }
 
     /// The Claude session running as `pid` right now, if it is one of this user's.

@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
+import { orcaChangeResult } from "./orca";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
   MediaKind, MediaResult, OrcaStatus,
@@ -144,17 +145,19 @@ class AppState {
     try {
       const args = ["orca", on ? "on" : "off", "--json"];
       if (force) args.push("--force");
-      const out = await cli(args);
-      if (!out.ok) {
-        this.show("error", failure(out));
-      } else {
-        const report = JSON.parse(out.stdout) as OrcaStatus;
-        if (report.outcome === "busy") {
-          this.orcaNeedsForce = { on, message: report.message };
-        } else {
-          this.orcaStatus = report;
-          this.show("success", report.message);
-        }
+      const result = orcaChangeResult(await cli(args));
+      switch (result.kind) {
+        case "done":
+          this.orcaStatus = result.report;
+          this.show("success", result.report.message);
+          break;
+        case "needsForce":
+          this.orcaNeedsForce = { on, message: result.message };
+          break;
+        case "refused":
+        case "failed":
+          this.show("error", result.message);
+          break;
       }
       await this.refreshState();
       await this.loadOrcaStatus();

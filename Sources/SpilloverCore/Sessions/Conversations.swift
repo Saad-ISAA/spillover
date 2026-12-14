@@ -28,6 +28,25 @@ public enum ConversationID {
         return nil
     }
 
+    /// Pure rule (tested): the conversation a running Claude process holds now, from Claude's own
+    /// record of it, `<config>/sessions/<pid>.json` (`pid`, `sessionId`, `procStart`,
+    /// `startedAt` in ms). Claude keeps `sessionId` current when the process moves to another
+    /// conversation (after `/clear`, the same process goes on in a new one while its arguments
+    /// still name the old). The record counts only when it is this very process: its
+    /// `procStart` matches (Linux: field 22 of `/proc/<pid>/stat`), or, where that cannot be
+    /// compared, its `startedAt` is within 30 seconds of the process's start.
+    public static func current(registry: Data, pid: Int32, procStart: String?, started: Date?) -> String? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: registry)) as? [String: Any],
+            (obj["pid"] as? NSNumber)?.int32Value == pid,
+            let id = (obj["sessionId"] as? String).flatMap(valid)
+        else { return nil }
+        if let procStart, let recorded = obj["procStart"] {
+            return "\(recorded)" == procStart ? id : nil
+        }
+        guard let started, let ms = (obj["startedAt"] as? NSNumber)?.doubleValue else { return nil }
+        return abs(ms / 1000 - started.timeIntervalSince1970) <= 30 ? id : nil
+    }
+
     /// Ids name files, so only plain UUID-like strings are accepted (no separators, no dots).
     public static func valid(_ id: String) -> String? {
         guard (8...64).contains(id.count),

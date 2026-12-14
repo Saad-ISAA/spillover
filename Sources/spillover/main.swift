@@ -96,7 +96,9 @@ let help = """
       spillover orca status|on|off [--force] [--json]
                                               Start Orca's chats through Spillover's claude (on
                                               stops and restarts Orca; off undoes exactly that;
-                                              refused while Orca agents work, unless --force)
+                                              refused while Orca agents work or wait for an
+                                              answer, unless --force; exits 3 when refused for
+                                              that, 4 when refused for another reason)
       spillover chats continue <id> [--moved] --json
                                               After you answered Claude in a Herdr chat, continue it
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
