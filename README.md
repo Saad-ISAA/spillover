@@ -133,7 +133,7 @@ spillover mcp local --share notes            # give one to every account (asks f
 spillover mcp local --share notes --folder ~/Code/site   # when several folders set that name
 ```
 
-An http server Spillover can sign in once moves into its MCP servers and still goes only to that folder. Any other server (a command, say) moves to the user scope with Claude's own `claude mcp add-json -s user` and `claude mcp remove -s local`, so it then loads in every folder. Spillover refuses when a user-scope server already has the name.
+An http server Spillover can sign in once moves into its MCP servers and still goes only to that folder. Any other server (a command, say) moves to the user scope with Claude's own `claude mcp add-json -s user` (the entry goes on standard input, never in the command line) and `claude mcp remove -s local`, so it then loads in every folder. Spillover refuses when a user-scope server already has the name.
 
 ### Delegates
 

@@ -97,17 +97,29 @@ final class McpScopesTests: XCTestCase {
 
         let calls = w.runner.calls.filter { $0.args.first == "mcp" }
         XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(Array(calls[0].args.prefix(3)), ["mcp", "add-json", "notes"])
-        XCTAssertEqual(Array(calls[0].args.suffix(2)), ["-s", "user"])
-        let entry = try JSONSerialization.jsonObject(with: Data(calls[0].args[3].utf8)) as? [String: Any]
-        XCTAssertEqual(entry?["command"] as? String, Self.secretCommand, "the entry goes to Claude whole, as one argument")
+        XCTAssertEqual(calls[0].args, ["mcp", "add-json", "notes", "-", "-s", "user"], "no value of the entry in the arguments")
+        let entry = try JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].stdin)) as? [String: Any]
+        XCTAssertEqual(entry?["command"] as? String, Self.secretCommand, "the entry goes to Claude whole, on standard input")
         XCTAssertEqual((entry?["env"] as? [String: String])?["TOKEN"], Self.secretEnv)
         XCTAssertEqual(calls[1].args, ["mcp", "remove", "notes", "-s", "local"])
         for call in calls {
             XCTAssertEqual(call.directory?.path, w.site, "run in the server's folder")
             XCTAssertNil(call.env?["CLAUDE_CONFIG_DIR"], "run as the normal setup")
-            XCTAssertNil(call.stdin)
+            assertNoValues(call.args.joined(separator: " "))
         }
+        XCTAssertNil(calls[1].stdin)
+    }
+
+    func testInsideAClaudeChatNothingRuns() throws {
+        var w = try setup()
+        defer { withExtendedLifetime(w.box) {} }
+        var env = w.env
+        env.processEnv["CLAUDECODE"] = "1"
+        w = World(box: w.box, env: env, runner: w.runner, site: w.site, other: w.other)
+        XCTAssertThrowsError(try McpScopes(env: w.env, runner: w.runner).share("notes", folder: w.site)) {
+            XCTAssertEqual($0 as? McpScopes.ScopeError, .insideClaude)
+        }
+        XCTAssertTrue(w.runner.calls.filter { $0.args.first == "mcp" }.isEmpty)
     }
 
     func testANameAlreadyInTheUserScopeIsRefused() throws {

@@ -8,13 +8,14 @@ import Foundation
 ///
 /// This lists them by name, folder and kind only. Their settings (command, arguments,
 /// environment, headers, address) can hold keys: they are never kept, logged or shown. The one
-/// place an entry is read whole is `share`, which hands it straight to `claude mcp add-json`.
+/// place an entry is read whole is `share`, which hands it to `claude mcp add-json` on standard input.
 ///
 /// Sharing one makes it reach other accounts:
 /// - an http or sse server that Spillover can sign in once for the machine moves into
 ///   Spillover's MCP logins (`McpLogins.share`), still only for the folders it was set for;
 /// - any other server (a stdio command, say) moves to the user scope, where every folder and
-///   every account that shares MCP servers gets it: `claude mcp add-json <name> <entry> -s user`,
+///   every account that shares MCP servers gets it: `claude mcp add-json <name> - -s user` (the entry
+///   on standard input),
 ///   then `claude mcp remove <name> -s local` in its folder.
 public struct McpScopes {
     public struct LocalServer: Encodable, Equatable, Sendable {
@@ -50,6 +51,7 @@ public struct McpScopes {
         case addFailed(String, String)
         case removeFailed(name: String, folder: String, why: String)
         case cantMoveIn(String)
+        case insideClaude
 
         public var errorDescription: String? {
             switch self {
@@ -68,6 +70,8 @@ public struct McpScopes {
                 return "'\(n)' now loads in every folder, but it could not be taken out of \(f)'s own setup, so it is set in both places: \(why). "
                     + "To finish, run `claude mcp remove \(n) -s local` in that folder."
             case .cantMoveIn(let n): return "'\(n)' could not move into Spillover's MCP logins (it may be there already)."
+            case .insideClaude:
+                return "Claude Code does not take a server's settings this way from inside a Claude Code chat. Run this from a terminal (or the Spillover app) instead; nothing was changed."
             }
         }
     }
@@ -149,13 +153,19 @@ public struct McpScopes {
             throw ScopeError.folderGone(shown(server.folder))
         }
         guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw ScopeError.claudeMissing }
+        // Inside a Claude Code chat, `claude mcp add-json` refuses an entry on standard input
+        // (the chat's permission prompt would not show it): say so before changing anything.
+        if env.processEnv["CLAUDECODE"] != nil { throw ScopeError.insideClaude }
         let json = String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self)
         let childEnv = ProfileEnvironment.apply(Profile.builtInDefault(), to: env.processEnv)
         let directory = URL(fileURLWithPath: server.folder, isDirectory: true)
         let secrets = Self.values(entry) + [json]
 
+        // The entry goes on standard input (`-`), never in the arguments: any local user can read
+        // a process's arguments, and the entry can hold keys.
         let add = runner.run(
-            claude, ["mcp", "add-json", server.name, json, "-s", "user"], env: childEnv, timeout: 30, stdin: nil, directory: directory)
+            claude, ["mcp", "add-json", server.name, "-", "-s", "user"], env: childEnv, timeout: 30, stdin: Data(json.utf8),
+            directory: directory)
         guard add.succeeded else {
             throw ScopeError.addFailed(server.name, Self.safe(add.stderr + add.stdout, hiding: secrets, status: add.status))
         }
