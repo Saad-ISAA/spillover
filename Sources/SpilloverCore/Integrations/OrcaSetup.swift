@@ -17,6 +17,8 @@ public protocol OrcaServiceControl: Sendable {
     /// What Orca's service wrote to its log since `since` (empty when it has no log Spillover
     /// can read).
     func log(since: Date) -> String
+    /// Whether `log(since:)` reads a real log (false: it always answers empty).
+    var hasLog: Bool { get }
 }
 
 public struct OrcaServiceError: Error, Equatable, LocalizedError {
@@ -44,6 +46,7 @@ public struct SystemdOrcaService: OrcaServiceControl {
     }
 
     public var name: String? { "the systemd user unit \(Self.unit)" }
+    public var hasLog: Bool { Self.tool("journalctl") != nil }
 
     public func isRunning() -> Bool {
         guard let systemctl = Self.tool("systemctl") else { return false }
@@ -76,7 +79,7 @@ public struct SystemdOrcaService: OrcaServiceControl {
     }
 }
 
-/// Orca's server run by launchd from a launch agent whose file name mentions Orca (macOS).
+/// Orca's server run by launchd from a launch agent whose program is Orca's own (macOS).
 public struct LaunchdOrcaService: OrcaServiceControl {
     public let label: String
     public let plist: URL
@@ -88,15 +91,35 @@ public struct LaunchdOrcaService: OrcaServiceControl {
         self.runner = runner
     }
 
-    /// The first `~/Library/LaunchAgents/*orca*.plist`, when there is one.
+    /// The launch agent in `~/Library/LaunchAgents` whose program (`Program`, or the first of
+    /// `ProgramArguments`) is Orca's: never one picked by its file name alone (an
+    /// `com.orcaslicer.*` agent is not Orca's).
     public static func detect(home: URL, runner: CommandRunning = SystemCommandRunner()) -> LaunchdOrcaService? {
         let dir = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
-        guard let file = names.first(where: { $0.lowercased().contains("orca") && $0.hasSuffix(".plist") }) else { return nil }
-        return LaunchdOrcaService(label: String(file.dropLast(".plist".count)), plist: dir.appendingPathComponent(file), runner: runner)
+        for file in names where file.hasSuffix(".plist") {
+            let url = dir.appendingPathComponent(file)
+            guard let data = try? Data(contentsOf: url),
+                let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                let label = plist["Label"] as? String, !label.isEmpty,
+                isOrcaProgram(plist)
+            else { continue }
+            return LaunchdOrcaService(label: label, plist: url, runner: runner)
+        }
+        return nil
+    }
+
+    /// Pure rule (tested): a launch agent whose program is Orca's server or app.
+    static func isOrcaProgram(_ plist: [String: Any]) -> Bool {
+        let program = (plist["Program"] as? String) ?? (plist["ProgramArguments"] as? [String])?.first
+        guard let program else { return false }
+        let name = (program as NSString).lastPathComponent
+        return Orca.isOrcaProcess(ProcessAncestor(name: name, path: program))
+            && (name == "orca-ide" || name == "orcad" || name == "Orca" || program.contains("/Orca.app/Contents/MacOS/"))
     }
 
     public var name: String? { "the launch agent \(label)" }
+    public var hasLog: Bool { false }
     private var domain: String { "gui/\(getuid())" }
 
     public func isRunning() -> Bool {
@@ -180,8 +203,9 @@ public struct OrcaSetupRecordStore {
 /// `agentCmdOverrides.claude` and `aiVaultSearch`; every other byte stays), adds the accounts'
 /// Claude folders to `claude-observed-config-dirs.json`, starts Orca again and checks that it
 /// serves and did not report the profile as `corrupt-document`. Anything wrong puts the backup
-/// back and starts Orca again. `claudeManagedAccounts` (Orca's own Claude logins) is never read
-/// for its contents or changed.
+/// back and starts Orca again; when that cannot be done safely the error says so and names the
+/// backup. `claudeManagedAccounts` (Orca's own Claude logins) is never read for its contents or
+/// changed.
 public struct OrcaSetup {
     public struct Report: Encodable, Equatable, Sendable {
         /// on, off, alreadyOn, alreadyOff, failed (status: status).
@@ -202,6 +226,8 @@ public struct OrcaSetup {
         public var claudeCommand: String?
         /// Orca starts Claude through Spillover's claude.
         public var routesThroughSpillover: Bool
+        /// Spillover's claude was set in Orca by hand, not by `spillover orca on` (off leaves it).
+        public var claudeSetByHand: Bool = false
         /// Orca's session search (`aiVaultSearch.enabled`).
         public var sessionSearch: Bool
         /// The accounts' Claude folders in Orca's search list (their `projects` folders are
@@ -209,6 +235,9 @@ public struct OrcaSetup {
         public var searchFolders: [String]
         /// Where the database was backed up before the change, when one was made.
         public var backup: String?
+        /// After a restart: passed (Orca's log showed no corrupt-document) or unavailable (its log
+        /// could not be read, so only "it serves" was checked). nil when Orca was not restarted.
+        public var corruptionCheck: String? = nil
     }
 
     public enum Failure: Error, Equatable, LocalizedError {
@@ -218,6 +247,12 @@ public struct OrcaSetup {
         case inUse
         case didNotServe(String)
         case corruptDocument
+        /// Setup was turned on for another Orca profile than the one Orca uses now.
+        case otherProfile(recorded: String, active: String)
+        case badRecord(String)
+        /// The change went wrong and could not be undone (why); Orca's files from before are in
+        /// the backup folder.
+        case notUndone(String, backup: String)
 
         public var errorDescription: String? {
             switch self {
@@ -229,6 +264,11 @@ public struct OrcaSetup {
             case .didNotServe(let why): return "Orca did not start again after the change (\(why)), so the change was undone."
             case .corruptDocument:
                 return "Orca reported its profile as corrupt-document after the change, so the change was undone."
+            case .otherProfile(let recorded, let active):
+                return "Spillover's Orca setup was made for Orca profile \(recorded), but Orca now uses \(active). Switch Orca back to \(recorded) and run spillover orca off there first; the other profile was left alone."
+            case .badRecord(let why): return "Spillover's Orca record (orca.json) is not usable: \(why). Nothing was changed."
+            case .notUndone(let why, let backup):
+                return "The change could not be undone: \(why). Orca's files from before the change are in \(backup); put them back by hand while Orca is stopped."
             }
         }
     }
@@ -237,18 +277,22 @@ public struct OrcaSetup {
     private let paths: OrcaPaths
     private let service: OrcaServiceControl?
     private let serves: () -> Bool
+    private let orcaRunsOutsideService: () -> Bool
     private let now: () -> Date
     private let sleep: (TimeInterval) -> Void
     private let databaseInUse: (URL) -> Bool
     private let startTimeout: TimeInterval
+    private let copyFile: (URL, URL) throws -> Void
 
     /// Everything that touches the computer can be replaced: tests pass a temporary data folder,
-    /// a fake service, and their own clock.
+    /// a fake service, their own clock, and a file copy that can fail.
     public init(
         env: SBEnvironment, paths: OrcaPaths? = nil, service: OrcaServiceControl?? = nil,
-        serves: (() -> Bool)? = nil, now: @escaping () -> Date = Date.init,
+        serves: (() -> Bool)? = nil, orcaRunsOutsideService: (() -> Bool)? = nil,
+        now: @escaping () -> Date = Date.init,
         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-        databaseInUse: ((URL) -> Bool)? = nil, startTimeout: TimeInterval = 90
+        databaseInUse: ((URL) -> Bool)? = nil, startTimeout: TimeInterval = 90,
+        copyFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
     ) {
         self.env = env
         self.paths = paths ?? Orca(env: env).paths
@@ -261,11 +305,14 @@ public struct OrcaSetup {
             self.service = SystemdOrcaService.detect(processEnv: env.processEnv)
             #endif
         }
-        self.serves = serves ?? { Orca(env: env).serves() }
+        let serves = serves ?? { Orca(env: env).serves() }
+        self.serves = serves
+        self.orcaRunsOutsideService = orcaRunsOutsideService ?? { serves() || Self.orcaProcessRuns(env: env) }
         self.now = now
         self.sleep = sleep
         self.databaseInUse = databaseInUse ?? Self.isOpenByAnotherProcess
         self.startTimeout = startTimeout
+        self.copyFile = copyFile
     }
 
     public var shim: String { env.paths.shimsDir.appendingPathComponent("claude").path }
@@ -283,7 +330,7 @@ public struct OrcaSetup {
     // MARK: status
 
     public func status() -> Report {
-        var report = baseReport(outcome: "status")
+        var report = baseReport(outcome: "status", paths: paths)
         report.running = service?.isRunning() ?? (Orca(env: env).isFound ? serves() : nil)
         report.message = statusMessage(report)
         return report
@@ -293,21 +340,23 @@ public struct OrcaSetup {
         guard r.installed else { return "Orca was not found on this computer." }
         guard r.profile != nil else { return "Orca was found, but not which profile it uses." }
         if r.on && r.routesThroughSpillover {
-            return "Orca's chats start through Spillover's claude" + (r.sessionSearch ? ", and session search covers every account." : ".")
+            let how = r.claudeSetByHand ? " (set by hand before Spillover's setup; turning this off leaves it)" : ""
+            return "Orca's chats start through Spillover's claude\(how)" + (r.sessionSearch ? ", and session search covers every account." : ".")
         }
         if r.on { return "Spillover's Orca setup is recorded as on, but Orca's settings changed since: run spillover orca on again." }
         return r.routesThroughSpillover
-            ? "Orca already starts Claude through Spillover's claude (set outside Spillover)."
+            ? "Orca already starts Claude through Spillover's claude (set by hand)."
             : "Orca starts its own claude: its chats do not follow Spillover's accounts."
     }
 
-    private func baseReport(outcome: String) -> Report {
+    private func baseReport(outcome: String, paths: OrcaPaths) -> Report {
         let active = paths.activeProfile()
+        let record = OrcaSetupRecordStore(env: env).load()
         let installed = Orca(env: env).isFound || FileManager.default.fileExists(atPath: paths.profileIndex.path) || active != nil
         var report = Report(
             outcome: outcome, message: "", installed: installed, running: nil, service: service?.name,
             dataDir: paths.dataDir.path, profile: active?.id, profileSource: active?.source,
-            on: OrcaSetupRecordStore(env: env).load() != nil, claudeCommand: nil, routesThroughSpillover: false,
+            on: record != nil, claudeCommand: nil, routesThroughSpillover: false,
             sessionSearch: false, searchFolders: [], backup: nil)
         if let active, let settings = try? OrcaProfileState(database: paths.stateDatabase(active.id)).readSettings() {
             let overrides = CompactJSON.raw("agentCmdOverrides", in: settings.payload)
@@ -315,7 +364,10 @@ public struct OrcaSetup {
             report.routesThroughSpillover = report.claudeCommand == shim
             report.sessionSearch = Self.searchEnabled(CompactJSON.raw("aiVaultSearch", in: settings.payload))
         }
-        let listed = Set(readSearchFolders() ?? [])
+        if report.routesThroughSpillover {
+            report.claudeSetByHand = record.map { $0.previousClaude == $0.writtenClaude } ?? true
+        }
+        let listed = Set(readSearchFolders(paths) ?? [])
         report.searchFolders = accountFolders().filter { listed.contains($0) }
         return report
     }
@@ -331,50 +383,66 @@ public struct OrcaSetup {
         guard let active = paths.activeProfile() else {
             throw Failure.notInstalled("Orca's profile state was not found under \(paths.dataDir.path).")
         }
-        let state = OrcaProfileState(database: paths.stateDatabase(active.id), now: now)
         let store = OrcaSetupRecordStore(env: env)
         let existing = store.load()
+        if let existing, existing.profileId != active.id {
+            throw Failure.otherProfile(recorded: existing.profileId, active: active.id)
+        }
+        let state = OrcaProfileState(database: paths.stateDatabase(active.id), now: now)
         let current = try state.readSettings()
         let folders = accountFolders()
-        let listed = readSearchFolders()
         let plan = try Self.planOn(payload: current.payload, shim: shim)
-        let missingFolders = folders.filter { !(listed ?? []).contains($0) }
+        let missingNow = folders.filter { !(readSearchFolders(paths) ?? []).contains($0) }
         var record = existing ?? OrcaSetupRecord(
             profileId: active.id, dataDir: paths.dataDir.path, shim: shim, onAt: now(),
             previousClaude: plan.previousClaude, hadAgentCmdOverrides: plan.hadAgentCmdOverrides,
             writtenClaude: plan.writtenClaude, previousSessionSearch: plan.previousSessionSearch,
             writtenSessionSearch: plan.writtenSessionSearch, addedSearchFolders: [],
-            hadSearchFoldersFile: listed != nil, backup: nil)
+            hadSearchFoldersFile: FileManager.default.fileExists(atPath: paths.observedClaudeConfigDirs.path), backup: nil)
         record.writtenClaude = plan.writtenClaude
         record.writtenSessionSearch = plan.writtenSessionSearch
         record.shim = shim
 
-        if plan.payload == current.payload && missingFolders.isEmpty {
+        if plan.payload == current.payload && missingNow.isEmpty {
             if existing == nil { try store.save(record) }
-            var report = baseReport(outcome: existing == nil ? "on" : "alreadyOn")
+            var report = baseReport(outcome: existing == nil ? "on" : "alreadyOn", paths: paths)
             report.message = existing == nil
                 ? "Orca already starts Claude through Spillover's claude with session search on; nothing needed changing."
                 : "Already on: Orca starts Claude through Spillover's claude."
             return report
         }
 
-        let backup = try change(profile: active.id) {
+        let isNew = existing == nil
+        let outcome = try change(profile: active.id, paths: paths) {
             try state.updateSettings { payload in try Self.planOn(payload: payload, shim: shim).payload }
-            if !missingFolders.isEmpty {
-                try writeSearchFolders(missingFolders + (listed ?? []))
+            // Read again now that Orca is stopped, so folders it added just before are kept.
+            let listed = readSearchFolders(paths)
+            if isNew { record.hadSearchFoldersFile = FileManager.default.fileExists(atPath: paths.observedClaudeConfigDirs.path) }
+            let missing = folders.filter { !(listed ?? []).contains($0) }
+            if !missing.isEmpty, try writeSearchFolders(missing + (listed ?? []), paths: paths) {
+                record.addedSearchFolders += missing.filter { !record.addedSearchFolders.contains($0) }
             }
-            record.addedSearchFolders += missingFolders.filter { !record.addedSearchFolders.contains($0) }
             try store.save(record)
         } restoreRecord: {
             if let existing { try? store.save(existing) } else { store.remove() }
         }
-        record.backup = backup.folder.path
+        record.backup = outcome.folder.path
         try? store.save(record)
-        var report = baseReport(outcome: "on")
-        report.backup = backup.folder.path
+        var report = baseReport(outcome: "on", paths: paths)
+        report.backup = outcome.folder.path
+        report.corruptionCheck = outcome.corruptionCheck
         report.message = "Orca's chats now start through Spillover's claude (profile \(active.id))"
-            + (backup.restarted ? "; Orca was restarted." : backup.wasRunning ? "." : "; start Orca to use it.")
+            + Self.restartWords(outcome)
         return report
+    }
+
+    static func restartWords(_ outcome: Backup) -> String {
+        if outcome.restarted {
+            return outcome.corruptionCheck == "unavailable"
+                ? "; Orca was restarted and serves. Its log could not be read, so it was not checked for corrupt-document."
+                : "; Orca was restarted."
+        }
+        return outcome.wasRunning ? "." : "; start Orca to use it."
     }
 
     struct OnPlan: Equatable {
@@ -423,9 +491,16 @@ public struct OrcaSetup {
     public func off() throws -> Report {
         let store = OrcaSetupRecordStore(env: env)
         guard let record = store.load() else {
-            var report = baseReport(outcome: "alreadyOff")
+            var report = baseReport(outcome: "alreadyOff", paths: paths)
             report.message = "Spillover's Orca setup is not on; nothing to undo."
             return report
+        }
+        guard OrcaPaths.isProfileId(record.profileId) else { throw Failure.badRecord("its profile id is not a profile name") }
+        guard record.dataDir.hasPrefix("/") else { throw Failure.badRecord("its Orca folder is not an absolute path") }
+        // The Orca folder `on` changed, which is where its changes are undone.
+        let paths = OrcaPaths(dataDir: URL(fileURLWithPath: record.dataDir, isDirectory: true))
+        if let active = paths.activeProfile(), active.id != record.profileId {
+            throw Failure.otherProfile(recorded: record.profileId, active: active.id)
         }
         let database = paths.stateDatabase(record.profileId)
         let state = OrcaProfileState(database: database, now: now)
@@ -434,34 +509,40 @@ public struct OrcaSetup {
         }
         let current = try state.readSettings()
         let restored = try Self.planOff(payload: current.payload, record: record)
-        let listed = readSearchFolders()
-        let keptFolders = listed.map { list in list.filter { !record.addedSearchFolders.contains($0) } }
-        let foldersChange = listed != nil && keptFolders != listed
+        let listedBefore = readSearchFolders(paths)
+        let foldersChangeBefore = Self.keptFolders(listedBefore, record: record) != listedBefore
 
-        if restored == current.payload && !foldersChange {
+        if restored == current.payload && !foldersChangeBefore {
             store.remove()
-            var report = baseReport(outcome: "off")
+            var report = baseReport(outcome: "off", paths: paths)
             report.message = "Spillover's Orca setup is off; Orca's settings had nothing of it left to undo."
             return report
         }
-        let backup = try change(profile: record.profileId) {
+        let outcome = try change(profile: record.profileId, paths: paths) {
             try state.updateSettings { payload in try Self.planOff(payload: payload, record: record) }
-            if foldersChange, let keptFolders {
-                if keptFolders.isEmpty && !record.hadSearchFoldersFile {
-                    try? FileManager.default.removeItem(at: paths.observedClaudeConfigDirs)
+            // Read again now that Orca is stopped: only folders `on` added are taken out.
+            let listed = readSearchFolders(paths)
+            if let listed, let kept = Self.keptFolders(listed, record: record), kept != listed {
+                if kept.isEmpty && !record.hadSearchFoldersFile {
+                    try FileManager.default.removeItem(at: paths.observedClaudeConfigDirs)
                 } else {
-                    try writeSearchFolders(keptFolders)
+                    _ = try writeSearchFolders(kept, paths: paths)
                 }
             }
             store.remove()
         } restoreRecord: {
             try? store.save(record)
         }
-        var report = baseReport(outcome: "off")
-        report.backup = backup.folder.path
-        report.message = "Orca starts its own claude again, as before"
-            + (backup.restarted ? "; Orca was restarted." : backup.wasRunning ? "." : "; start Orca to use it.")
+        var report = baseReport(outcome: "off", paths: paths)
+        report.backup = outcome.folder.path
+        report.corruptionCheck = outcome.corruptionCheck
+        report.message = "Orca starts its own claude again, as before" + Self.restartWords(outcome)
         return report
+    }
+
+    /// Pure rule (tested): the list without the folders `on` added (nil stays nil).
+    static func keptFolders(_ listed: [String]?, record: OrcaSetupRecord) -> [String]? {
+        listed.map { list in list.filter { !record.addedSearchFolders.contains($0) } }
     }
 
     /// Pure rule (tested): the settings with what `on` wrote put back as it was, where it is still
@@ -501,23 +582,27 @@ public struct OrcaSetup {
         let folder: URL
         let wasRunning: Bool
         let restarted: Bool
+        /// passed or unavailable after a restart, else nil.
+        var corruptionCheck: String? = nil
     }
 
     /// Stops Orca, backs up its profile state and search list, runs `body`, starts Orca again and
-    /// checks it. When anything fails after the backup, the backup is put back, `restoreRecord`
-    /// runs, and Orca is started again as it was.
-    private func change(profile: String, _ body: () throws -> Void, restoreRecord: () -> Void) throws -> Backup {
+    /// checks it. When anything fails after the backup, the backup is put back (only once Orca is
+    /// surely stopped), `restoreRecord` runs, and Orca is started again as it was. When the backup
+    /// cannot be put back safely, `notUndone` names the backup folder.
+    private func change(
+        profile: String, paths: OrcaPaths, _ body: () throws -> Void, restoreRecord: () -> Void
+    ) throws -> Backup {
         let wasRunning: Bool
         if let service {
             wasRunning = service.isRunning()
             if wasRunning {
                 try service.stop()
-                var waited: TimeInterval = 0
-                while service.isRunning() && waited < 30 { sleep(1); waited += 1 }
-                guard !service.isRunning() else { throw Failure.stillRunning }
+                guard waitUntilStopped(service) else { throw Failure.stillRunning }
             }
         } else {
-            if Orca(env: env).isFound && serves() { throw Failure.runningUncontrolled }
+            // Nothing Spillover can stop: never edit a database a running Orca holds.
+            if orcaRunsOutsideService() { throw Failure.runningUncontrolled }
             wasRunning = false
         }
         let database = paths.stateDatabase(profile)
@@ -527,7 +612,7 @@ public struct OrcaSetup {
         }
         let folder: URL
         do {
-            folder = try backUp(database)
+            folder = try backUp(database, paths: paths)
         } catch {
             if wasRunning { try? service?.start() }
             throw error
@@ -535,40 +620,62 @@ public struct OrcaSetup {
         do {
             try body()
         } catch {
-            restore(folder, database: database)
-            restoreRecord()
+            try undo(folder, database: database, paths: paths, after: error, restoreRecord: restoreRecord)
             if wasRunning { try? service?.start() }
             throw error
         }
         guard wasRunning, let service else { return Backup(folder: folder, wasRunning: wasRunning, restarted: false) }
+        let check: String
         do {
-            try startAndCheck(service)
+            check = try startAndCheck(service, paths: paths)
         } catch {
             try? service.stop()
-            var waited: TimeInterval = 0
-            while service.isRunning() && waited < 30 { sleep(1); waited += 1 }
-            restore(folder, database: database)
-            restoreRecord()
+            guard waitUntilStopped(service) else {
+                // Orca came back (or never went): putting files back under it would corrupt them.
+                throw Failure.notUndone(
+                    "\(error.localizedDescription) Orca is still running, so its files were not put back", backup: folder.path)
+            }
+            try undo(folder, database: database, paths: paths, after: error, restoreRecord: restoreRecord)
             try? service.start()
             throw error
         }
-        return Backup(folder: folder, wasRunning: true, restarted: true)
+        return Backup(folder: folder, wasRunning: true, restarted: true, corruptionCheck: check)
+    }
+
+    private func waitUntilStopped(_ service: OrcaServiceControl) -> Bool {
+        var waited: TimeInterval = 0
+        while service.isRunning() && waited < 30 { sleep(1); waited += 1 }
+        return !service.isRunning()
+    }
+
+    /// Puts the backup back after `error`; when that fails, throws `notUndone` instead of `error`.
+    private func undo(
+        _ folder: URL, database: URL, paths: OrcaPaths, after error: Error, restoreRecord: () -> Void
+    ) throws {
+        do {
+            try restore(folder, database: database, paths: paths)
+        } catch let why {
+            throw Failure.notUndone("\(error.localizedDescription) Then putting the backup back failed: \(why.localizedDescription)", backup: folder.path)
+        }
+        restoreRecord()
     }
 
     /// Starts Orca and waits until it serves, failing as soon as its log reports the profile as
-    /// corrupt-document.
-    private func startAndCheck(_ service: OrcaServiceControl) throws {
+    /// corrupt-document. Returns passed, or unavailable when no log could be read.
+    private func startAndCheck(_ service: OrcaServiceControl, paths: OrcaPaths) throws -> String {
         let startedAt = now().addingTimeInterval(-1)
+        let daemonLogExists = FileManager.default.fileExists(atPath: paths.daemonLog.path)
         let logMark = (try? FileManager.default.attributesOfItem(atPath: paths.daemonLog.path)[.size] as? NSNumber)?.uint64Value ?? 0
         try service.start()
+        let readable = service.hasLog || daemonLogExists
         var waited: TimeInterval = 0
         while true {
-            if Self.reportsCorruption(service.log(since: startedAt) + logTail(after: logMark)) { throw Failure.corruptDocument }
+            if Self.reportsCorruption(service.log(since: startedAt) + logTail(after: logMark, paths: paths)) { throw Failure.corruptDocument }
             if serves() {
                 // One more look: a profile Orca refuses is reported as it loads.
                 sleep(2)
-                if Self.reportsCorruption(service.log(since: startedAt) + logTail(after: logMark)) { throw Failure.corruptDocument }
-                return
+                if Self.reportsCorruption(service.log(since: startedAt) + logTail(after: logMark, paths: paths)) { throw Failure.corruptDocument }
+                return readable ? "passed" : "unavailable"
             }
             guard waited < startTimeout else {
                 throw Failure.didNotServe(service.isRunning() ? "it did not answer" : "it is not running")
@@ -584,7 +691,7 @@ public struct OrcaSetup {
             .contains { log.contains($0) }
     }
 
-    private func logTail(after offset: UInt64) -> String {
+    private func logTail(after offset: UInt64, paths: OrcaPaths) -> String {
         guard let handle = try? FileHandle(forReadingFrom: paths.daemonLog) else { return "" }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
@@ -595,7 +702,7 @@ public struct OrcaSetup {
 
     static let databaseSuffixes = ["", "-wal", "-shm"]
 
-    private func backUp(_ database: URL) throws -> URL {
+    private func backUp(_ database: URL, paths: OrcaPaths) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -611,34 +718,61 @@ public struct OrcaSetup {
         for suffix in Self.databaseSuffixes {
             let source = URL(fileURLWithPath: database.path + suffix)
             if fm.fileExists(atPath: source.path) {
-                try fm.copyItem(at: source, to: folder.appendingPathComponent(source.lastPathComponent))
+                try copyFile(source, folder.appendingPathComponent(source.lastPathComponent))
             }
         }
         if fm.fileExists(atPath: paths.observedClaudeConfigDirs.path) {
-            try fm.copyItem(at: paths.observedClaudeConfigDirs, to: folder.appendingPathComponent(paths.observedClaudeConfigDirs.lastPathComponent))
+            try copyFile(paths.observedClaudeConfigDirs, folder.appendingPathComponent(paths.observedClaudeConfigDirs.lastPathComponent))
         }
         return folder
     }
 
-    private func restore(_ folder: URL, database: URL) {
+    static let restoreSuffix = ".spillover-restore"
+
+    /// Puts the backup back: every backed-up file is first copied beside its target under a
+    /// temporary name (a failed copy leaves the current files as they are), then renamed into
+    /// place, and a file the backup did not have (a -wal or -shm made since, or a search list) is
+    /// removed. Throws on the first failure.
+    func restore(_ folder: URL, database: URL, paths: OrcaPaths) throws {
         let fm = FileManager.default
-        for suffix in Self.databaseSuffixes {
-            let target = URL(fileURLWithPath: database.path + suffix)
-            let saved = folder.appendingPathComponent(target.lastPathComponent)
-            try? fm.removeItem(at: target)
-            if fm.fileExists(atPath: saved.path) { try? fm.copyItem(at: saved, to: target) }
+        var targets = Self.databaseSuffixes.map { URL(fileURLWithPath: database.path + $0) }
+        targets.append(paths.observedClaudeConfigDirs)
+        var staged: [(temp: URL, target: URL)] = []
+        var absent: [URL] = []
+        do {
+            for target in targets {
+                let saved = folder.appendingPathComponent(target.lastPathComponent)
+                if fm.fileExists(atPath: saved.path) {
+                    let temp = URL(fileURLWithPath: target.path + Self.restoreSuffix)
+                    try? fm.removeItem(at: temp)
+                    try copyFile(saved, temp)
+                    staged.append((temp, target))
+                } else {
+                    absent.append(target)
+                }
+            }
+        } catch {
+            for s in staged { try? fm.removeItem(at: s.temp) }
+            throw error
         }
-        let list = paths.observedClaudeConfigDirs
-        let savedList = folder.appendingPathComponent(list.lastPathComponent)
-        try? fm.removeItem(at: list)
-        if fm.fileExists(atPath: savedList.path) { try? fm.copyItem(at: savedList, to: list) }
+        // The database itself first, then its -wal and -shm, then the list.
+        for s in staged {
+            guard rename(s.temp.path, s.target.path) == 0 else {
+                let why = String(cString: strerror(errno))
+                for rest in staged { try? fm.removeItem(at: rest.temp) }
+                throw OrcaServiceError("could not put \(s.target.lastPathComponent) back: \(why)")
+            }
+        }
+        for target in absent where fm.fileExists(atPath: target.path) {
+            try fm.removeItem(at: target)
+        }
     }
 
     // MARK: Orca's search list
 
     /// The folders in `claude-observed-config-dirs.json`, nil when the file is missing or is not
     /// a list of strings (then it is never changed).
-    func readSearchFolders() -> [String]? {
+    func readSearchFolders(_ paths: OrcaPaths) -> [String]? {
         guard let data = try? Data(contentsOf: paths.observedClaudeConfigDirs),
             let list = (try? JSONSerialization.jsonObject(with: data)) as? [Any]
         else { return nil }
@@ -646,18 +780,32 @@ public struct OrcaSetup {
         return strings.count == list.count ? strings : nil
     }
 
-    /// Writes the list as Orca does (`JSON.stringify`, owner-only).
-    private func writeSearchFolders(_ folders: [String]) throws {
-        if FileManager.default.fileExists(atPath: paths.observedClaudeConfigDirs.path), readSearchFolders() == nil {
-            return  // Not a list Spillover understands: left alone.
+    /// Writes the list as Orca does (`JSON.stringify`, owner-only). Returns false when the file
+    /// holds something Spillover does not understand (then it is left alone).
+    private func writeSearchFolders(_ folders: [String], paths: OrcaPaths) throws -> Bool {
+        if FileManager.default.fileExists(atPath: paths.observedClaudeConfigDirs.path), readSearchFolders(paths) == nil {
+            return false
         }
         var seen = Set<String>()
         let unique = folders.filter { seen.insert($0).inserted }
         let text = "[" + unique.map(CompactJSON.string).joined(separator: ",") + "]"
         try SafeFS.writeAtomic(Data(text.utf8), to: paths.observedClaudeConfigDirs, mode: 0o600)
+        return true
     }
 
-    // MARK: Is the database open?
+    // MARK: Is Orca running?
+
+    /// Whether an Orca process runs, when there is no service to ask: `pgrep -f` for Orca's app
+    /// or server program.
+    static func orcaProcessRuns(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) -> Bool {
+        guard let pgrep = ["/usr/bin/pgrep", "/bin/pgrep"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return false
+        }
+        for pattern in ["/Orca.app/Contents/MacOS/", "/orca-server/orcad/"] {
+            if runner.run(pgrep, ["-u", String(getuid()), "-f", pattern], env: nil, timeout: 10).succeeded { return true }
+        }
+        return false
+    }
 
     /// Linux: whether any process of this user has the database (or its WAL) open, from /proc.
     /// Elsewhere this cannot be told cheaply, and stopping Orca is relied on.

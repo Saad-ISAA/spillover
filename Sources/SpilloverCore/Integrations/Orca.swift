@@ -33,7 +33,7 @@ public struct ProcessAncestor: Equatable, Sendable {
 /// each agent's `orcaSessionId`, `kind`, `agent` and `state` are read), `orca-ide agent send <id>
 /// <text> --json` (to an Orca chat only, never a terminal agent), and `orca-ide status --json`
 /// (whether its runtime is reachable).
-public struct Orca {
+public struct Orca: Sendable {
     public static let sessionKey = "ORCA_AGENT_SESSION_ID"
     public static let structuredKey = "ORCA_STRUCTURED_SESSION"
     /// Environment variables the session scanner keeps from a Claude process for this.
@@ -66,15 +66,18 @@ public struct Orca {
 
     // MARK: Recognising Orca's chats (pure, tested)
 
-    /// Pure rule (tested): whether a process is part of Orca. Orca's processes are named
-    /// `orcad`, `orca-ide`, `orca-agents` (the daemon its chats run under), `orca-terminal-host`
-    /// and `orca-provider-exec` (Linux shows only the first 15 characters of a name), and run from
-    /// Orca's own folders. A program named just `orca` elsewhere (GNOME's screen reader) is not.
+    /// Pure rule (tested): whether a process is part of Orca: its program runs from Orca's own
+    /// folders (`/opt/orca-server/…`, its `orcad` bundle, `~/.config/orca/cli/`, `Orca.app`).
+    /// Orca's processes there are named `orcad`, `orca-ide`, `orca-agents` (node),
+    /// `orca-terminal-host` and `orca-provider-exec`, but a name alone never counts: OrCAD,
+    /// orca-slicer or GNOME's `orca` screen reader are not Orca.
     public static func isOrcaProcess(_ p: ProcessAncestor) -> Bool {
-        let name = p.name.lowercased()
-        if name.hasPrefix("orcad") || name.hasPrefix("orca-") { return true }
-        guard let path = p.path else { return false }
-        return path.contains("/orca-server/") || path.contains("/orcad/") || path.contains("/.config/orca/cli/")
+        p.path.map(isOrcaPath) ?? false
+    }
+
+    /// Orca's own install folders.
+    static func isOrcaPath(_ path: String) -> Bool {
+        path.contains("/orca-server/") || path.contains("/orcad/") || path.contains("/.config/orca/cli/")
             || path.contains("/Orca.app/")
     }
 
@@ -185,6 +188,9 @@ public struct Orca {
     /// chat queues it). Refused unless Orca lists that id as an open chat.
     public func send(_ text: String, toChat sessionId: String) throws {
         guard let id = Self.bareSessionId(sessionId) else { throw Failure.noSuchChat }
+        // orca-ide does not document `--` before a message, so a message that could be read as an
+        // option is never sent.
+        guard !text.isEmpty, !text.hasPrefix("-") else { throw Failure.failed("a message must not start with -") }
         guard let agent = try agents().first(where: { $0.sessionId == id }), agent.isChat else { throw Failure.noSuchChat }
         try run(["agent", "send", Self.sessionPrefix + id, text, "--json"])
     }

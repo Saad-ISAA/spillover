@@ -497,7 +497,11 @@ export interface OrcaStatus {
   on: boolean;
   claudeCommand?: string;
   routesThroughSpillover: boolean;
+  /** Spillover's claude was set in Orca by hand before `orca on`; off leaves it. */
+  claudeSetByHand?: boolean;
   sessionSearch: boolean;
   searchFolders: string[];
   backup?: string;
+  /** After a restart: passed, or unavailable when Orca's log could not be read. */
+  corruptionCheck?: "passed" | "unavailable";
 }

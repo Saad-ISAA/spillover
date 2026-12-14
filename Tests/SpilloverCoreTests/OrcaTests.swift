@@ -24,17 +24,28 @@ final class OrcaTests: XCTestCase {
         var running: Bool
         var startFailures = 0
         var logText = ""
+        var hasLog = true
+        /// Like Restart=always: after a failed start the service comes back by itself and a stop
+        /// does not hold.
+        var respawns = false
+        /// Runs on each stop (as if Orca wrote something just before it stopped).
+        var onStop: (() -> Void)?
         private(set) var calls: [String] = []
 
         init(running: Bool = true) { self.running = running }
 
         var name: String? { "a fake service" }
         func isRunning() -> Bool { running }
-        func stop() throws { calls.append("stop"); running = false }
+        func stop() throws {
+            calls.append("stop")
+            onStop?()
+            if !(respawns && calls.filter({ $0 == "start" }).count > 0) { running = false }
+        }
         func start() throws {
             calls.append("start")
             if startFailures > 0 {
                 startFailures -= 1
+                if respawns { running = true }
                 throw OrcaServiceError("start failed")
             }
             running = true
@@ -113,10 +124,13 @@ final class OrcaTests: XCTestCase {
 
     private let clock = Date(timeIntervalSince1970: 1_800_000_000.123)
 
-    private func setup(_ f: Fixture, service: FakeService?, serves: Bool = true) -> OrcaSetup {
+    private func setup(
+        _ f: Fixture, service: FakeService?, serves: Bool = true,
+        copyFile: @escaping (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
+    ) -> OrcaSetup {
         OrcaSetup(
-            env: f.env, paths: f.paths, service: .some(service), serves: { serves }, now: { [clock] in clock },
-            sleep: { _ in }, databaseInUse: { _ in false }, startTimeout: 4)
+            env: f.env, paths: f.paths, service: .some(service), serves: { serves }, orcaRunsOutsideService: { serves },
+            now: { [clock] in clock }, sleep: { _ in }, databaseInUse: { _ in false }, startTimeout: 4, copyFile: copyFile)
     }
 
     private func settings(_ f: Fixture) throws -> String { try OrcaProfileState(database: f.database).readSettings().payload }
@@ -320,9 +334,163 @@ final class OrcaTests: XCTestCase {
         // Same home layout: the shim path is the fixture's own.
         let ownShim = CompactJSON.string(f.env.paths.shimsDir.appendingPathComponent("claude").path)
         try OrcaProfileState(database: f.database).updateSettings { _ in #"{"agentCmdOverrides":{"claude":\#(ownShim)}}"# }
+        let before = setup(f, service: FakeService()).status()
+        XCTAssertTrue(before.claudeSetByHand)
+        XCTAssertTrue(before.message.contains("set by hand"), before.message)
         try setup(f, service: FakeService()).on()
+        let on = setup(f, service: FakeService()).status()
+        XCTAssertTrue(on.claudeSetByHand, "on found it already set")
+        XCTAssertTrue(on.message.contains("set by hand"), on.message)
         try setup(f, service: FakeService()).off()
         XCTAssertEqual(try settings(f), #"{"agentCmdOverrides":{"claude":\#(ownShim)}}"#)
+        XCTAssertTrue(setup(f, service: FakeService()).status().message.contains("set by hand"))
+    }
+
+    func testOnSetShimIsNotCalledSetByHand() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        let status = setup(f, service: FakeService()).status()
+        XCTAssertFalse(status.claudeSetByHand)
+        XCTAssertFalse(status.message.contains("set by hand"))
+    }
+
+    // MARK: Review fixes: rollback safety
+
+    func testAFailedStartIsNotUndoneWhileOrcaKeepsRunning() throws {
+        let f = try fixture()
+        let service = FakeService()
+        service.startFailures = 1
+        service.respawns = true
+        XCTAssertThrowsError(try setup(f, service: service).on()) { error in
+            guard case .notUndone(let why, let backup)? = error as? OrcaSetup.Failure else { return XCTFail("\(error)") }
+            XCTAssertTrue(why.contains("still running"), why)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backup + "/profile-state.db"))
+            XCTAssertTrue(error.localizedDescription.contains(backup))
+            XCTAssertFalse(error.localizedDescription.contains("was undone"))
+        }
+        // The files under the running Orca were not touched by a restore: still the changed ones.
+        XCTAssertNotEqual(try settings(f), Self.originalSettings)
+        XCTAssertEqual(metaRevision(f.database), "132")
+    }
+
+    func testARestoreWhoseCopyFailsSaysSoAndLeavesTheFilesWhole() throws {
+        let f = try fixture()
+        let service = FakeService()
+        service.startFailures = 1
+        let failingRestore: (URL, URL) throws -> Void = { from, to in
+            if to.path.hasSuffix(OrcaSetup.restoreSuffix) { throw OrcaServiceError("disk full") }
+            try FileManager.default.copyItem(at: from, to: to)
+        }
+        XCTAssertThrowsError(try setup(f, service: service, copyFile: failingRestore).on()) { error in
+            guard case .notUndone(let why, _)? = error as? OrcaSetup.Failure else { return XCTFail("\(error)") }
+            XCTAssertTrue(why.contains("disk full"), why)
+        }
+        // Nothing half-restored: the database is the changed one, whole, and no temporary is left.
+        let payload = try settings(f)
+        XCTAssertTrue(payload.contains("aiVaultSearch"))
+        XCTAssertEqual(row(f.database, "settings")[4], OrcaProfileState.contentHash(payload))
+        let left = try FileManager.default.contentsOfDirectory(atPath: f.paths.profileDir("local-default").path)
+        XCTAssertFalse(left.contains { $0.hasSuffix(OrcaSetup.restoreSuffix) }, "\(left)")
+        // The record still says on, so off can undo it later.
+        XCTAssertNotNil(OrcaSetupRecordStore(env: f.env).load())
+    }
+
+    func testRestorePutsFilesBackAndRemovesOnesTheBackupDidNotHave() throws {
+        let f = try fixture()
+        let backup = f.box.root.appendingPathComponent("backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        try Data("old database".utf8).write(to: backup.appendingPathComponent("profile-state.db"))
+        try Data("old list".utf8).write(to: backup.appendingPathComponent("claude-observed-config-dirs.json"))
+        for (suffix, text) in [("", "new database"), ("-wal", "wal"), ("-shm", "shm")] {
+            try Data(text.utf8).write(to: URL(fileURLWithPath: f.database.path + suffix))
+        }
+        try setup(f, service: FakeService()).restore(backup, database: f.database, paths: f.paths)
+        XCTAssertEqual(try String(contentsOf: f.database, encoding: .utf8), "old database")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.database.path + "-wal"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.database.path + "-shm"))
+        XCTAssertEqual(try String(contentsOf: f.paths.observedClaudeConfigDirs, encoding: .utf8), "old list")
+    }
+
+    func testCorruptionCheckSaysWhenNoLogCouldBeRead() throws {
+        let f = try fixture()
+        let withLog = FakeService()
+        let report = try setup(f, service: withLog).on()
+        XCTAssertEqual(report.corruptionCheck, "passed")
+        XCTAssertFalse(report.message.contains("could not be read"))
+        let noLog = FakeService()
+        noLog.hasLog = false
+        let off = try setup(f, service: noLog).off()
+        XCTAssertEqual(off.corruptionCheck, "unavailable")
+        XCTAssertTrue(off.message.contains("not checked for corrupt-document"), off.message)
+    }
+
+    func testFoldersOrcaAddsWhileStoppingAreKeptAndOffTakesOutOnlyItsOwn() throws {
+        let f = try fixture()
+        let service = FakeService()
+        let list = f.paths.observedClaudeConfigDirs
+        service.onStop = { try? Data(#"["/orca/saw/this"]"#.utf8).write(to: list) }
+        try setup(f, service: service).on()
+        let claude = f.box.home.appendingPathComponent(".claude").path
+        XCTAssertEqual(try String(contentsOf: list, encoding: .utf8), "[\"\(claude)\",\"/orca/saw/this\"]")
+        service.onStop = { try? Data("[\"/orca/later\",\"\(claude)\",\"/orca/saw/this\"]".utf8).write(to: list) }
+        try setup(f, service: service).off()
+        XCTAssertEqual(try String(contentsOf: list, encoding: .utf8), #"["/orca/later","/orca/saw/this"]"#)
+    }
+
+    func testOnAndOffRefuseWhenOrcaNowUsesAnotherProfile() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        _ = try f.box.mkdir(".config/orca/profiles/second")
+        try Self.makeDatabase(f.paths.stateDatabase("second"), settings: "{}")
+        try f.box.write(".config/orca/orca-profile-index.json", #"{"activeProfileId":"second"}"#)
+        let service = FakeService()
+        XCTAssertThrowsError(try setup(f, service: service).on()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .otherProfile(recorded: "local-default", active: "second"))
+        }
+        XCTAssertThrowsError(try setup(f, service: service).off()) {
+            XCTAssertEqual($0 as? OrcaSetup.Failure, .otherProfile(recorded: "local-default", active: "second"))
+        }
+        XCTAssertEqual(service.calls, [])
+        XCTAssertEqual(try OrcaProfileState(database: f.paths.stateDatabase("second")).readSettings().payload, "{}")
+    }
+
+    func testOffRefusesARecordWithABadProfileId() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        var record = OrcaSetupRecordStore(env: f.env).load()!
+        record.profileId = "../escape"
+        try OrcaSetupRecordStore(env: f.env).save(record)
+        XCTAssertThrowsError(try setup(f, service: FakeService()).off()) {
+            guard case .badRecord? = $0 as? OrcaSetup.Failure else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testOffUsesTheOrcaFolderOnChanged() throws {
+        let f = try fixture()
+        try setup(f, service: FakeService()).on()
+        // A setup pointed at another (empty) Orca folder still undoes the recorded one.
+        let elsewhere = OrcaSetup(
+            env: f.env, paths: OrcaPaths(dataDir: f.box.root.appendingPathComponent("nowhere")), service: .some(FakeService()),
+            serves: { true }, orcaRunsOutsideService: { false }, now: { [clock] in clock }, sleep: { _ in },
+            databaseInUse: { _ in false }, startTimeout: 4)
+        try elsewhere.off()
+        XCTAssertEqual(try settings(f), Self.originalSettings)
+    }
+
+    func testOnlyALaunchAgentRunningOrcaIsPicked() {
+        XCTAssertFalse(LaunchdOrcaService.isOrcaProgram(["Label": "com.orcaslicer.helper", "ProgramArguments": ["/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"]]))
+        XCTAssertFalse(LaunchdOrcaService.isOrcaProgram(["Label": "orca.serve"]))
+        XCTAssertTrue(LaunchdOrcaService.isOrcaProgram(["Label": "dev.orca.serve", "ProgramArguments": ["/Applications/Orca.app/Contents/MacOS/Orca", "serve"]]))
+        XCTAssertTrue(LaunchdOrcaService.isOrcaProgram(["Label": "x", "Program": "/Users/u/.config/orca/cli/bin/orca-ide"]))
+    }
+
+    func testRunningOrcaIsNeverEditedWithoutAService() throws {
+        let f = try fixture()
+        let s = OrcaSetup(
+            env: f.env, paths: f.paths, service: .some(nil), serves: { false }, orcaRunsOutsideService: { true },
+            now: { [clock] in clock }, sleep: { _ in }, databaseInUse: { _ in false }, startTimeout: 4)
+        XCTAssertThrowsError(try s.on()) { XCTAssertEqual($0 as? OrcaSetup.Failure, .runningUncontrolled) }
+        XCTAssertEqual(try settings(f), Self.originalSettings)
     }
 
     func testStatusReadsWithoutChanging() throws {
@@ -369,10 +537,17 @@ final class OrcaTests: XCTestCase {
 
     // MARK: Recognising Orca's chats
 
-    func testOrcaProcessesAreRecognisedByNameOrFolder() {
+    func testOrcaProcessesAreRecognisedByTheirFolderNotTheirName() {
+        XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: "orca-terminal-h", path: "/opt/orca-server/orcad/bin/orca-terminal-host")))
+        XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: "orca-provider-e", path: "/opt/orca-server/orcad/bin/orca-provider-exec")))
+        XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: "orca-ide", path: "/Users/u/.config/orca/cli/bin/orca-ide")))
+        // A name alone never counts.
         for name in ["orcad", "orca-ide", "orca-agents", "orca-terminal-h", "orca-provider-e"] {
-            XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: name, path: nil)), name)
+            XCTAssertFalse(Orca.isOrcaProcess(ProcessAncestor(name: name, path: nil)), name)
         }
+        XCTAssertFalse(Orca.isOrcaProcess(ProcessAncestor(name: "orcad", path: "/opt/cadence/OrCAD/tools/bin/orcad")), "OrCAD")
+        XCTAssertFalse(Orca.isOrcaProcess(ProcessAncestor(name: "orca-slicer", path: "/usr/bin/orca-slicer")))
+        XCTAssertFalse(Orca.isOrcaProcess(ProcessAncestor(name: "OrcaSlicer", path: "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")))
         XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: "node", path: "/opt/orca-server/runtimes/node-1/bin/node")))
         XCTAssertTrue(Orca.isOrcaProcess(ProcessAncestor(name: "Orca", path: "/Applications/Orca.app/Contents/MacOS/Orca")))
         XCTAssertFalse(Orca.isOrcaProcess(ProcessAncestor(name: "orca", path: "/usr/bin/orca")), "GNOME's screen reader")
@@ -392,7 +567,7 @@ final class OrcaTests: XCTestCase {
         // The variables alone (copied into a terminal started from an Orca chat) do not count.
         XCTAssertNil(Orca.chat(environment: env, ancestors: [ProcessAncestor(name: "bash", path: "/usr/bin/bash")]))
         // A claude typed into an Orca terminal: Orca's, but not a chat Orca restarts.
-        let terminal = Orca.chat(environment: [:], ancestors: [ProcessAncestor(name: "bash", path: "/bin/bash"), ProcessAncestor(name: "orca-terminal-h", path: nil)])
+        let terminal = Orca.chat(environment: [:], ancestors: [ProcessAncestor(name: "bash", path: "/bin/bash"), ProcessAncestor(name: "orca-terminal-h", path: "/opt/orca-server/orcad/bin/orca-terminal-host")])
         XCTAssertEqual(terminal, OrcaChat(sessionId: nil, structured: false))
         XCTAssertFalse(terminal!.isChat)
         XCTAssertNil(Orca.bareSessionId("not-a-uuid"))
@@ -479,6 +654,7 @@ final class OrcaTests: XCTestCase {
         XCTAssertEqual(calls(log).last, ["agent", "send", "orca_session_id:\(chatSession)", "hello", "--json"])
         XCTAssertThrowsError(try orca.send("hello", toChat: terminalSession)) { XCTAssertEqual($0 as? Orca.Failure, .noSuchChat) }
         XCTAssertThrowsError(try orca.send("hello", toChat: "0f3c2a1b-1111-4222-8333-944455556666"))
+        XCTAssertThrowsError(try orca.send("--now", toChat: chatSession), "never anything orca-ide could read as an option")
         XCTAssertEqual(calls(log).filter { $0.count > 1 && $0[1] == "send" }.count, 1, "only the chat was sent to")
     }
 
