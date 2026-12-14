@@ -13,6 +13,8 @@ public struct LimitStop: Equatable, Sendable {
     /// The account holding the newest copy of the chat (the one that hit the limit).
     public let profileId: String
     public let transcript: URL
+    /// How Claude marked the chat (`claude-vscode`, `cli`, `orca`), when known.
+    public var entrypoint: String? = nil
 }
 
 /// Finds chats stopped by a usage limit and decides when they can continue. Reads transcripts
@@ -26,6 +28,9 @@ public struct LimitStops {
     /// How Claude marks a chat that runs in a terminal. Spillover can type into one only through
     /// Herdr, so these count only with Herdr turned on.
     static let terminalEntrypoint = "cli"
+    /// How Claude marks a chat Orca runs. Spillover reaches one through `orca-ide`, so these count
+    /// only with Spillover's Orca setup on.
+    static let orcaEntrypoint = "orca"
 
     /// The entrypoints of chats Spillover can resume: the panel's, and a terminal's with Herdr on.
     static func resumable(herdr: Bool) -> Set<String> {
@@ -61,7 +66,8 @@ public struct LimitStops {
             }
         }
         let marker = Data("\"rate_limit\"".utf8)
-        let entrypoints = Self.resumable(herdr: AutoPolicyStore(env: env).current().herdr)
+        var entrypoints = Self.resumable(herdr: AutoPolicyStore(env: env).current().herdr)
+        if Orca(env: env).isOn { entrypoints.insert(Self.orcaEntrypoint) }
         return newest.compactMap { id, copy in
             // Cheap check first: most transcripts never mention a limit near their end.
             let tail = Self.tail(of: copy.file, bytes: 64 * 1024)
@@ -71,7 +77,7 @@ public struct LimitStops {
             let title = Self.title(transcript: copy.file)
             return LimitStop(
                 conversationId: id, cwd: cwd, title: title, stoppedAt: stop.at, profileId: copy.profile.id,
-                transcript: copy.file)
+                transcript: copy.file, entrypoint: entrypoint)
         }
         .sorted { $0.stoppedAt < $1.stoppedAt }
     }

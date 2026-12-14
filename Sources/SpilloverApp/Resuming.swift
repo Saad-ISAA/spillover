@@ -43,12 +43,57 @@ extension AppModel {
     private func resumeStoppedChats(_ due: [(stop: LimitStop, target: String)]) {
         // Demo homes are only looked at, never typed into.
         guard !due.isEmpty, !DemoSessions.isActive(env) else { return }
+        // Chats Orca runs are resumed through Orca by the core.
+        var due = due
+        if Orca(env: env).isOn {
+            let inOrca = due.filter { $0.stop.entrypoint == LimitStops.orcaEntrypoint }
+            due.removeAll { $0.stop.entrypoint == LimitStops.orcaEntrypoint }
+            if !inOrca.isEmpty { resumeInOrca(inOrca) }
+            if due.isEmpty { return }
+        }
         // Chats in Herdr terminals are resumed there by the core; the rest go to their panels.
         if Herdr(env: env).isOn {
             resumeInHerdr(due)
             return
         }
         resumeInPanels(due)
+    }
+
+    /// Set while chats are being resumed through Orca, so the next check does not start them twice.
+    @MainActor private static var resumingInOrca = false
+
+    /// Sends each due Orca chat the resume message through Orca (in the background).
+    private func resumeInOrca(_ due: [(stop: LimitStop, target: String)]) {
+        guard !Self.resumingInOrca else { return }
+        Self.resumingInOrca = true
+        let env = self.env
+        let profiles = self.profiles
+        Task.detached(priority: .utility) {
+            let log = LimitResumeLog(env: env)
+            for (stop, target) in due {
+                guard let profile = profiles.first(where: { $0.id == target }) else { continue }
+                let name = (stop.cwd as NSString).lastPathComponent
+                switch OrcaChats(env: env).resume(stop, target: profile, profiles: profiles) {
+                case .notReachable:
+                    _ = log.recordFailedTry(stop, reason: "Orca has no open chat for it")
+                case .resumed:
+                    log.recordAttempt(stop, outcome: "resumed")
+                    await MainActor.run { self.show(.success, "Resumed the \(name) chat in Orca: its limit has reset.") }
+                case .needsYou(let what):
+                    let first = (log.entries()[stop.conversationId]?.tries ?? 0) == 0
+                    _ = log.recordFailedTry(stop, reason: "waiting for an answer in the chat")
+                    if first {
+                        let text = FrontEndCommands.waitingMessage("the \(name) chat", on: profile, what: what)
+                        await MainActor.run { self.show(.info, text) }
+                    }
+                case .failed(let why):
+                    if log.recordFailedTry(stop, reason: why) {
+                        await MainActor.run { self.show(.error, "Could not resume the \(name) chat in Orca: \(why)") }
+                    }
+                }
+            }
+            await MainActor.run { Self.resumingInOrca = false }
+        }
     }
 
     /// Tries each due chat in its Herdr terminal (in the background); the ones that do not run in

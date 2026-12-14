@@ -22,6 +22,11 @@
   const shellFiles = $derived(fmt.list(setup?.shellFiles ?? ["~/.bashrc"]));
   const linux = $derived(app.platform === "linux");
 
+  // Orca's status (whether it runs, which profile) costs a command, so it is read when Setup opens.
+  $effect(() => {
+    if (setup?.orca?.found) void app.loadOrcaStatus();
+  });
+
   function move(index: number, delta: number) {
     const ids = [...(policy?.order ?? [])];
     const j = index + delta;
@@ -46,6 +51,10 @@
 
   {#if setup?.herdr?.found}
     {@render settingRow("Herdr", "Herdr keeps terminals alive and can type into them. With this on, Spillover reaches chats in Herdr terminals through its hc command: it starts them again there on another account, with their history, and types the resume message.", herdr)}
+  {/if}
+
+  {#if setup?.orca?.found}
+    {@render settingRow("Orca", "Orca starts its chats with its own claude. With this on, it starts them through Spillover's claude instead, so they use the folder's account, can be moved and resumed, and Orca's session search covers every account. Turning it on or off restarts Orca; its settings are backed up first and put back if Orca does not start.", orca)}
   {/if}
 
   {#if setup?.usageTimer !== undefined}
@@ -214,6 +223,28 @@
   <span class="t-meta c-faint">{app.terminalsConnected
     ? "New chats in Herdr terminals get an id when they start, so Spillover can find them later. Chats started before this was on keep their account until you start them again."
     : "Connect terminals above too: a chat started again on another account runs through Spillover's claude."}</span>
+{/snippet}
+
+{#snippet orca()}
+  {@render switchLineDisabled("Start Orca's chats through Spillover", setup?.orca?.on ?? false, app.orcaBusy, (on) => app.setOrca(on))}
+  {#if app.orcaBusy}
+    <span class="t-meta c-faint">Restarting Orca…</span>
+  {:else if app.orcaStatus}
+    {@const o = app.orcaStatus}
+    <span class="t-meta c-faint">{o.message}</span>
+    <span class="t-meta c-faint">Profile {o.profile ?? "not found"}{o.running === undefined ? "" : o.running ? ", running" : ", not running"}{o.sessionSearch ? `; session search covers ${fmt.plural(o.searchFolders.length, "account folder")}` : ""}.</span>
+    {#if !o.service}
+      <span class="t-meta c-faint">Spillover cannot restart Orca on this computer: quit Orca before turning this on or off, then start it again.</span>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet switchLineDisabled(label: string, on: boolean, disabled: boolean, set: (on: boolean) => void)}
+  <div class="row" style="padding:8px 0">
+    <span class="t-body">{label}</span>
+    <span class="spacer"></span>
+    <Switch checked={on} {label} {disabled} onchange={set} />
+  </div>
 {/snippet}
 
 {#snippet timer()}

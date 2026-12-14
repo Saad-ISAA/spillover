@@ -19,6 +19,8 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
     public let conversationId: String?
     /// The Herdr terminal the process runs in, when it runs in one.
     public let herdr: HerdrTerminal?
+    /// The Orca chat the process belongs to, when Orca started it.
+    public let orca: OrcaChat?
     public var id: Int32 { pid }
 
     /// The editor whose Claude extension started this process (nil for terminal sessions).
@@ -26,7 +28,7 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
 
     public init(
         pid: Int32, executable: String, cwd: String?, configDir: String?, spilloverProfile: String?,
-        startedAt: Date?, conversationId: String? = nil, herdr: HerdrTerminal? = nil
+        startedAt: Date?, conversationId: String? = nil, herdr: HerdrTerminal? = nil, orca: OrcaChat? = nil
     ) {
         self.pid = pid
         self.executable = executable
@@ -36,6 +38,7 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
         self.startedAt = startedAt
         self.conversationId = conversationId
         self.herdr = herdr
+        self.orca = orca
     }
 }
 
@@ -63,14 +66,17 @@ public struct SessionAssessment: Equatable, Sendable, Identifiable {
     public var id: Int32 { session.pid }
 }
 
-/// Lists running Claude processes of the current user and reads exactly four environment
-/// variables from each (`CLAUDE_CONFIG_DIR`, `SPILLOVER_PROFILE`, and the Herdr terminal's
-/// `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`), its working directory, the
-/// conversation id in its arguments and the few flags in `RunningSession.resumeFlagNames`. Every
-/// other environment variable and argument is discarded while parsing and never stored.
+/// Lists running Claude processes of the current user and reads exactly six environment
+/// variables from each (`CLAUDE_CONFIG_DIR`, `SPILLOVER_PROFILE`, the Herdr terminal's
+/// `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`, and Orca's `ORCA_AGENT_SESSION_ID` and
+/// `ORCA_STRUCTURED_SESSION`), its working directory, the conversation id in its arguments and the
+/// few flags in `RunningSession.resumeFlagNames`. Every other environment variable and argument
+/// is discarded while parsing and never stored. Of its parent processes only the names and
+/// program paths are read, to tell whether Orca started it.
 public struct SessionScanner {
     static let keptVariables: Set<String> = Set([ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey])
         .union(Herdr.keptVariables)
+        .union(Orca.keptVariables)
 
     private let env: SBEnvironment
 
@@ -99,7 +105,29 @@ public struct SessionScanner {
             configDir: parsed.env[ProfileEnvironment.configDirKey],
             spilloverProfile: parsed.env[ProfileEnvironment.profileKey],
             startedAt: info.started, conversationId: ConversationID.of(args: Array(parsed.argv.dropFirst())),
-            herdr: Herdr.terminal(in: parsed.env))
+            herdr: Herdr.terminal(in: parsed.env),
+            orca: Orca.chat(environment: parsed.env, ancestors: ancestors(of: pid)))
+    }
+
+    /// The processes above `pid`, nearest first, up to `limit` of them (init and launchd are not
+    /// included).
+    static func ancestors(of pid: Int32, limit: Int = 12) -> [ProcessAncestor] {
+        ancestors(of: pid, limit: limit, parent: parentInfo)
+    }
+
+    /// Pure walk (tested with a fake process tree): follows `parent` from `pid` upwards.
+    static func ancestors(
+        of pid: Int32, limit: Int, parent: (Int32) -> (ppid: Int32, name: String, path: String?)?
+    ) -> [ProcessAncestor] {
+        var out: [ProcessAncestor] = []
+        var seen: Set<Int32> = [pid]
+        var current = pid
+        while out.count < limit, let info = parent(current), info.ppid > 1, seen.insert(info.ppid).inserted {
+            guard let up = parent(info.ppid) else { break }
+            out.append(ProcessAncestor(name: up.name, path: up.path))
+            current = info.ppid
+        }
+        return out
     }
 
     /// Compare each running session with today's assignments.
@@ -243,6 +271,16 @@ public struct SessionScanner {
         return Date(timeIntervalSince1970: bootTime + ticks / ticksPerSecond)
     }
 
+    /// Pure rule (tested): the short name (field 2, which may hold spaces and parentheses) and
+    /// the parent pid (field 4) of a `/proc/<pid>/stat` line.
+    static func parseStat(_ stat: String) -> (name: String, ppid: Int32)? {
+        guard let open = stat.firstIndex(of: "("), let close = stat.lastIndex(of: ")"), open < close else { return nil }
+        let name = String(stat[stat.index(after: open)..<close])
+        let rest = stat[stat.index(after: close)...].split(separator: " ")
+        guard rest.count > 1, let ppid = Int32(rest[1]) else { return nil }
+        return (name, ppid)
+    }
+
     /// `btime` from the contents of `/proc/stat`.
     static func linuxBootTime(procStat: String) -> TimeInterval? {
         for line in procStat.split(separator: "\n") where line.hasPrefix("btime ") {
@@ -321,6 +359,12 @@ public struct SessionScanner {
     private static func workingDirectory(_ pid: Int32) -> String? {
         readLink("/proc/\(pid)/cwd")
     }
+
+    /// Parent pid and short name from `/proc/<pid>/stat`, and the program path.
+    private static func parentInfo(_ pid: Int32) -> (ppid: Int32, name: String, path: String?)? {
+        guard let stat = procText("/proc/\(pid)/stat") else { return nil }
+        return parseStat(stat).map { ($0.ppid, $0.name, executablePath(pid)) }
+    }
 #else
     // MARK: Darwin
 
@@ -352,6 +396,18 @@ public struct SessionScanner {
         let tv = info.kp_proc.p_un.__p_starttime
         let started = tv.tv_sec > 0 ? Date(timeIntervalSince1970: TimeInterval(tv.tv_sec)) : nil
         return (info.kp_eproc.e_ucred.cr_uid, started)
+    }
+
+    /// Parent pid, short name and program path, from the kernel's process table.
+    private static func parentInfo(_ pid: Int32) -> (ppid: Int32, name: String, path: String?)? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let name = withUnsafePointer(to: &info.kp_proc.p_comm) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN) + 1) { String(cString: $0) }
+        }
+        return (info.kp_eproc.e_ppid, name, executablePath(pid))
     }
 
     private static func procArgs(_ pid: Int32) -> [UInt8]? {

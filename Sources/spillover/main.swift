@@ -92,7 +92,9 @@ let help = """
                                               (--confirmed: into an organization account)
       spillover chats check --json            Note chats stopped by a limit; list the ones due now
       spillover chats prepare <id> --json     Ready a due chat to continue on its account
-      spillover chats resume <id> --json      Resume a due chat in its Herdr terminal
+      spillover chats resume <id> --json      Resume a due chat in its Herdr terminal or Orca
+      spillover orca status|on|off [--json]   Start Orca's chats through Spillover's claude (on
+                                              stops and restarts Orca; off undoes exactly that)
       spillover chats continue <id> [--moved] --json
                                               After you answered Claude in a Herdr chat, continue it
       spillover policy show | unassigned <default|auto|id> | threshold <pct> | order <ids>
@@ -149,6 +151,8 @@ do {
         commands.log(args)
     case "open":
         try commands.open(args)
+    case "orca":
+        try commands.orca(args)
     case let other?:
         Out.err("Unknown command '\(other)'.\n")
         print(help)

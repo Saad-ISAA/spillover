@@ -116,6 +116,8 @@
           <button class="btn-quiet tone-warning" title="Waits for the current reply and any background tasks to finish, then this chat continues on {name} with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
         {:else if s.herdrTerminal && s.conversationId && app.herdrOn}
           <button class="btn-quiet tone-warning" title="Waits for the current reply, then starts this chat again in its Herdr terminal on {name}, with its history." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
+        {:else if s.orca === "chat" && s.conversationId && app.orcaOn}
+          <button class="btn-quiet tone-warning" title="Waits for the current reply, then ends this Orca chat's process: Orca starts it again on {name}, with its history, on its next message." onclick={() => app.restartOnAssignedAccount(s.pid)}>Move to {name}</button>
         {:else}
           <Pill text="Restart for {name}" tone="warning" title="A terminal chat: start it again (claude -r) to switch." />
         {/if}

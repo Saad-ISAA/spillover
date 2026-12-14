@@ -24,8 +24,8 @@
   const footnote = $derived.by(() => {
     const parts: string[] = [];
     if (!app.state?.policy.resumeChats) parts.push("Turn on Resume chats automatically under Setup to continue chats stopped by a limit when their account has room.");
-    else if (linux && !app.herdrOn) parts.push("On Linux, chats resume by themselves in Herdr terminals: turn on Herdr under Setup. Until then, use Continue under Sessions once a chat is due.");
-    else if (linux) parts.push("Chats in Herdr terminals resume by themselves. Other chats get a Continue button under Sessions once they are due.");
+    else if (linux && !app.herdrOn && !app.orcaOn) parts.push("On Linux, chats resume by themselves in Herdr terminals and in Orca: turn on Herdr or Orca under Setup. Until then, use Continue under Sessions once a chat is due.");
+    else if (linux) parts.push(`Chats in ${app.herdrOn && app.orcaOn ? "Herdr terminals and Orca" : app.herdrOn ? "Herdr terminals" : "Orca"} resume by themselves. Other chats get a Continue button under Sessions once they are due.`);
     if (leftAlone > 0) parts.push(`${fmt.plural(leftAlone, "older stopped chat")} left as ${leftAlone === 1 ? "it is" : "they are"}.`);
     return parts.join(" ");
   });

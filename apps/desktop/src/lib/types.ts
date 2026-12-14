@@ -95,6 +95,8 @@ export interface Session {
   expected?: string;
   /** The Herdr terminal the chat runs in (`t7`), when it runs in one. */
   herdrTerminal?: string;
+  /** The chat runs in Orca: an Orca chat, or a claude typed into an Orca terminal. */
+  orca?: "chat" | "terminal";
 }
 
 /** `spillover chats resume <conversation-id> --json`. */
@@ -152,6 +154,8 @@ export interface SetupState {
   usageTimer?: boolean;
   /** Herdr terminals: `hc` found, and Spillover's use of it turned on. */
   herdr?: { found: boolean; on: boolean };
+  /** Orca: installed here, and Spillover's setup turned on (`spillover orca on`). */
+  orca?: { found: boolean; on: boolean };
 }
 
 export interface Policy {
@@ -476,3 +480,24 @@ export interface Resolution {
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";
 
 export type Section = "overview" | "usage" | "accounts" | "folders" | "sessions" | "mcp" | "delegates" | "setup" | "health";
+
+/** `spillover orca status|on|off --json`. */
+export interface OrcaStatus {
+  /** on, off, alreadyOn, alreadyOff or status. */
+  outcome: string;
+  message: string;
+  installed: boolean;
+  running?: boolean;
+  /** How Orca is run, when Spillover can stop and start it. */
+  service?: string;
+  dataDir: string;
+  profile?: string;
+  /** activeProfileId or onlyProfile. */
+  profileSource?: string;
+  on: boolean;
+  claudeCommand?: string;
+  routesThroughSpillover: boolean;
+  sessionSearch: boolean;
+  searchFolders: string[];
+  backup?: string;
+}

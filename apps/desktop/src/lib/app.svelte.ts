@@ -8,7 +8,7 @@ import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
-  MediaKind, MediaResult,
+  MediaKind, MediaResult, OrcaStatus,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -114,10 +114,42 @@ class AppState {
   /** Herdr terminals are used: `hc` is found and the person turned it on in Setup. */
   get herdrOn(): boolean { return !!this.state?.setup.herdr?.found && !!this.state?.setup.herdr?.on; }
 
+  /** Orca's chats start through Spillover's claude: turned on in Setup (`spillover orca on`). */
+  get orcaOn(): boolean { return !!this.state?.setup.orca?.on; }
+
   /** Chats stopped by a limit are resumed without a click: on macOS by typing into their editor
-   *  panel, elsewhere in their Herdr terminal. */
+   *  panel, elsewhere in their Herdr terminal or through Orca. */
   get resumesAutomatically(): boolean {
-    return !!this.state?.policy.resumeChats && (!this.linux || this.herdrOn);
+    return !!this.state?.policy.resumeChats && (!this.linux || this.herdrOn || this.orcaOn);
+  }
+
+  /** What `spillover orca status --json` said last (Setup shows it). */
+  orcaStatus = $state<OrcaStatus | undefined>(undefined);
+  /** An Orca change is running (it stops and starts Orca, which takes a while). */
+  orcaBusy = $state(false);
+
+  async loadOrcaStatus() {
+    try { this.orcaStatus = await cliJSON<OrcaStatus>(["orca", "status", "--json"]); } catch { this.orcaStatus = undefined; }
+  }
+
+  /** Turns Spillover's Orca setup on or off. Orca is stopped and started again by the core. */
+  async setOrca(on: boolean) {
+    if (this.orcaBusy) return;
+    this.orcaBusy = true;
+    try {
+      const out = await cli(["orca", on ? "on" : "off", "--json"]);
+      if (!out.ok) {
+        this.show("error", failure(out));
+      } else {
+        const report = JSON.parse(out.stdout) as OrcaStatus;
+        this.orcaStatus = report;
+        this.show("success", report.message);
+      }
+      await this.refreshState();
+      await this.loadOrcaStatus();
+    } finally {
+      this.orcaBusy = false;
+    }
   }
 
   /** Terminals are connected: the launcher is in place and the shell block is in the rc file. */
@@ -655,7 +687,7 @@ class AppState {
     if (this.view !== "main" || !this.state?.policy.moveOpenChats) return;
     const now = Date.now();
     for (const s of this.staleSessions) {
-      const reachable = !!s.editor || (this.herdrOn && !!s.herdrTerminal);
+      const reachable = !!s.editor || (this.herdrOn && !!s.herdrTerminal) || (this.orcaOn && s.orca === "chat");
       if (!reachable || !s.conversationId || s.pid in this.moving) continue;
       if (now - (this.lastMoveTry[s.conversationId] ?? 0) < 10 * 60_000) continue;
       void this.restartOnAssignedAccount(s.pid, true);

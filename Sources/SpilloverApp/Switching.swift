@@ -48,7 +48,7 @@ extension AppModel {
     func autoMoveChatsIfNeeded() {
         let candidates = ChatMover.automaticCandidates(
             sessions, policy: autoPolicy, moves: moves, snapshots: snapshots, now: now, resolution: resolution(for:),
-            herdr: Herdr(env: env).isOn)
+            herdr: Herdr(env: env).isOn, orca: Orca(env: env).isOn)
         for a in candidates { startMove(a, automatic: true) }
     }
 
@@ -102,7 +102,7 @@ extension AppModel {
             editorConnected: { self.editorStatus[$0] == .installed },
             loggedOut: { if case .loggedOut = self.statuses[$0] { return true } else { return false } },
             herdr: Herdr(env: env).isOn, confirmed: confirmed,
-            targetFacts: { ChatMover.TargetFacts.live($0, env: env) })
+            targetFacts: { ChatMover.TargetFacts.live($0, env: env) }, orca: Orca(env: env).isOn)
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
@@ -132,6 +132,9 @@ extension AppModel {
         // A chat in a Herdr terminal is started again there by the core, which can also tell it
         // to resume its work (no Accessibility needed).
         let inHerdr = request.session.editor == nil && request.session.herdr != nil
+        // So is an Orca chat: Orca starts it again through Spillover's claude on its next message,
+        // which the core can send it.
+        let inOrca = request.session.editor == nil && request.session.orca?.isChat == true && Orca(env: env).isOn
         Task.detached(priority: .userInitiated) {
             do {
                 // With resuming on, no move waits for background work (one asked for in Folders or
@@ -143,7 +146,7 @@ extension AppModel {
                     stillBehind: { await MainActor.run { self.isStillBehind(pid) } },
                     stopsWork: {
                         await MainActor.run {
-                            (self.autoPolicy.resumeChats && (inHerdr || ChatSender.isAllowed))
+                            (self.autoPolicy.resumeChats && (inHerdr || inOrca || ChatSender.isAllowed))
                                 || (automatic && self.autoPolicy.isNearlyOut(self.snapshots[source.id], now: Date()))
                         }
                     },
@@ -158,6 +161,14 @@ extension AppModel {
                     // left for them to continue.
                     let resumes = await MainActor.run { self.autoPolicy.resumeChats }
                     let moved = await HerdrChats(env: env).continueMoved(
+                        request,
+                        resumeWork: ChatMover.tellsMovedChatToResume(automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: resumes))
+                    let outcome: ChatMove.Phase
+                    if case .done = moved, hadBackgroundWork { outcome = .workStopped(automatic ? "resuming chats is off" : nil) } else { outcome = moved }
+                    await MainActor.run { self.finishMove(id, outcome, target: target, folder: cwd) }
+                case .ended(let hadBackgroundWork) where inOrca:
+                    let resumes = await MainActor.run { self.autoPolicy.resumeChats }
+                    let moved = OrcaChats(env: env).continueMoved(
                         request,
                         resumeWork: ChatMover.tellsMovedChatToResume(automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: resumes))
                     let outcome: ChatMove.Phase

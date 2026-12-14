@@ -53,7 +53,7 @@ extension FrontEndCommands {
     public func moveChat(
         _ args: [String], poll: TimeInterval = 5, maxWait: TimeInterval = 6 * 3600, confirmAttempts: Int = 20,
         editorConnected: ((Editor) -> Bool)? = nil, loggedOut: @escaping (String) -> Bool = { _ in false },
-        herdrChats: HerdrChats? = nil, now: Date = Date()
+        herdrChats: HerdrChats? = nil, now: Date = Date(), orcaChats: OrcaChats? = nil
     ) async throws -> MoveReport {
         let automatic = args.contains("--auto")
         let confirmed = args.contains("--confirmed")
@@ -69,12 +69,13 @@ extension FrontEndCommands {
         }
         let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
         let herdrOn = Herdr(env: env).isOn
+        let orcaOn = Orca(env: env).isOn
         // An automatic move is only for chats in Auto folders whose new account has room, with
         // moving open chats turned on.
         if automatic {
             let candidates = ChatMover.automaticCandidates(
                 [assessment], policy: AutoPolicyStore(env: env).current(), moves: [:],
-                snapshots: service.usageSnapshots(), now: now, resolution: { service.resolve(folder: $0) }, herdr: herdrOn)
+                snapshots: service.usageSnapshots(), now: now, resolution: { service.resolve(folder: $0) }, herdr: herdrOn, orca: orcaOn)
             if candidates.isEmpty {
                 return MoveReport(
                     outcome: "skipped", notice: nil, message: nil, conversationId: assessment.session.conversationId,
@@ -86,7 +87,7 @@ extension FrontEndCommands {
         let check = ChatMover.check(
             assessment, automatic: automatic, profiles: profiles, demo: DemoSessionsFile.isActive(env),
             inProgress: false, editorConnected: connected, loggedOut: loggedOut, herdr: herdrOn,
-            confirmed: confirmed, targetFacts: { [env] in ChatMover.TargetFacts.live($0, env: env) })
+            confirmed: confirmed, targetFacts: { [env] in ChatMover.TargetFacts.live($0, env: env) }, orca: orcaOn)
         let request: MoveRequest
         switch check {
         case .start(let r): request = r
@@ -110,7 +111,9 @@ extension FrontEndCommands {
         let sourceSnapshot = service.usageSnapshots()[request.source.id]
         // A chat in a Herdr terminal can be told to resume its work after the switch.
         let inHerdr = herdrOn && request.session.editor == nil && request.session.herdr != nil
-        let tellsToResume = inHerdr && policy.resumeChats
+        // So can an Orca chat: the message starts it again on the new account.
+        let inOrca = orcaOn && request.session.editor == nil && request.session.orca?.isChat == true
+        let tellsToResume = (inHerdr || inOrca) && policy.resumeChats
         let phase: ChatMove.Phase
         do {
             let ending = try await ChatMover(env: env).perform(
@@ -138,6 +141,16 @@ extension FrontEndCommands {
                 // Only an automatic move types "resume all work": a chat the person moved is left
                 // for them to continue (after a limit, LimitStops resumes it, not this).
                 let restarted = await chats.continueMoved(request, resumeWork: ChatMover.tellsMovedChatToResume(automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: tellsToResume))
+                if case .done = restarted, hadBackgroundWork {
+                    phase = .workStopped(automatic ? "resuming chats is off" : nil)
+                } else {
+                    phase = restarted
+                }
+            case .ended(let hadBackgroundWork) where inOrca:
+                let chats = orcaChats ?? OrcaChats(env: env)
+                let resumeWork = ChatMover.tellsMovedChatToResume(
+                    automatic: automatic, hadBackgroundWork: hadBackgroundWork, resumeChats: tellsToResume)
+                let restarted = chats.continueMoved(request, resumeWork: resumeWork)
                 if case .done = restarted, hadBackgroundWork {
                     phase = .workStopped(automatic ? "resuming chats is off" : nil)
                 } else {
@@ -187,11 +200,18 @@ extension FrontEndCommands {
     /// `chats resume <conversation-id>`: a due chat that runs in a Herdr terminal is resumed there
     /// (restarted on its account first when it runs on another one). The attempt is recorded, so
     /// the chat is not resumed twice for one stop.
-    public func resumeInHerdr(_ args: [String], herdrChats: HerdrChats? = nil, now: Date = Date()) async throws -> ResumeReport {
+    public func resumeInHerdr(
+        _ args: [String], herdrChats: HerdrChats? = nil, now: Date = Date(), orcaChats: OrcaChats? = nil
+    ) async throws -> ResumeReport {
         guard args.count == 1, let id = ConversationID.valid(args[0]) else {
             throw UsageError("usage: spillover chats resume <conversation-id> --json")
         }
         let policy = AutoPolicyStore(env: env).current()
+        if policy.resumeChats, Orca(env: env).isOn,
+            let report = resumeInOrca(id, chats: orcaChats ?? OrcaChats(env: env), policy: policy, now: now)
+        {
+            return report
+        }
         guard policy.resumeChats, Herdr(env: env).isOn else {
             return ResumeReport(conversationId: id, outcome: "off", message: nil)
         }
@@ -229,6 +249,37 @@ extension FrontEndCommands {
         }
     }
 
+    /// A due chat that Orca runs (Orca set up through Spillover) is resumed by sending it the
+    /// message through Orca. nil: not an Orca chat, so the Herdr way applies.
+    func resumeInOrca(_ id: String, chats: OrcaChats, policy: AutoPolicy, now: Date) -> ResumeReport? {
+        let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
+        let found = ChatResumes(env: env).scan(
+            profiles: profiles, snapshots: service.usageSnapshots(), caps: policy.caps, record: false, now: now)
+        guard let due = found.due.first(where: { $0.stop.conversationId == id }),
+            due.stop.entrypoint == LimitStops.orcaEntrypoint,
+            let target = profiles.first(where: { $0.id == due.target })
+        else { return nil }
+        let name = (due.stop.cwd as NSString).lastPathComponent
+        let chat = due.stop.title.map { "“\($0)” (\(name))" } ?? "the \(name) chat"
+        let log = LimitResumeLog(env: env)
+        switch chats.resume(due.stop, target: target, profiles: profiles) {
+        case .notReachable:
+            return ResumeReport(conversationId: id, outcome: "notReachable", message: nil)
+        case .resumed:
+            log.recordAttempt(due.stop, outcome: "resumed", at: now)
+            return ResumeReport(conversationId: id, outcome: "resumed", message: "Resumed \(chat) in Orca on \(target.displayName).")
+        case .needsYou(let what):
+            let first = (log.entries()[id]?.tries ?? 0) == 0
+            _ = log.recordFailedTry(due.stop, reason: "waiting for an answer in the chat", at: now)
+            return ResumeReport(
+                conversationId: id, outcome: "needsYou", message: first ? Self.waitingMessage(chat, on: target, what: what) : nil)
+        case .failed(let why):
+            let report = log.recordFailedTry(due.stop, reason: why, at: now)
+            return ResumeReport(
+                conversationId: id, outcome: "failed", message: report ? "Could not resume \(chat) after its limit reset: \(why)" : nil)
+        }
+    }
+
     public static func waitingMessage(_ chat: String, on target: Profile, what: String) -> String {
         "\(chat.prefix(1).uppercased() + chat.dropFirst()) is on \(target.displayName), but Claude is waiting for your answer: \(what). Open the chat and answer Claude's question, then press Continue."
     }
@@ -238,11 +289,28 @@ extension FrontEndCommands {
     /// `chats continue <conversation-id> [--moved]`: after the person answered Claude's question
     /// in a Herdr terminal, types the resume message there (`--moved`: the one for work a move
     /// stopped). Never types into a chat that still waits on a question.
-    public func continueInHerdr(_ args: [String], herdrChats: HerdrChats? = nil) async throws -> ResumeReport {
+    public func continueInHerdr(
+        _ args: [String], herdrChats: HerdrChats? = nil, orcaChats: OrcaChats? = nil
+    ) async throws -> ResumeReport {
         let moved = args.contains("--moved")
         let rest = args.filter { $0 != "--moved" }
         guard rest.count == 1, let id = ConversationID.valid(rest[0]) else {
             throw UsageError("usage: spillover chats continue <conversation-id> [--moved] --json")
+        }
+        if Orca(env: env).isOn {
+            let text = moved ? ChatMover.movedMessage : LimitStops.message
+            switch (orcaChats ?? OrcaChats(env: env)).continueWaiting(conversationId: id, message: text) {
+            case .notReachable:
+                break  // Not an Orca chat: the Herdr way below.
+            case .resumed:
+                return ResumeReport(conversationId: id, outcome: "resumed", message: "Told the chat to continue (\"\(text)\").")
+            case .needsYou(let what):
+                return ResumeReport(
+                    conversationId: id, outcome: "needsYou",
+                    message: "Claude is still waiting for your answer: \(what). Answer it in the chat, then press Continue again.")
+            case .failed(let why):
+                return ResumeReport(conversationId: id, outcome: "failed", message: "Could not continue the chat: \(why)")
+            }
         }
         guard Herdr(env: env).isOn else { return ResumeReport(conversationId: id, outcome: "off", message: nil) }
         let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
@@ -268,6 +336,10 @@ extension FrontEndCommands {
     /// `chats check`: finds chats stopped by a limit or paused at a cap, notes since when each
     /// one's account has room (in the resume log), and lists the ones due to continue now.
     public func resumeCheck(now: Date = Date()) -> ResumeCheck {
+        if Orca(env: env).isOn {
+            // Which Orca chat holds which conversation, while their processes run.
+            OrcaChats(env: env).remember(SessionScanner(env: env).scan().filter { $0.orca?.isChat == true })
+        }
         let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
         let policy = AutoPolicyStore(env: env).current()
         let found = ChatResumes(env: env).scan(

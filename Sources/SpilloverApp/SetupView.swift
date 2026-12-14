@@ -52,6 +52,15 @@ struct SetupView: View {
                 }
             }
 
+            if Orca(env: model.env).isInstalled {
+                settingRow(
+                    "Orca",
+                    "Orca starts its chats with its own claude. With this on, it starts them through Spillover's claude instead, so they use the folder's account, can be moved and resumed, and Orca's session search covers every account. Turning it on or off restarts Orca; its settings are backed up first and put back if Orca does not start."
+                ) {
+                    OrcaRow()
+                }
+            }
+
             settingRow(
                 "Auto",
                 "Folders set to Auto stay on one account until it reaches the threshold, then switch to the account with the most room (session and week limits both count). Open chats move after their current reply, with their history; one that had background work running is resumed on the new account to pick that work up again."
@@ -180,6 +189,68 @@ struct SetupView: View {
             Toggle("", isOn: isOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
         }
         .padding(.vertical, 8)
+    }
+}
+
+/// Spillover's Orca setup: one switch, and what `spillover orca status` says. Turning it on or
+/// off stops and starts Orca, so it runs in the background and the switch waits.
+private struct OrcaRow: View {
+    @EnvironmentObject var model: AppModel
+    @State private var report: OrcaSetup.Report?
+    @State private var busy = false
+
+    var body: some View {
+        HStack {
+            Text("Start Orca's chats through Spillover").font(TypeScale.body).foregroundStyle(Ink.text)
+            Spacer()
+            Toggle("", isOn: Binding(get: { report?.on ?? Orca(env: model.env).isOn }, set: { change(on: $0) }))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden().disabled(busy)
+        }
+        .padding(.vertical, 8)
+        if busy {
+            Text("Restarting Orca…").font(TypeScale.meta).foregroundStyle(Ink.faint)
+        } else if let report {
+            Text(report.message).font(TypeScale.meta).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
+            Text(details(report)).font(TypeScale.meta).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
+            if report.service == nil {
+                Text("Spillover cannot restart Orca on this Mac: quit Orca before turning this on or off, then open it again.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Color.clear.frame(height: 0).task { await load() }
+    }
+
+    private func details(_ r: OrcaSetup.Report) -> String {
+        var text = "Profile \(r.profile ?? "not found")"
+        if let running = r.running { text += running ? ", running" : ", not running" }
+        if r.sessionSearch { text += "; session search covers \(r.searchFolders.count) account folder\(r.searchFolders.count == 1 ? "" : "s")" }
+        return text + "."
+    }
+
+    private func load() async {
+        let env = model.env
+        let status = await Task.detached(priority: .utility) { OrcaSetup(env: env).status() }.value
+        report = status
+    }
+
+    private func change(on: Bool) {
+        guard !busy else { return }
+        busy = true
+        let env = model.env
+        Task {
+            let result: Result<OrcaSetup.Report, Error> = await Task.detached(priority: .userInitiated) {
+                do { return .success(on ? try OrcaSetup(env: env).on() : try OrcaSetup(env: env).off()) } catch { return .failure(error) }
+            }.value
+            switch result {
+            case .success(let r):
+                report = r
+                model.show(.success, r.message)
+            case .failure(let error):
+                model.show(.error, error.localizedDescription)
+            }
+            busy = false
+            await load()
+        }
     }
 }
 

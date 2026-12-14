@@ -132,6 +132,9 @@ public struct StateReport: Encodable, Sendable {
         public let expected: String?
         /// The Herdr terminal the chat runs in (`t7`), when it runs in one.
         public let herdrTerminal: String?
+        /// The chat runs in Orca: its kind there (chat, or terminal for a claude typed into an
+        /// Orca terminal), when Orca started it.
+        public var orca: String? = nil
     }
 
     /// Chats grouped by the folder that decides their account (an editor window, roughly).
@@ -175,9 +178,17 @@ public struct StateReport: Encodable, Sendable {
         /// Herdr terminals: whether its `hc` command is found, and whether the person turned
         /// Spillover's use of it on.
         public let herdr: HerdrState
+        /// Orca: whether it is installed here, and whether Spillover's setup is on (`spillover
+        /// orca on`). Whether it runs is `spillover orca status --json`.
+        public var orca: OrcaState = OrcaState(found: false, on: false)
     }
 
     public struct HerdrState: Encodable, Sendable {
+        public let found: Bool
+        public let on: Bool
+    }
+
+    public struct OrcaState: Encodable, Sendable {
         public let found: Bool
         public let on: Bool
     }
@@ -405,7 +416,7 @@ extension StateReport {
         return Session(
             pid: a.session.pid, cwd: a.session.cwd, editor: a.session.editor?.rawValue, startedAt: a.session.startedAt,
             conversationId: a.session.conversationId, actualProfileId: a.actualProfileId, state: state, expected: expected,
-            herdrTerminal: a.session.herdr?.id)
+            herdrTerminal: a.session.herdr?.id, orca: a.session.orca.map { $0.isChat ? "chat" : "terminal" })
     }
 
     /// Chats grouped by the folder that decides their account (the assigned folder, or the chat's
@@ -473,7 +484,8 @@ extension StateReport {
             shellConnected: rc.contains(where: RCFile.hasBlock(at:)),
             shellFiles: rc.map { $0.path.hasPrefix(home + "/") ? "~" + $0.path.dropFirst(home.count) : $0.path },
             usageTimer: timer,
-            herdr: HerdrState(found: Herdr(env: env).isFound, on: AutoPolicyStore(env: env).current().herdr))
+            herdr: HerdrState(found: Herdr(env: env).isFound, on: AutoPolicyStore(env: env).current().herdr),
+            orca: OrcaState(found: Orca(env: env).isInstalled, on: Orca(env: env).isOn))
     }
 
     /// Read-only: what the resume log knows about each chat stopped by a limit or paused at a cap.

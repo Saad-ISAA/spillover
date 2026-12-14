@@ -161,11 +161,11 @@ public struct ChatMover {
     public static func check(
         _ assessment: SessionAssessment, automatic: Bool, profiles: [Profile], demo: Bool, inProgress: Bool,
         editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool = false,
-        confirmed: Bool = false, targetFacts: ((Profile) -> TargetFacts)? = nil
+        confirmed: Bool = false, targetFacts: ((Profile) -> TargetFacts)? = nil, orca: Bool = false
     ) -> Check {
         let check = checkSession(
             assessment, automatic: automatic, profiles: profiles, demo: demo, inProgress: inProgress,
-            editorConnected: editorConnected, loggedOut: loggedOut, herdr: herdr)
+            editorConnected: editorConnected, loggedOut: loggedOut, herdr: herdr, orca: orca)
         guard case .start(let request) = check, let facts = targetFacts?(request.target) else { return check }
         if automatic {
             if facts.isOrganization && !facts.allowsAutomaticMoves { return .skip }
@@ -178,13 +178,27 @@ public struct ChatMover {
 
     private static func checkSession(
         _ assessment: SessionAssessment, automatic: Bool, profiles: [Profile], demo: Bool, inProgress: Bool,
-        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool
+        editorConnected: (Editor) -> Bool, loggedOut: (String) -> Bool, herdr: Bool, orca: Bool
     ) -> Check {
         guard !demo else { return .skip }
         guard case .stale(let expectedID) = assessment.state,
             let target = profiles.first(where: { $0.id == expectedID })
         else { return .skip }
         let session = assessment.session
+        // An Orca chat (with Orca set up through Spillover) is ended between turns; Orca starts it
+        // again through Spillover's claude on its next message, on the folder's account.
+        if session.editor == nil, let chat = session.orca, chat.isChat, let cwd = session.cwd {
+            guard orca else {
+                return automatic ? .skip : .error("Turn on Orca under Setup first; until then Orca's chats cannot change account.")
+            }
+            guard let id = session.conversationId else { return automatic ? .skip : .info("Orca did not say which conversation this chat holds; send it a message and try again.") }
+            if inProgress { return .skip }
+            if loggedOut(target.id) {
+                return automatic ? .skip : .error("\(target.displayName) is not logged in. Log in under Accounts first.")
+            }
+            guard let source = assessment.actualProfileId.flatMap({ s in profiles.first { $0.id == s } }) else { return .skip }
+            return .start(MoveRequest(session: session, conversationId: id, cwd: cwd, source: source, target: target))
+        }
         // A chat in a Herdr terminal (with Herdr on) is restarted in its terminal by Spillover.
         if herdr, session.editor == nil, session.herdr != nil, let cwd = session.cwd {
             guard let id = session.conversationId else {
@@ -219,12 +233,13 @@ public struct ChatMover {
     /// Auto folders: the open chats to move off an account that ran low, at their next idle moment.
     public static func automaticCandidates(
         _ sessions: [SessionAssessment], policy: AutoPolicy, moves: [String: ChatMove],
-        snapshots: [String: UsageSnapshot], now: Date, resolution: (String) -> Resolution, herdr: Bool = false
+        snapshots: [String: UsageSnapshot], now: Date, resolution: (String) -> Resolution, herdr: Bool = false,
+        orca: Bool = false
     ) -> [SessionAssessment] {
         guard policy.moveOpenChats else { return [] }
         return sessions.filter { a in
             guard case .stale(let expected) = a.state, let cwd = a.session.cwd,
-                a.session.editor != nil || (herdr && a.session.herdr != nil),
+                a.session.editor != nil || (herdr && a.session.herdr != nil) || (orca && a.session.orca?.isChat == true),
                 let id = a.session.conversationId, moves[id]?.blocksAutomaticRetry(now: now) != true,
                 case .routed(_, let route) = resolution(cwd), route.profileId == Profile.autoID,
                 // Never move a chat onto an account that has no room either.

@@ -1,0 +1,276 @@
+import Foundation
+
+/// A Claude process Orca started, as its parent processes and environment show it.
+public struct OrcaChat: Equatable, Sendable, Codable {
+    /// `ORCA_AGENT_SESSION_ID`: the chat's Orca session id (a bare UUID), when Orca set it.
+    public let sessionId: String?
+    /// `ORCA_STRUCTURED_SESSION=1`: an Orca chat, which Orca starts again by itself on its next
+    /// message. A terminal agent (a claude typed into an Orca terminal) does not have it.
+    public let structured: Bool
+
+    public init(sessionId: String?, structured: Bool) {
+        self.sessionId = sessionId
+        self.structured = structured
+    }
+
+    /// An Orca chat (not a terminal agent): ending its process is safe, Orca starts it again.
+    public var isChat: Bool { structured }
+}
+
+/// One process above a Claude process: its short name and its program path.
+public struct ProcessAncestor: Equatable, Sendable {
+    public let name: String
+    public let path: String?
+
+    public init(name: String, path: String?) {
+        self.name = name
+        self.path = path
+    }
+}
+
+/// The one place that talks to Orca (orca.dev) through its `orca-ide` command, and knows where
+/// Orca keeps its data. Only these commands are used: `orca-ide agent list --json` (of which only
+/// each agent's `orcaSessionId`, `kind`, `agent` and `state` are read), `orca-ide agent send <id>
+/// <text> --json` (to an Orca chat only, never a terminal agent), and `orca-ide status --json`
+/// (whether its runtime is reachable).
+public struct Orca {
+    public static let sessionKey = "ORCA_AGENT_SESSION_ID"
+    public static let structuredKey = "ORCA_STRUCTURED_SESSION"
+    /// Environment variables the session scanner keeps from a Claude process for this.
+    public static let keptVariables: Set<String> = [sessionKey, structuredKey]
+    /// How `orca-ide` names a session id.
+    public static let sessionPrefix = "orca_session_id:"
+
+    public enum Failure: Error, Equatable, LocalizedError {
+        case notFound
+        /// No open Orca chat has this session id (it was closed), or it is a terminal agent.
+        case noSuchChat
+        case failed(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notFound: return "Orca's orca-ide command was not found."
+            case .noSuchChat: return "Orca has no open chat with that id."
+            case .failed(let why): return "orca-ide: \(why)"
+            }
+        }
+    }
+
+    private let env: SBEnvironment
+    private let runner: CommandRunning
+
+    public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
+        self.env = env
+        self.runner = runner
+    }
+
+    // MARK: Recognising Orca's chats (pure, tested)
+
+    /// Pure rule (tested): whether a process is part of Orca. Orca's processes are named
+    /// `orcad`, `orca-ide`, `orca-agents` (the daemon its chats run under), `orca-terminal-host`
+    /// and `orca-provider-exec` (Linux shows only the first 15 characters of a name), and run from
+    /// Orca's own folders. A program named just `orca` elsewhere (GNOME's screen reader) is not.
+    public static func isOrcaProcess(_ p: ProcessAncestor) -> Bool {
+        let name = p.name.lowercased()
+        if name.hasPrefix("orcad") || name.hasPrefix("orca-") { return true }
+        guard let path = p.path else { return false }
+        return path.contains("/orca-server/") || path.contains("/orcad/") || path.contains("/.config/orca/cli/")
+            || path.contains("/Orca.app/")
+    }
+
+    /// Pure rule (tested): the Orca chat a Claude process belongs to: nil unless one of its parent
+    /// processes is Orca's. The environment only adds what Orca told the chat.
+    public static func chat(environment: [String: String], ancestors: [ProcessAncestor]) -> OrcaChat? {
+        guard ancestors.contains(where: isOrcaProcess) else { return nil }
+        let id = environment[sessionKey].flatMap(bareSessionId)
+        return OrcaChat(sessionId: id, structured: environment[structuredKey] == "1")
+    }
+
+    /// A session id without `orca_session_id:`, or nil when it is not a UUID.
+    public static func bareSessionId(_ raw: String) -> String? {
+        let id = raw.hasPrefix(sessionPrefix) ? String(raw.dropFirst(sessionPrefix.count)) : raw
+        return UUID(uuidString: id) == nil ? nil : id.lowercased()
+    }
+
+    // MARK: Where Orca is
+
+    /// Orca's data folder: `ORCA_USER_DATA_PATH` when set (Orca's own setting, which its server
+    /// unit and its chats carry), else the usual place on this system that holds Orca's profile
+    /// index.
+    public var dataDir: URL {
+        if let set = env.processEnv["ORCA_USER_DATA_PATH"], set.hasPrefix("/") {
+            return URL(fileURLWithPath: set, isDirectory: true)
+        }
+        let candidates = Self.dataDirCandidates(home: env.home, processEnv: env.processEnv)
+        let fm = FileManager.default
+        return candidates.first { fm.fileExists(atPath: $0.appendingPathComponent(OrcaPaths.profileIndexName).path) }
+            ?? candidates[0]
+    }
+
+    static func dataDirCandidates(home: URL, processEnv: [String: String]) -> [URL] {
+        var out: [URL] = []
+        if let xdg = processEnv["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+            out.append(URL(fileURLWithPath: xdg, isDirectory: true).appendingPathComponent("orca", isDirectory: true))
+        }
+        out.append(home.appendingPathComponent(".config/orca", isDirectory: true))
+        #if os(macOS)
+        out.append(home.appendingPathComponent("Library/Application Support/orca", isDirectory: true))
+        out.append(home.appendingPathComponent("Library/Application Support/Orca", isDirectory: true))
+        #endif
+        return out
+    }
+
+    public var paths: OrcaPaths { OrcaPaths(dataDir: dataDir) }
+
+    /// `orca-ide` on the PATH, else in Orca's own `cli/bin` folder, else where the Orca server
+    /// package puts it.
+    public func executable() -> String? {
+        let fm = FileManager.default
+        var dirs = (env.processEnv["PATH"] ?? "").split(separator: ":").map(String.init)
+        dirs.append(dataDir.appendingPathComponent("cli/bin").path)
+        dirs.append("/opt/orca-server/bin")
+        for dir in dirs where !dir.isEmpty {
+            let path = (dir as NSString).appendingPathComponent("orca-ide")
+            if fm.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
+    public var isFound: Bool { executable() != nil }
+
+    /// Orca is here: its command, or its data folder with a profile index.
+    public var isInstalled: Bool {
+        isFound || FileManager.default.fileExists(atPath: paths.profileIndex.path)
+    }
+
+    /// Spillover's Orca setup is on (`spillover orca on`): Orca's chats start through
+    /// Spillover's claude, so they can be moved and resumed.
+    public var isOn: Bool { OrcaSetupRecordStore(env: env).load() != nil }
+
+    // MARK: orca-ide
+
+    /// An agent as `orca-ide agent list --json` lists it.
+    public struct Agent: Equatable, Sendable {
+        /// Bare UUID (nil until a terminal agent first reports to Orca).
+        public let sessionId: String?
+        /// chat or terminal.
+        public let kind: String
+        public let agent: String
+        /// working, blocked, waiting or done.
+        public let state: String
+
+        public var isChat: Bool { kind == "chat" }
+        /// blocked and waiting both mean the agent needs a person.
+        public var needsAPerson: Bool { state == "blocked" || state == "waiting" }
+    }
+
+    public func agents() throws -> [Agent] {
+        Self.parseAgents(try run(["agent", "list", "--json"]))
+    }
+
+    /// Pure rule (tested): `result.agents` of `orca-ide agent list --json`; only the four fields.
+    static func parseAgents(_ json: String) -> [Agent] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let list = result["agents"] as? [[String: Any]]
+        else { return [] }
+        return list.compactMap { a in
+            guard let kind = a["kind"] as? String else { return nil }
+            return Agent(
+                sessionId: (a["orcaSessionId"] as? String).flatMap(bareSessionId), kind: kind,
+                agent: a["agent"] as? String ?? "", state: a["state"] as? String ?? "")
+        }
+    }
+
+    /// Sends `text` to the Orca chat `sessionId` names, as a person's message would be (a busy
+    /// chat queues it). Refused unless Orca lists that id as an open chat.
+    public func send(_ text: String, toChat sessionId: String) throws {
+        guard let id = Self.bareSessionId(sessionId) else { throw Failure.noSuchChat }
+        guard let agent = try agents().first(where: { $0.sessionId == id }), agent.isChat else { throw Failure.noSuchChat }
+        try run(["agent", "send", Self.sessionPrefix + id, text, "--json"])
+    }
+
+    /// The chat's state as Orca lists it, or nil when it is not an open chat.
+    public func chatState(_ sessionId: String) -> Agent? {
+        guard let id = Self.bareSessionId(sessionId), let list = try? agents() else { return nil }
+        return list.first { $0.sessionId == id && $0.isChat }
+    }
+
+    /// Orca's runtime answers (`orca-ide status --json`: `result.runtime.reachable`).
+    public func serves() -> Bool {
+        guard let out = try? run(["status", "--json"], timeout: 20) else { return false }
+        return Self.parseServes(out)
+    }
+
+    static func parseServes(_ json: String) -> Bool {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let result = obj["result"] as? [String: Any], let runtime = result["runtime"] as? [String: Any]
+        else { return false }
+        return runtime["reachable"] as? Bool == true
+    }
+
+    @discardableResult
+    private func run(_ args: [String], timeout: TimeInterval = 30) throws -> String {
+        guard let cli = executable() else { throw Failure.notFound }
+        var environment = env.processEnv
+        // Talk to Orca as an outside caller, never as the chat Spillover itself may run in.
+        for key in ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID", "ORCA_AGENT_SESSION_SPAWN_TOKEN"] {
+            environment.removeValue(forKey: key)
+        }
+        let result = runner.run(cli, args, env: environment, timeout: timeout)
+        guard result.succeeded else {
+            let why = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure.failed(result.timedOut ? "timed out" : Redaction.scrub(why.isEmpty ? "exit \(result.status)" : String(why.prefix(300))))
+        }
+        return result.stdout
+    }
+}
+
+/// Files in Orca's data folder.
+public struct OrcaPaths: Equatable, Sendable {
+    public static let profileIndexName = "orca-profile-index.json"
+    public let dataDir: URL
+
+    public init(dataDir: URL) {
+        self.dataDir = dataDir
+    }
+
+    /// `{"activeProfileId": …, "profiles": [{"id": …}]}`.
+    public var profileIndex: URL { dataDir.appendingPathComponent(Self.profileIndexName) }
+    public var profilesDir: URL { dataDir.appendingPathComponent("profiles", isDirectory: true) }
+    public func profileDir(_ id: String) -> URL { profilesDir.appendingPathComponent(id, isDirectory: true) }
+    public func stateDatabase(_ id: String) -> URL { profileDir(id).appendingPathComponent("profile-state.db") }
+    /// Claude config folders Orca looks in for chats to search (a JSON array of absolute paths;
+    /// Orca adds the ones it sees transcripts in, newest first, up to 32).
+    public var observedClaudeConfigDirs: URL { dataDir.appendingPathComponent("claude-observed-config-dirs.json") }
+    public var daemonLog: URL { dataDir.appendingPathComponent("logs/daemon.log") }
+
+    /// Which Orca profile is in use, and how that was decided.
+    public struct ActiveProfile: Equatable, Sendable {
+        public let id: String
+        /// activeProfileId (Orca's profile index names it), onlyProfile (the one profile folder
+        /// with a state database) or none.
+        public let source: String
+    }
+
+    /// The profile Orca opens: `activeProfileId` of its profile index when that profile has a
+    /// state database, else the only profile folder that has one.
+    public func activeProfile() -> ActiveProfile? {
+        let fm = FileManager.default
+        if let data = try? Data(contentsOf: profileIndex),
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let id = obj["activeProfileId"] as? String, Self.isProfileId(id),
+            fm.fileExists(atPath: stateDatabase(id).path)
+        {
+            return ActiveProfile(id: id, source: "activeProfileId")
+        }
+        let ids = ((try? fm.contentsOfDirectory(atPath: profilesDir.path)) ?? [])
+            .filter { Self.isProfileId($0) && fm.fileExists(atPath: stateDatabase($0).path) }
+        return ids.count == 1 ? ActiveProfile(id: ids[0], source: "onlyProfile") : nil
+    }
+
+    /// A profile id that is safe as a folder name.
+    static func isProfileId(_ id: String) -> Bool {
+        (1...128).contains(id.count) && id != "." && id != ".."
+            && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) }
+    }
+}
