@@ -705,7 +705,8 @@ final class OrcaTests: XCTestCase {
         let list = #"{"id":"x","ok":true,"result":{"agents":[{"orcaSessionId":"c6ad775b-5050-4c50-abec-e0a54ec88231","kind":"chat","agent":"claude","state":"done","title":"t","lastAssistantMessage":"secret text"},{"orcaSessionId":null,"kind":"terminal","agent":"claude","state":"blocked"}],"truncated":false}}"#
         let agents = Orca.parseAgents(list)
         XCTAssertEqual(agents.count, 2)
-        XCTAssertEqual(agents[0], Orca.Agent(sessionId: "c6ad775b-5050-4c50-abec-e0a54ec88231", kind: "chat", agent: "claude", state: "done"))
+        XCTAssertEqual(
+            agents[0], Orca.Agent(sessionId: "c6ad775b-5050-4c50-abec-e0a54ec88231", kind: "chat", agent: "claude", state: "done", title: "t"))
         XCTAssertTrue(agents[0].isChat)
         XCTAssertNil(agents[1].sessionId)
         XCTAssertTrue(agents[1].needsAPerson)

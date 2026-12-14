@@ -7,9 +7,10 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
+import { connectArgs, connectResult, moveResult } from "./connections";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
-  MediaKind, MediaResult, OrcaStatus,
+  MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
@@ -164,6 +165,55 @@ class AppState {
     } finally {
       this.orcaBusy = false;
     }
+  }
+
+  // MARK: Connections (Setup)
+
+  /** The last check of Herdr and Orca (`spillover connect … --json`). */
+  connections = $state<Partial<Record<ConnectionTool, ConnectionReport>>>({});
+  /** Why the last check or save of a tool failed, when it did. */
+  connectionError = $state<Partial<Record<ConnectionTool, string>>>({});
+  connectionBusy = $state<Partial<Record<ConnectionTool, boolean>>>({});
+  /** The Herdr terminal being moved into Orca. */
+  movingChat = $state<string | undefined>(undefined);
+  /** A busy chat the person asked to move: ask before forcing it. */
+  moveNeedsForce = $state<{ terminal: string; title: string; message: string } | undefined>(undefined);
+
+  /** Checks a tool (read-only), or saves the changed choices and then checks it. */
+  async checkConnection(tool: ConnectionTool, changed?: Record<string, string>) {
+    if (this.connectionBusy[tool]) return;
+    this.connectionBusy[tool] = true;
+    try {
+      const result = connectResult(await cli(connectArgs(tool, changed ?? {}, changed === undefined)));
+      if (result.kind === "report") {
+        this.connections[tool] = result.report;
+        this.connectionError[tool] = undefined;
+      } else {
+        this.connectionError[tool] = result.message;
+      }
+    } finally {
+      this.connectionBusy[tool] = false;
+    }
+  }
+
+  /** Moves a Herdr chat into Orca; a busy chat is asked about first, then forced. */
+  async moveToOrca(terminal: string, title: string, force = false) {
+    if (this.movingChat) return;
+    this.movingChat = terminal;
+    this.moveNeedsForce = undefined;
+    try {
+      const args = ["connect", "move", terminal, "--json"];
+      if (force) args.push("--force");
+      const result = moveResult(await cli(args));
+      switch (result.kind) {
+        case "moved": this.show("success", result.message); break;
+        case "busy": this.moveNeedsForce = { terminal, title, message: result.message }; break;
+        default: this.show("error", result.message);
+      }
+    } finally {
+      this.movingChat = undefined;
+    }
+    await Promise.all([this.checkConnection("herdr"), this.checkConnection("orca"), this.refreshState()]);
   }
 
   /** Terminals are connected: the launcher is in place and the shell block is in the rc file. */

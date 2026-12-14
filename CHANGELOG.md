@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Connections in Setup (and `spillover connect herdr|orca [--check] [--json]`): Spillover finds
+  Herdr's hc and Orca's data folder, profile and orca-ide by itself, and keeps what you choose
+  instead in `connections.json` (owner-only). A read-only check shows each tool's version, whether
+  it answers and why not, and what it holds: Herdr's spaces and the chats in their tabs, Orca's
+  workspaces, chats and bots, each folder with the account it routes to and a way to change it.
+- Move a Herdr chat into Orca (`spillover connect move <terminal> [--force]`, or Move to Orca in
+  Setup): an idle chat is ended in Herdr and resumed with the same conversation in an Orca terminal
+  in its folder's workspace, on the folder's account; Claude's questions on the way are answered,
+  then the Herdr tab is removed. A busy chat moves only with `--force` (exit 3 otherwise). If any
+  step fails the chat is put back in its Herdr terminal. Every move is recorded
+  (`spillover connect moves`) so it can be moved back.
+
 ## 0.1.27 (2026-12-15)
 
 - Use with Orca: one switch in Setup (or `spillover orca on|off|status`) makes Orca start its
