@@ -539,7 +539,7 @@ final class McpServerTests: XCTestCase {
     // MARK: Installing the read-only server
 
     func testInstallPutsTheReadOnlyServerInEveryChatsSharedConfig() throws {
-        let box = try Sandbox(processEnv: ["PATH": "/usr/bin", "SPILLOVER_REAL_CLAUDE": "/bin/true"])
+        let box = try Sandbox(processEnv: ["PATH": "/usr/bin", "SPILLOVER_REAL_CLAUDE": "/usr/bin/true"])
         let env = box.env
         let logins = McpLogins(env: env)
         XCTAssertNil(logins.chatConfig())
@@ -577,7 +577,7 @@ final class McpServerTests: XCTestCase {
     // MARK: The ops bot on the gateway
 
     private func gatewayBox(answering: Bool) throws -> (Sandbox, FakeRunner, URL) {
-        let box = try Sandbox(processEnv: ["PATH": "/usr/bin:/bin", "SPILLOVER_REAL_CLAUDE": "/bin/true"])
+        let box = try Sandbox(processEnv: ["PATH": "/usr/bin:/bin", "SPILLOVER_REAL_CLAUDE": "/usr/bin/true"])
         let delegates = Delegates(env: box.env)
         try delegates.addProvider(name: "selfhosted", kind: .openai, baseURL: "http://127.0.0.1:9999/v1", models: ["day-a", "day-b"])
         try delegates.addProvider(name: "cloud", kind: .openai, baseURL: "https://cloud.example.com/v1", models: ["night-a", "night-b"])
