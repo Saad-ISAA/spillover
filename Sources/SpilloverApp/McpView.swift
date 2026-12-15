@@ -113,9 +113,25 @@ struct McpView: View {
                     }
                 }
             }
+
+            Panel {
+                Text("Spillover's own server").font(TypeScale.section).foregroundStyle(Ink.text)
+                Text(ownServerInstalled
+                    ? "Installed: every account's chats can ask Spillover which account they are on, what is left and when it runs out (read-only)."
+                    : "Not installed: chats can't ask Spillover about accounts and limits yet. In Terminal: spillover mcp-server install")
+                    .font(TypeScale.body).foregroundStyle(Ink.text)
+                Text(opsBotName.map { "Ops bot: \($0). Only this bot can move chats or change settings through it." }
+                    ?? "No ops bot: no bot can change anything through it.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
         }
         .onAppear { model.refreshMcpLogins() }
     }
+
+    /// Every account's chats get Spillover's read-only server.
+    private var ownServerInstalled: Bool { McpLogins(env: model.env).ownServer() != nil }
+    /// The one bot set to get the act tools.
+    private var opsBotName: String? { OpsBot(env: model.env).current()?.name }
 
     private func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
 

@@ -4,6 +4,7 @@
   import { app } from "../lib/app.svelte";
   import type { McpCandidate, McpLocalServer, McpLogin } from "../lib/types";
   import { shareLocalArgs, shareLocalLabel, sharedLocalMessage } from "../lib/mcpLocal";
+  import { mcpServerNote } from "../lib/mcpServer";
   import Modal from "../components/Modal.svelte";
   import Page from "../components/Page.svelte";
   import Pill from "../components/Pill.svelte";
@@ -11,6 +12,7 @@
   import Dropdown, { action } from "../components/Dropdown.svelte";
 
   const mcp = $derived(app.state?.mcpLogins);
+  const own = $derived(app.state?.mcpServer ? mcpServerNote(app.state.mcpServer) : undefined);
   let name = $state("");
   let url = $state("");
   let token = $state("");
@@ -157,6 +159,17 @@
           {/if}
         </div>
       {/each}
+    </div>
+  {/if}
+
+  {#if own}
+    <div class="panel col" style="padding:16px;gap:6px">
+      <span class="t-section">Spillover's own server</span>
+      <span class="t-body">{own.installed}</span>
+      <span class="t-body c-muted">{own.opsBot}</span>
+      {#if own.command}
+        <span class="t-meta c-faint">Set it up in a terminal: <code>{own.command}</code></span>
+      {/if}
     </div>
   {/if}
 </Page>

@@ -231,6 +231,14 @@ export interface McpLocalServer {
   confirm: string;
 }
 
+/** Spillover's own MCP server (`spillover mcp-server`); older cores leave it out. */
+export interface McpServerState {
+  /** Every account's chats get the read-only server. */
+  installed: boolean;
+  /** The one bot set to get the act tools. */
+  opsBot?: string | null;
+}
+
 export interface McpLoginsState {
   servers: McpLogin[];
   /** Servers in the accounts' settings that could move in, for every account. */
@@ -438,6 +446,7 @@ export interface StateReport {
   /** Accounts that started holding another Claude login, until the user says it is right. */
   loginChanges?: LoginChange[];
   mcpLogins?: McpLoginsState;
+  mcpServer?: McpServerState;
   delegate?: DelegateState;
   folders: Folder[];
   sessions: Session[];

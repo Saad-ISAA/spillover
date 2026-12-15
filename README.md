@@ -135,6 +135,36 @@ spillover mcp local --share notes --folder ~/Code/site   # when several folders 
 
 An http server Spillover can sign in once moves into its MCP servers and still goes only to that folder. Any other server (a command, say) moves to the user scope with Claude's own `claude mcp add-json -s user` (the entry goes on standard input, never in the command line) and `claude mcp remove -s local`, so it then loads in every folder. Spillover refuses when a user-scope server already has the name.
 
+#### Spillover's own MCP server
+
+`spillover mcp-server` is an MCP server (stdio) that lets a chat ask Spillover about itself. It answers from the same data as `spillover state --json`, `spillover usage --json`, the launch log and `spillover delegate usage`:
+
+| Tool | What it answers |
+| --- | --- |
+| `where_am_i` | which account the chat's folder (or a given folder) uses and why, what is left on that account's limits, when they reset, and the chats running there |
+| `usage` | tokens per account and per Orca bot (a bot's chats run in its folder) over 1-90 days |
+| `limit_forecast` | per account and window: used, left, burn rate, when the limit is reached at that rate or what is used at the reset, and how that is computed |
+| `moves_timeline` | moves between accounts, Herdr-to-Orca moves, limit stops, resumes and cap refusals, newest first (`limit`, `since`) |
+| `delegate_spend` | delegated calls and tokens, split into the day and night windows, per model |
+
+No answer carries chat text or titles, a full email address, a token, a key or an MCP server's entry. An account whose name is an email shows as `acct-<hash>` instead of its id.
+
+```bash
+spillover mcp-server install            # every account's chats get the read-only server (--remove takes it out)
+spillover mcp-server status             # installed or not, and the ops bot
+spillover mcp-server call limit_forecast   # run one read tool in the terminal
+```
+
+**Act tools for one bot.** `spillover mcp-server --act --bot <name>` adds `move_chat`, `move_chat_to_orca`, `set_folder_account`, `pause_delegates` and `switch_mcp_server`. Each goes through the same code as its CLI command and says how to undo it. There are no sign-in, account, key or secret tools. The act server starts only for the bot set as the **ops bot**:
+
+```bash
+spillover mcp-server ops-bot "Ops Bot"  # prints the exact `orca bot tools add …` line to run
+```
+
+Before it starts, the server checks three things: the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, which its server checks, not from the folder or anything in a config. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
+
+The ops bot's chats run through the delegate gateway, with the models its tier (Quick unless `--tier` says otherwise) uses by day and at night. They fall back to the tier's Claude model only when the gateway does not answer. No other chat changes.
+
 ### Delegates
 
 - Hand bounded work (a first-pass review, a sweep through a big tree, drafting tests) to models on **other providers**, such as Alibaba Cloud Model Studio, so it doesn't use up your Claude limits.
@@ -143,6 +173,7 @@ An http server Spillover can sign in once moves into its MCP servers and still g
 - **Pick a model per kind of work**: Quick (reading, summaries), Standard (drafts, first reviews) and Heavy (multi-file work), each with an optional night model and an optional Claude subagent (Haiku, Sonnet or Opus) for work that needs the chat's context.
 - One switch adds a short block to Claude's global instructions, with a preview of the exact text and a "how often" setting (rarely, balanced, often); it follows your settings as you change them.
 - Requests and tokens per day and per model, on the page and as a card on the Overview.
+- `spillover delegate pause` refuses every delegated run (chat models, images and video) until `spillover delegate resume`; the gateway, settings and keys stay as they are.
 - **Images and video** too: `spillover delegate image "<prompt>"` and `spillover delegate video "<prompt>"` use Model Studio's image and video models or a ComfyUI server of your own (each workflow you import is a model), and save the files where Claude can look at them.
 
 ### Herdr terminals

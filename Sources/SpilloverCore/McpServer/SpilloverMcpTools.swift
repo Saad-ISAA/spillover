@@ -131,7 +131,7 @@ public struct SpilloverMcpTools {
             let moves = ConnectionMoveStore(env: env)
             return Insights.timeline(
                 launchLog: LaunchLog(env: env).tail(5000), stopped: frontEnd.state(now: now()).stoppedChats, orcaMoves: moves.all(),
-                since: since, limit: limit)
+                since: since, limit: limit, profiles: profiles)
         }
     }
 
@@ -239,7 +239,10 @@ public struct SpilloverMcpTools {
             try args.only(["folder", "account"])
             let folder = try args.required("folder")
             guard folder.hasPrefix("/") else { throw McpServer.BadInput("folder must be an absolute path") }
-            let account = try args.required("account")
+            let known = profiles
+            let given = try args.required("account")
+            let account = Insights.accountId(given, profiles: known)
+            let shown = { (id: String) in Insights.publicId(id, profiles: known) }
             let store = service.routes
             let key = McpLogins.key(folder)
             let before = (try store.routes()).first { McpLogins.key($0.folder) == key }?.profileId
@@ -247,13 +250,14 @@ public struct SpilloverMcpTools {
                 guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.", undo: nil) }
                 try service.unassign(folder: folder)
             } else {
-                guard before != account else { return Change(changed: false, summary: "\(folder) already uses \(account).", undo: nil) }
+                guard before != account else { return Change(changed: false, summary: "\(folder) already uses \(shown(account)).", undo: nil) }
                 _ = try service.assign(folder: folder, to: account)
             }
+            let was = before.map(shown) ?? "none"
             return Change(
-                changed: true, summary: "\(folder): \(before ?? "none") → \(account). New chats there start on it.",
-                undo: "set_folder_account folder=\(folder) account=\(before ?? "none")",
-                detail: ["before": before ?? "none", "after": account])
+                changed: true, summary: "\(folder): \(was) → \(shown(account)). New chats there start on it.",
+                undo: "set_folder_account folder=\(folder) account=\(was)",
+                detail: ["before": was, "after": shown(account)])
         }
     }
 

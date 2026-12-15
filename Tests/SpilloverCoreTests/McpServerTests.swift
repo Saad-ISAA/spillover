@@ -140,9 +140,20 @@ final class McpServerTests: XCTestCase {
 
         let (here, text) = try await tool(tools(box, folder: project.path), "where_am_i")
         XCTAssertEqual(here["kind"] as? String, "routed")
-        XCTAssertEqual((here["account"] as? [String: Any])?["id"] as? String, work.id)
+        // Its id is made from the email, so it is not shown either: an opaque id stands in.
+        XCTAssertEqual(work.id, "jane-doe-example-com")
+        let shownId = try XCTUnwrap((here["account"] as? [String: Any])?["id"] as? String)
+        XCTAssertTrue(shownId.hasPrefix("acct-"), shownId)
+        XCTAssertEqual(Insights.accountId(shownId, profiles: try service.allProfiles()), work.id)
         XCTAssertEqual((here["account"] as? [String: Any])?["name"] as? String, "j***@example.com")
         XCTAssertFalse(text.contains("jane.doe@"))
+        XCTAssertFalse(text.contains("jane-doe"))
+        // The act tool takes that id and says what changed in the same form.
+        let elsewhere = try box.mkdir("other").path
+        let (changed, changedText) = try await tool(tools(box, .act), "set_folder_account", ["folder": elsewhere, "account": shownId])
+        XCTAssertEqual(changed["changed"] as? Bool, true)
+        XCTAssertFalse(changedText.contains("jane-doe"))
+        XCTAssertEqual(try RouteStore(env: box.env).routes().first { $0.folder == elsewhere }?.profileId, work.id)
         XCTAssertEqual(here["via"] as? String, box.home.appendingPathComponent("code").path)
         let windows = try XCTUnwrap((here["limits"] as? [String: Any])?["windows"] as? [[String: Any]])
         XCTAssertEqual(windows.first { $0["kind"] as? String == "five_hour" }?["leftPercent"] as? Double, 60)

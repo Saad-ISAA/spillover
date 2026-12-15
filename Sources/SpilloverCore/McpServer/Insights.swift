@@ -17,7 +17,26 @@ public enum Insights {
     }
 
     public static func ref(_ id: String, profiles: [Profile]) -> AccountRef {
-        AccountRef(id: id, name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
+        AccountRef(id: publicId(id, profiles: profiles), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
+    }
+
+    /// An account id as the tools show it. Ids are made from the account's name, so an account
+    /// named by its email has an id that spells the email out: that one is shown as
+    /// `acct-<hash of the id>` instead (tools that take an account accept that form too).
+    public static func publicId(_ id: String, profiles: [Profile]) -> String {
+        let named = profiles.first { $0.id == id }?.displayName ?? ""
+        guard named.contains("@") || id.contains("@") else { return id }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in id.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100_0000_01b3
+        }
+        return "acct-" + String(String(hash, radix: 16).suffix(10))
+    }
+
+    /// The account id a tool was given: an id as `publicId` shows it, or the id itself.
+    public static func accountId(_ given: String, profiles: [Profile]) -> String {
+        profiles.first { publicId($0.id, profiles: profiles) == given }?.id ?? given
     }
 
     /// One limit window: how much is used and left, when it resets, and where it is heading.
@@ -119,10 +138,10 @@ public enum Insights {
 
     public static func here(folder: String, resolved r: StateReport.Resolved, report: StateReport, profiles: [Profile], now: Date) -> Here {
         let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
-        let limits = accountId.flatMap { id in forecast(report, profiles: profiles, now: now).accounts.first { $0.account.id == id } }
+        let limits = accountId.flatMap { id in forecast(report, profiles: profiles, now: now).accounts.first { $0.account.id == publicId(id, profiles: profiles) } }
         let chats = report.sessions
             .filter { s in s.cwd.map { ChatMover.isInside($0, folder: folder, caseInsensitive: false) } ?? false }
-            .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId, state: $0.state, orca: $0.orca != nil) }
+            .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { publicId($0, profiles: profiles) }, state: $0.state, orca: $0.orca != nil) }
         return Here(
             folder: folder, kind: r.kind, account: accountId.map { ref($0, profiles: profiles) }, via: r.via, auto: r.auto,
             message: r.message, limits: limits, chats: chats)
@@ -215,7 +234,7 @@ public enum Insights {
                     per[s.profileId, default: 0] += f.tokens
                 }
             }
-            let shares = per.map { Share(account: $0.key, tokens: $0.value) }.sorted { ($0.tokens, $1.account) > ($1.tokens, $0.account) }
+            let shares = per.map { Share(account: publicId($0.key, profiles: profiles), tokens: $0.value) }.sorted { ($0.tokens, $1.account) > ($1.tokens, $0.account) }
             return BotUsage(
                 bot: b.name, folder: b.folder, account: account(b.folder).map { ref($0, profiles: profiles) },
                 tokens: shares.reduce(0) { $0 + $1.tokens }, byAccount: shares)
@@ -254,7 +273,8 @@ public enum Insights {
     }
 
     public static func timeline(
-        launchLog: [String], stopped: [StateReport.StoppedChat], orcaMoves: [ConnectionMoveRecord], since: Date?, limit: Int
+        launchLog: [String], stopped: [StateReport.StoppedChat], orcaMoves: [ConnectionMoveRecord], since: Date?, limit: Int,
+        profiles: [Profile] = []
     ) -> Timeline {
         var events: [Event] = []
         for raw in launchLog {
@@ -280,6 +300,8 @@ public enum Insights {
                 Event(at: m.finishedAt ?? m.startedAt, kind: "moveToOrca", folder: m.folder, from: "herdr", to: "orca",
                     outcome: m.status.rawValue))
         }
+        let shown = { (id: String?) in id.map { publicId($0, profiles: profiles) } }
+        events = events.map { Event(at: $0.at, kind: $0.kind, folder: $0.folder, from: shown($0.from), to: shown($0.to), outcome: $0.outcome) }
         let kept = events.filter { since == nil || $0.at >= since! }
             .sorted { ($0.at, $0.kind) > ($1.at, $1.kind) }
         return Timeline(events: Array(kept.prefix(limit)), more: kept.count > limit)
