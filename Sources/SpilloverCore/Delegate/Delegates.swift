@@ -10,7 +10,8 @@ import Foundation
 /// and night models), `keys.env` (owner-only: provider keys and the gateway's own key, never
 /// printed), the generated `litellm.yaml` (keys only as `os.environ/` references), the
 /// `child-settings.json` the agents start with, `usage_logger.py` and its ledger `usage.jsonl`,
-/// `venv/`, `gateway.pid` and `gateway.log`.
+/// `venv/`, `gateway_launcher.py` (what keeps the gateway up, see `GatewayService`), its
+/// `gateway-state.json` and `gateway.log`.
 ///
 /// Provider keys never leave the gateway process: the agent only gets the gateway's key.
 public struct Delegates {
@@ -267,6 +268,13 @@ public struct Delegates {
         public var outputTokens = 0
     }
 
+    /// The last time the gateway came back by itself or was restarted, and why.
+    public struct Restart: Codable, Equatable, Sendable {
+        /// Seconds since 1970.
+        public let at: Double
+        public let reason: String
+    }
+
     public struct GatewayStatus: Encodable, Equatable, Sendable {
         public let installed: Bool
         /// The process Spillover started is alive.
@@ -275,6 +283,33 @@ public struct Delegates {
         public let answering: Bool
         public let port: Int
         public let pid: Int32?
+        /// What keeps it up: `systemd` or `launchd`; nil when nothing does.
+        public var service: String?
+        /// Why no service keeps it up, for people.
+        public var serviceNote: String?
+        /// Seconds since 1970; nil when it is down.
+        public var startedAt: Double?
+        public var lastRestart: Restart?
+        /// Restarts since its launcher started.
+        public var restarts = 0
+    }
+
+    /// `gateway-state.json`, written by the launcher.
+    struct GatewayRun: Codable, Equatable {
+        var launcher: Int32
+        var pid: Int32?
+        var startedAt: Double?
+        var restarts: Int?
+        /// The launcher waits until then before it tries again.
+        var retryAt: Double?
+        var lastRestart: Restart?
+        var stopped: Bool?
+    }
+
+    /// Who keeps the gateway up. Tests name one; everything else takes this machine's.
+    enum Supervisor: Equatable, Sendable {
+        case ofThisMachine, none
+        case manager(GatewayService.Kind)
     }
 
     /// One tier as the front ends show it.
@@ -441,10 +476,16 @@ public struct Delegates {
 
     let env: SBEnvironment
     let runner: CommandRunning
+    let supervisor: Supervisor
 
     public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
+        self.init(env: env, runner: runner, supervisor: .ofThisMachine)
+    }
+
+    init(env: SBEnvironment, runner: CommandRunning, supervisor: Supervisor) {
         self.env = env
         self.runner = runner
+        self.supervisor = supervisor
     }
 
     // MARK: Paths
@@ -456,7 +497,13 @@ public struct Delegates {
     var childSettingsFile: URL { folder.appendingPathComponent("child-settings.json") }
     var loggerFile: URL { folder.appendingPathComponent("usage_logger.py") }
     public var ledger: URL { folder.appendingPathComponent("usage.jsonl") }
+    /// Written by versions that started the gateway without a launcher.
     var pidFile: URL { folder.appendingPathComponent("gateway.pid") }
+    var launcherFile: URL { folder.appendingPathComponent(GatewayLauncher.fileName) }
+    var runFile: URL { folder.appendingPathComponent("gateway-state.json") }
+    /// Why the launcher is about to be stopped, for its log.
+    var stopReasonFile: URL { folder.appendingPathComponent("gateway-stop-reason") }
+    var gatewayLock: URL { folder.appendingPathComponent("gateway.lock") }
     /// Present while delegating is paused.
     var pauseFile: URL { folder.appendingPathComponent("paused") }
     public var healthFile: URL { folder.appendingPathComponent("health.json") }
@@ -511,7 +558,7 @@ public struct Delegates {
             providers: providers(), models: config.models, defaultModel: config.defaultModel,
             nightModel: config.nightModel, nightStart: config.nightStart, nightEnd: config.nightEnd,
             currentModel: currentModel(at: now), gatewayInstalled: isInstalled,
-            gatewayRunning: gatewayPid().map(SessionControl.isRunning) ?? false, port: Self.port,
+            gatewayRunning: gatewayPid() != nil, port: Self.port,
             instructions: instructionsOn,
             usageToday: Self.total(rows.filter { $0.day == today }),
             usage7Days: Self.total(rows.filter { $0.day >= weekStart }),
@@ -759,6 +806,16 @@ public struct Delegates {
 
     // MARK: Gateway
 
+    /// Installs LiteLLM when needed and, once a provider has a key, its service, and starts it.
+    /// Returns false when the gateway still waits for a first key.
+    @discardableResult
+    public func setUpGateway() throws -> Bool {
+        try installGateway()
+        guard hasProviderKey(load(), keys: loadKeys()) else { return false }
+        try startGateway()
+        return true
+    }
+
     /// Installs the pinned LiteLLM into Spillover's own virtualenv when it is missing or older.
     public func installGateway() throws {
         if isInstalled { return }
@@ -767,6 +824,9 @@ public struct Delegates {
         else { throw DelegateError.pythonMissing }
         try SafeFS.ensureDir(folder)
         let version = load().litellmVersion
+        // The old one must not run from a folder that is being replaced.
+        let wasUp = gatewayPid() != nil || service.map { $0.isInstalled && $0.isActive } ?? false
+        if wasUp { stopGateway(reason: "restart: LiteLLM is being installed again") }
         // --clear: a venv left by an earlier, failed install (or another Python) starts afresh.
         let made = runner.run(python, ["-m", "venv", "--clear", venv.path], env: env.processEnv, timeout: 600)
         guard made.succeeded else {
@@ -790,87 +850,223 @@ public struct Delegates {
             throw DelegateError.installFailed(hide(String((result.stderr + result.stdout).suffix(300))))
         }
         try SafeFS.writeAtomic(Data((version + "\n").utf8), to: installStamp)
+        if wasUp { try startGateway() }
     }
 
-    /// Starts LiteLLM detached and prints its process id.
-    static let launcher = """
+    /// Starts the launcher detached and prints its process id (only where no service manager is).
+    static let detach = """
         import subprocess, sys
-        binary, config, port, log = sys.argv[1:5]
-        with open(log, "wb") as out:
-            p = subprocess.Popen([binary, "--config", config, "--host", "127.0.0.1", "--port", port],
-                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 close_fds=True, start_new_session=True)
+        p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         print(p.pid)
         """
 
     var venvPython: URL { venv.appendingPathComponent("bin/python") }
 
-    /// Starts the gateway on 127.0.0.1 when it is not answering. Returns the new process id, or
-    /// nil when it was already up.
-    @discardableResult
-    public func startGateway() throws -> Int32? {
-        if isAnswering() { return nil }
-        guard isInstalled else { throw DelegateError.notInstalled }
-        let config = load()
-        let keys = try ensureGatewayKey()
-        guard config.providers.contains(where: { !(keys[Self.keyName(for: $0.name)] ?? "").isEmpty }) else {
-            throw DelegateError.noKeys
+    /// The service of this machine's manager, or nil where there is none to use: no systemctl or
+    /// launchctl, or a home or Spillover folder of its own (a service belongs to the login, so two
+    /// roots would fight over it).
+    var service: GatewayService? {
+        let kind: GatewayService.Kind
+        switch supervisor {
+        case .none: return nil
+        case .manager(let k): kind = k
+        case .ofThisMachine:
+            guard env.isTheLoginsOwn else { return nil }
+            #if os(macOS)
+            kind = .launchd
+            #else
+            kind = .systemd
+            #endif
         }
-        try writeGenerated(config, keys: keys)
-        for file in [ledger, logFile] where !FileManager.default.fileExists(atPath: file.path) {
-            try SafeFS.writeAtomic(Data(), to: file)
-        }
-        var childEnv = env.processEnv
-        for (k, v) in keys { childEnv[k] = v }
-        childEnv["PYTHONPATH"] = folder.path + (env.processEnv["PYTHONPATH"].map { ":" + $0 } ?? "")
-        // Detached in its own session, its output in the log, and with no other open files: a
-        // shell's `&` lets it keep this process's pipe on Linux, and the call would then wait it out.
-        let result = runner.run(
-            venvPython.path, ["-c", Self.launcher, litellmBinary.path, gatewayConfig.path, String(Self.port), logFile.path],
-            env: childEnv, timeout: 15)
-        guard result.succeeded, let pid = Int32(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw DelegateError.startFailed(hide(String(result.stderr.suffix(300))))
-        }
-        try SafeFS.writeAtomic(Data("\(pid)\n".utf8), to: pidFile)
-        for _ in 0..<60 {
-            if isAnswering() { return pid }
-            if !SessionControl.isRunning(pid) { break }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        throw DelegateError.startFailed(hide(logTail(20)))
+        guard let manager = tool(kind == .systemd ? "systemctl" : "launchctl") else { return nil }
+        return GatewayService(
+            kind: kind, env: env, runner: runner, manager: manager, python: venvPython.path, launcher: launcherFile.path,
+            port: Self.port)
     }
 
-    /// Stops the gateway: the process Spillover started, and whatever listens on its port.
-    /// Returns false when nothing was running.
+    /// Makes sure the gateway runs, under its service wherever there is a service manager, and waits
+    /// up to `wait` seconds for it to answer. A gateway an earlier version started without a service
+    /// is stopped and handed over, once; a service from an earlier version is brought up to date.
+    /// Returns the gateway's process id, or nil when it was already up.
     @discardableResult
-    public func stopGateway() -> Bool {
+    public func startGateway(wait: TimeInterval = 60) throws -> Int32? {
+        let deadline = Date().addingTimeInterval(wait)
+        let up = isAnswering()
+        if up, service.map(\.isCurrent) ?? true { return nil }
+        let manager = service.flatMap { $0.isAvailable ? $0 : nil }
+        if up, manager == nil { return nil }
+        do {
+            guard isInstalled else { throw DelegateError.notInstalled }
+            let config = load()
+            let keys = try ensureGatewayKey()
+            guard hasProviderKey(config, keys: keys) else { throw DelegateError.noKeys }
+            // One caller at a time; the others wait for what it starts.
+            var lock: SafeFS.HeldLock?
+            repeat {
+                lock = try SafeFS.holdLock(gatewayLock)
+                if lock != nil { break }
+                Thread.sleep(forTimeInterval: 0.2)
+            } while Date() < deadline
+            if let lock {
+                defer { lock.release() }
+                try writeGenerated(config, keys: keys)
+                if !FileManager.default.fileExists(atPath: ledger.path) { try SafeFS.writeAtomic(Data(), to: ledger) }
+                if let manager {
+                    try start(manager)
+                } else if !isAnswering(), !launcherIsRunning {
+                    try startDetached()
+                }
+            }
+        } catch {
+            // Still up as it was: a hand-over that cannot happen now must not fail the caller.
+            guard up else { throw error }
+            logGateway("the service could not take over: \(error.localizedDescription)")
+            return nil
+        }
+        repeat {
+            if isAnswering() { return gatewayPid() }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        throw DelegateError.startFailed("no answer after \(Int(wait))s. " + hide(logTail(20)))
+    }
+
+    private func start(_ manager: GatewayService) throws {
+        if !manager.isCurrent {
+            let first = !manager.isInstalled
+            try SafeFS.writeAtomic(Data(GatewayLauncher.script.utf8), to: launcherFile)
+            try manager.install()
+            if first {
+                if stopStrays() { logGateway("hand-over: stopped the gateway that ran without a service; \(manager.kind.rawValue) keeps it up from now on") }
+            } else {
+                stopGateway(reason: "restart: Spillover's gateway service was updated")
+            }
+        } else if let retry = run()?.retryAt, retry > Date().timeIntervalSince1970 + 1 {
+            // It waits after failed tries; whatever was wrong may just have been put right.
+            stopGateway(reason: "restart: asked while waiting to try again")
+        } else if !FileManager.default.fileExists(atPath: launcherFile.path) {
+            try SafeFS.writeAtomic(Data(GatewayLauncher.script.utf8), to: launcherFile)
+        }
+        try manager.start()
+    }
+
+    private func startDetached() throws {
+        try SafeFS.writeAtomic(Data(GatewayLauncher.script.utf8), to: launcherFile)
+        let result = runner.run(
+            venvPython.path,
+            ["-c", Self.detach, venvPython.path, launcherFile.path, String(Self.port), "--rev", String(GatewayLauncher.revision)],
+            env: env.processEnv, timeout: 15)
+        guard result.succeeded else { throw DelegateError.startFailed(hide(String(result.stderr.suffix(300)))) }
+    }
+
+    /// Stops the gateway: its service until the next start or login, a detached launcher, and
+    /// whatever gateway listens on its port. `reason` goes to the log. Returns false when nothing
+    /// was running.
+    @discardableResult
+    public func stopGateway(reason: String = "asked: stop") -> Bool {
+        try? SafeFS.writeAtomic(Data(reason.utf8), to: stopReasonFile)
+        defer { try? FileManager.default.removeItem(at: stopReasonFile) }
+        var stopped = false
+        if let service, service.isInstalled, service.isActive {
+            service.stop()
+            stopped = true
+        }
+        return stopStrays() || stopped
+    }
+
+    /// Stops and starts the gateway.
+    public func restartGateway() throws {
+        stopGateway(reason: "restart: asked")
+        try startGateway()
+    }
+
+    /// Stops the gateway and takes its service away; LiteLLM, keys and settings stay. The next
+    /// start sets the service up again. Returns false when there was no service.
+    @discardableResult
+    public func uninstallGatewayService() throws -> Bool {
+        guard let service, service.isInstalled else { return false }
+        stopGateway()
+        try service.remove()
+        return true
+    }
+
+    /// After an update of Spillover: brings a running service up to date. True when it was restarted.
+    @discardableResult
+    public func refreshGatewayService() throws -> Bool {
+        guard let service, service.isInstalled, !service.isCurrent, service.isAvailable, service.isActive else { return false }
+        try startGateway()
+        return true
+    }
+
+    /// Gateways that run outside the service: a detached launcher, the process an earlier version
+    /// started, and a gateway that listens on the port.
+    private func stopStrays() -> Bool {
         var pids = Set<Int32>()
-        if let pid = gatewayPid(), SessionControl.isRunning(pid) { pids.insert(pid) }
+        func add(_ pid: Int32?, if word: String) {
+            guard let pid, SessionControl.isRunning(pid), let ps = tool("ps") else { return }
+            // Never another program that now has the number or the port.
+            if runner.run(ps, ["-ww", "-o", "command=", "-p", String(pid)], env: nil, timeout: 5).stdout.contains(word) { pids.insert(pid) }
+        }
+        add(run().flatMap { $0.stopped == true ? nil : $0.launcher }, if: GatewayLauncher.fileName)
+        let launchers = pids
+        add(recordedPid(), if: "litellm")
         if let lsof = tool("lsof") {
             let r = runner.run(lsof, ["-t", "-nP", "-iTCP:\(Self.port)", "-sTCP:LISTEN"], env: nil, timeout: 10)
-            // Only a gateway: never another program that happens to use the port.
-            for line in r.stdout.split(whereSeparator: \.isNewline) {
-                guard let p = Int32(line), let ps = tool("ps") else { continue }
-                let command = runner.run(ps, ["-o", "command=", "-p", String(p)], env: nil, timeout: 5).stdout
-                if command.contains("litellm") { pids.insert(p) }
-            }
+            for line in r.stdout.split(whereSeparator: \.isNewline) { add(Int32(line), if: "litellm") }
         }
         defer { try? FileManager.default.removeItem(at: pidFile) }
         guard !pids.isEmpty else { return false }
-        for p in pids { SessionControl.stopHelper(p) }
-        for _ in 0..<15 {
-            if pids.allSatisfy({ !SessionControl.isRunning($0) }) { break }
-            Thread.sleep(forTimeInterval: 1)
+        func wait(for list: Set<Int32>) {
+            for _ in 0..<75 where !list.allSatisfy({ !SessionControl.isRunning($0) }) { Thread.sleep(forTimeInterval: 0.2) }
         }
+        // A launcher stops its gateway itself; stopped the other way round it would start it again.
+        for p in launchers { SessionControl.stopHelper(p) }
+        if !launchers.isEmpty { wait(for: launchers) }
+        for p in pids where SessionControl.isRunning(p) { SessionControl.stopHelper(p) }
+        wait(for: pids)
         for p in pids where SessionControl.isRunning(p) { SessionControl.stopHelper(p, force: true) }
         return true
     }
 
     public func gatewayStatus() -> GatewayStatus {
         let pid = gatewayPid()
-        return GatewayStatus(
-            installed: isInstalled, running: pid.map(SessionControl.isRunning) ?? false, answering: isAnswering(),
-            port: Self.port, pid: pid)
+        let run = run()
+        var status = GatewayStatus(installed: isInstalled, running: pid != nil, answering: isAnswering(), port: Self.port, pid: pid)
+        status.startedAt = pid == nil ? nil : run?.startedAt
+        status.lastRestart = run?.lastRestart
+        status.restarts = run?.restarts ?? 0
+        if let service, service.isAvailable {
+            if service.isInstalled {
+                status.service = service.kind.rawValue
+            } else {
+                status.serviceNote = "No service yet; the next start sets one up."
+            }
+        } else {
+            status.serviceNote = "No service manager here (systemd user session or launchd), so it runs detached: nothing starts it after a restart of the machine."
+        }
+        return status
+    }
+
+    /// The gateway is up, or could be brought up within `wait` seconds; else why not.
+    public func ensureGateway(wait: TimeInterval = 20) -> String? {
+        if isAnswering() { return nil }
+        do {
+            try startGateway(wait: wait)
+            return nil
+        } catch {
+            return String((error.localizedDescription.split(separator: "\n").first ?? "unknown").prefix(200))
+        }
+    }
+
+    /// Adds a line to the gateway's log, in the launcher's format.
+    func logGateway(_ text: String) {
+        let f = ISO8601DateFormatter()
+        f.timeZone = .current
+        let line = "\(f.string(from: Date())) [gateway] \(hide(text).replacingOccurrences(of: "\n", with: " "))\n"
+        guard (try? SafeFS.ensureDir(folder)) != nil else { return }
+        let fd = open(logFile.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { return }
+        try? FileHandle(fileDescriptor: fd, closeOnDealloc: true).write(contentsOf: Data(line.utf8))
     }
 
     /// One tiny real request through the gateway (to `model`, default: the current model).
@@ -1180,6 +1376,15 @@ public struct Delegates {
         return s < e ? (now >= s && now < e) : (now >= s || now < e)
     }
 
+    /// How long something has run: "42s", "5m", "3h 10m", "2d 4h".
+    public static func span(_ seconds: Double) -> String {
+        let s = Int(max(seconds, 0))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86400 { return "\(s / 3600)h \(s % 3600 / 60)m" }
+        return "\(s / 86400)d \(s % 86400 / 3600)h"
+    }
+
     /// "HH:mm" as minutes after midnight.
     static func minutes(_ s: String) -> Int? {
         let parts = s.split(separator: ":")
@@ -1262,7 +1467,7 @@ public struct Delegates {
     /// A chat that runs on the gateway with a tier's models, as the delegate policy picks them
     /// now (by day or at night, failing models last): the model and the environment to add.
     /// Nil when the gateway is not answering or has no models or key; the caller then falls
-    /// back to the tier's Claude model. The gateway is not started here (that can take a minute).
+    /// back to the tier's Claude model. `ensureGateway` starts it first.
     public struct GatewayChat: Equatable, Sendable {
         public let model: String
         public let environment: [String: String]
@@ -1817,9 +2022,30 @@ public struct Delegates {
         ).succeeded
     }
 
+    private func run() -> GatewayRun? {
+        guard let data = try? Data(contentsOf: runFile) else { return nil }
+        return try? JSONDecoder().decode(GatewayRun.self, from: data)
+    }
+
+    private var launcherIsRunning: Bool {
+        run().map { $0.stopped != true && SessionControl.isRunning($0.launcher) } ?? false
+    }
+
+    /// The running gateway's process id.
     private func gatewayPid() -> Int32? {
+        if let run = run(), run.stopped != true, SessionControl.isRunning(run.launcher), let pid = run.pid, SessionControl.isRunning(pid) {
+            return pid
+        }
+        return recordedPid().flatMap { SessionControl.isRunning($0) ? $0 : nil }
+    }
+
+    private func recordedPid() -> Int32? {
         guard let text = try? String(contentsOf: pidFile, encoding: .utf8) else { return nil }
         return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func hasProviderKey(_ config: Config, keys: [String: String]) -> Bool {
+        config.providers.contains { !(keys[Self.keyName(for: $0.name)] ?? "").isEmpty }
     }
 
     /// The last few MB of the ledger: enough for a week, cheap to read every poll.

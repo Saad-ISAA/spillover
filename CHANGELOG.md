@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The delegate gateway stays up: it runs as a systemd user service (Linux) or a LaunchAgent (Mac)
+  that starts it again whenever it ends, and its launcher restarts it when the port stops
+  answering, with growing waits (at most a minute). `spillover delegate gateway install|uninstall`
+  sets the service up or removes it; start, stop and restart in the command line and both apps
+  drive it. A gateway that already runs is handed over on the next start. Keys stay in the
+  owner-only file. `gateway.log` is appended and rotated, with a line and a reason for every start,
+  stop and exit; `gateway status` shows uptime and the last restart. An ops bot's chat starts the
+  gateway when it is down, and the log says so when the chat still falls back to a Claude model.
 - Connections in Setup (and `spillover connect herdr|orca [--check] [--json]`): Spillover finds
   Herdr's hc and Orca's data folder, profile and orca-ide by itself, and keeps what you choose
   instead in `connections.json` (owner-only). A read-only check shows each tool's version, whether

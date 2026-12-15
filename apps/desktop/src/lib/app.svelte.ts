@@ -295,6 +295,8 @@ class AppState {
     if (view === "main") {
       // A move to Orca cut off by a quit is marked failed, with how to pick the chat up.
       void cli(["connect", "moves", "--json"]);
+      // After an update the delegate gateway's service runs the new version (nothing to do otherwise).
+      void cli(["delegate", "gateway", "refresh"]);
       this.unlisten.push(listen(LIMITS_STALE_EVENT, () => this.refreshLimitsIfStale()));
     } else {
       this.unlisten.push(listen<string[]>(LIMITS_EVENT, (e) => {

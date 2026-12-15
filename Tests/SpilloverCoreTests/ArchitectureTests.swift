@@ -59,8 +59,9 @@ final class ArchitectureTests: XCTestCase {
     }
 
     func testOnlySessionControlSignalsProcesses() {
-        XCTAssertEqual(
-            offenders(containing: "kill(", allowed: ["SpilloverCore/Sessions/SessionControl.swift"]), [])
+        // The gateway's launcher is a program of its own and stops only the gateway it runs.
+        let allowed: Set = ["SpilloverCore/Sessions/SessionControl.swift", "SpilloverCore/Delegate/GatewayLauncher.swift"]
+        XCTAssertEqual(offenders(containing: "kill(", allowed: allowed), [])
     }
 
     func testOnlyTheLauncherExecs() {

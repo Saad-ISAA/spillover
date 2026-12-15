@@ -746,22 +746,38 @@ struct Commands {
         }
         switch args.positional(2) ?? "status" {
         case "install":
-            try d.installGateway()
+            let up = try d.setUpGateway()
             Out.line("LiteLLM \(d.config().litellmVersion) is installed.")
+            if up {
+                printGatewayStatus(d.gatewayStatus())
+            } else {
+                Out.line("Its service is set up with the first start, once a provider has a key: spillover delegate key <provider>")
+            }
+        case "refresh":
+            // Run by the desktop app when it starts: after an update the service runs this version.
+            Out.line(try d.refreshGatewayService() ? "Updated and restarted the gateway's service." : "Nothing to update.")
+        case "uninstall":
+            Out.line(try d.uninstallGatewayService()
+                ? "Stopped the gateway and removed its service. LiteLLM, keys and settings were kept; the next start sets the service up again."
+                : "No gateway service is installed.")
         case "start":
             try start()
         case "stop":
             Out.line(d.stopGateway() ? "Stopped." : "Not running.")
         case "restart":
-            if d.stopGateway() { Thread.sleep(forTimeInterval: 2) }
-            try start()
+            if d.isInstalled {
+                try d.restartGateway()
+                Out.line("Gateway restarted on 127.0.0.1:\(port).")
+            } else {
+                try start()
+            }
         case "status":
             let s = d.gatewayStatus()
             if args.flag("json") {
                 try Out.json(s)
                 return
             }
-            Out.line(s.answering ? "UP   :\(port)" : (s.installed ? "DOWN :\(port)" : "DOWN :\(port) (not installed: spillover delegate gateway install)"))
+            printGatewayStatus(s)
         case "check" where args.positional(3) == nil:
             guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
             let found = d.checkModels()
@@ -790,7 +806,25 @@ struct Commands {
         case "logs":
             Out.line(d.logTail(Int(args.positional(3) ?? "") ?? 40))
         default:
-            throw CLIError.usage("spillover delegate gateway start|stop|restart|status|check [model]|logs [N]|install")
+            throw CLIError.usage("spillover delegate gateway start|stop|restart|status|check [model]|logs [N]|install|uninstall")
+        }
+    }
+
+    private func printGatewayStatus(_ s: Delegates.GatewayStatus) {
+        let up = s.startedAt.map { ", up " + Delegates.span(Date().timeIntervalSince1970 - $0) } ?? ""
+        let process = s.pid.map { "  pid \($0)\(up)" } ?? ""
+        if s.answering {
+            Out.line("UP   :\(s.port)\(process)")
+        } else if s.installed {
+            Out.line("DOWN :\(s.port)\(process)")
+        } else {
+            Out.line("DOWN :\(s.port) (not installed: spillover delegate gateway install)")
+        }
+        Out.line("Service: " + (s.service.map { "\($0), restarts it whenever it ends" } ?? s.serviceNote ?? "none"))
+        if let r = s.lastRestart {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            Out.line("Last restart: \(f.string(from: Date(timeIntervalSince1970: r.at))), \(r.reason)")
         }
     }
 
@@ -942,7 +976,7 @@ struct Commands {
         guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             throw CLIError.failed("cannot locate my own executable")
         }
-        var steps = setup.installBinaries(from: exe.deletingLastPathComponent())
+        var steps = setup.installBinaries(from: exe.deletingLastPathComponent()) + setup.refreshGateway()
 
         let wantsAll = args.flag("all")
         #if os(Linux)

@@ -52,7 +52,7 @@ let help = """
       spillover delegate video "<prompt>" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]
                                           Make images or a video; prints the saved files' paths
       spillover delegate media [image|video set <provider/model>,...|available|check|models|import-workflow <file> --name N --kind image|video --server S|import-workflow --from-server S --template T]
-      spillover delegate gateway start|stop|restart|status|check [model]|logs|install
+      spillover delegate gateway start|stop|restart|status|check [model]|logs|install|uninstall
                                               (check with no model checks every tier model)
       spillover delegate providers [--json]   Providers, models, which have a key
       spillover delegate provider add <name> <openai|anthropic|comfyui> <url> --models a,b

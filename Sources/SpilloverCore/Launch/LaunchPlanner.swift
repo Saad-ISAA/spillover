@@ -174,13 +174,15 @@ public struct LaunchPlanner {
         }
         // The ops bot's chats (started in its folder) run on the gateway with its tier's models, as
         // the delegate policy picks them, not on the account's Claude models; only when the
-        // gateway does not answer do they fall back to the tier's Claude model. No other chat.
+        // gateway does not answer, and cannot be started in time, do they fall back to the tier's
+        // Claude model (noted in the gateway's log). No other chat.
         if !bypass, Self.isChat(claudeArgs, mode: request.mode), let ops = OpsBot(env: env).current(), let folder = ops.folder,
             ChatMover.isInside(request.cwd, folder: folder, caseInsensitive: env.caseInsensitivePaths)
         {
             let delegates = Delegates(env: env, runner: runner)
             let model: String
-            if let chat = delegates.gatewayChat(tier: ops.gatewayTier) {
+            let down = delegates.ensureGateway()
+            if down == nil, let chat = delegates.gatewayChat(tier: ops.gatewayTier) {
                 // Nothing of the account's own keys goes to the gateway, or past it.
                 for key in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"] { environment[key] = nil }
                 environment.merge(chat.environment) { $1 }
@@ -189,6 +191,7 @@ public struct LaunchPlanner {
             } else {
                 model = (delegates.config().route(ops.gatewayTier).claude ?? .haiku).rawValue
                 outcome += "+gateway-down"
+                delegates.logGateway("fallback: a chat of \(ops.name) started on Claude's \(model) instead, because \(down ?? "the gateway has no model for it")")
             }
             // The last --model wins, so this one replaces the model Orca chose for the bot.
             extraArgs.append("--model=\(model)")

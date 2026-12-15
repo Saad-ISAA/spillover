@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
   import { fmt } from "../lib/fmt";
+  import { span } from "../lib/gateway";
   import type {
     ComfyModel, DelegateClaude, DelegateFrequency, DelegateGatewayStatus, DelegateModelHealth, DelegateProvider, DelegateTier, Tone,
   } from "../lib/types";
@@ -611,7 +612,15 @@
         {@render fact("Answering", gw ? (gw.answering ? "Yes" : "No") : "–")}
         {@render fact("Port", String(gw?.port ?? d?.port ?? "–"))}
         {@render fact("Process", gw?.pid ? String(gw.pid) : "–")}
+        {@render fact("Up for", gw?.startedAt ? span(app.now.getTime() / 1000 - gw.startedAt) : "–")}
+        {@render fact("Kept up by", gw ? (gw.service ?? "Nothing") : "–")}
       </div>
+      {#if gw?.serviceNote}
+        <span class="t-meta c-muted">{gw.serviceNote}</span>
+      {/if}
+      {#if gw?.lastRestart}
+        <span class="t-meta c-muted">Last restart {fmt.relative(new Date(gw.lastRestart.at * 1000), app.now)}: {gw.lastRestart.reason}</span>
+      {/if}
     </div>
 
     <div class="panel col" style="gap:10px">

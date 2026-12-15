@@ -849,6 +849,9 @@ final class AppModel: ObservableObject {
     /// After an app update, the copies in ~/.spillover/bin must match the bundled helpers.
     /// Only refreshes helpers that were already installed; never installs on its own.
     func refreshInstalledHelpersIfOutdated() {
+        // The delegate gateway's service too; off the main thread, as it may restart the gateway.
+        let env = env
+        Task.detached(priority: .utility) { _ = Setup(env: env).refreshGateway() }
         guard let dir = executablesDir, ShellShim(env: env).isLauncherInstalled else { return }
         let bundled = dir.appendingPathComponent("spillover-launch")
         guard let new = try? Data(contentsOf: bundled), let old = try? Data(contentsOf: env.paths.launcher),

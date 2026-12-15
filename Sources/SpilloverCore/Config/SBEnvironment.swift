@@ -67,6 +67,15 @@ public struct SBEnvironment: Sendable {
         return live
     }
 
+    /// The home folder and Spillover root of the person logged in, not ones set for a test or a
+    /// second copy: what belongs to the login (a user service) is only touched from here.
+    var isTheLoginsOwn: Bool {
+        guard let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir else { return false }
+        let own = URL(fileURLWithPath: String(cString: dir), isDirectory: true).standardizedFileURL.path
+        return home.standardizedFileURL.path == own
+            && appRoot.standardizedFileURL.path == home.appendingPathComponent(".spillover", isDirectory: true).standardizedFileURL.path
+    }
+
     public var paths: SBPaths { SBPaths(env: self) }
 }
 

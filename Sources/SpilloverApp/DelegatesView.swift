@@ -94,7 +94,7 @@ struct DelegatesView: View {
     private func install() {
         checkResult = nil
         model.delegate(done: "Gateway installed.", busy: "Installing the gateway. This can take a few minutes.") {
-            try $0.installGateway()
+            try $0.setUpGateway()
             return nil
         }
     }
@@ -111,8 +111,7 @@ struct DelegatesView: View {
     private func restart() {
         checkResult = nil
         model.delegate(done: "Gateway restarted.", busy: "Restarting the gateway.") {
-            _ = $0.stopGateway()
-            _ = try $0.startGateway()
+            try $0.restartGateway()
             return nil
         }
     }
@@ -816,9 +815,18 @@ struct DelegatesView: View {
                      tone: gateway?.answering == true ? .positive : .negative)
                 fact("Port", "\(gateway?.port ?? state?.port ?? Delegates.port)")
                 fact("Process", gateway?.pid.map { "pid \($0)" } ?? "–")
+                fact("Up for", gateway?.startedAt.map { Delegates.span(model.now.timeIntervalSince1970 - $0) } ?? "–")
+                fact("Kept up by", gateway?.service ?? "Nothing", tone: gateway == nil || gateway?.service != nil ? .neutral : .warning)
             }
             .padding(.vertical, 10)
             .background(Ink.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if let note = gateway?.serviceNote {
+                Text(note).font(TypeScale.meta).foregroundStyle(Ink.muted)
+            }
+            if let last = gateway?.lastRestart {
+                Text("Last restart \(Fmt.relative(Date(timeIntervalSince1970: last.at), now: model.now)): \(last.reason)")
+                    .font(TypeScale.meta).foregroundStyle(Ink.muted)
+            }
             if let busy {
                 Text(busy).font(TypeScale.meta).foregroundStyle(Ink.muted)
             }

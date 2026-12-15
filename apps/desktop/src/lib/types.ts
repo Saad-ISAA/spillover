@@ -426,6 +426,15 @@ export interface DelegateGatewayStatus {
   answering: boolean;
   port: number;
   pid?: number;
+  /** What keeps it up ("systemd"); absent when nothing does. */
+  service?: string;
+  /** Why no service keeps it up. */
+  serviceNote?: string;
+  /** Seconds since 1970; absent when it is down. */
+  startedAt?: number;
+  /** The last time it came back by itself or was restarted, and why. */
+  lastRestart?: { at: number; reason: string };
+  restarts: number;
 }
 
 export interface LoginChange {

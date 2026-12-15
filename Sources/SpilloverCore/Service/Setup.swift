@@ -112,6 +112,17 @@ public struct Setup {
     }
     #endif
 
+    /// After an update: the delegate gateway's service, when there is one, runs this version's
+    /// launcher. Restarting it can take a while.
+    public func refreshGateway() -> [Step] {
+        do {
+            guard try Delegates(env: env).refreshGatewayService() else { return [] }
+            return [Step(name: "delegate gateway", ok: true, detail: "service updated and restarted")]
+        } catch {
+            return [Step(name: "delegate gateway", ok: false, detail: error.localizedDescription)]
+        }
+    }
+
     /// Undo everything Spillover installed. Profiles, logins and routes are kept.
     public func uninstallAll() -> [Step] {
         var steps: [Step] = []
@@ -125,6 +136,13 @@ public struct Setup {
         #if os(Linux)
         steps += disconnectUsageTimer()
         #endif
+        do {
+            if try Delegates(env: env).uninstallGatewayService() {
+                steps.append(Step(name: "delegate gateway", ok: true, detail: "stopped and removed its service"))
+            }
+        } catch {
+            steps.append(Step(name: "delegate gateway", ok: false, detail: error.localizedDescription))
+        }
         ShellShim(env: env).removeLauncher()
         try? FileManager.default.removeItem(at: env.paths.binDir.appendingPathComponent("spillover"))
         steps.append(Step(name: "binaries", ok: true, detail: "removed launcher, shim and CLI copy"))

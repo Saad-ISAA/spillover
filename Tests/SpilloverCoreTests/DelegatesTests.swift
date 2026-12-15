@@ -415,7 +415,7 @@ final class DelegatesTests: XCTestCase {
 
     // MARK: Gateway
 
-    func testGatewayStartsDetachedWithKeysInItsEnvironmentOnly() throws {
+    func testGatewayStartsDetachedWithoutAServiceManagerAndGetsNoKeys() throws {
         let (box, env, runner, _) = try setup()
         defer { withExtendedLifetime(box) {} }
         let d = Delegates(env: env, runner: runner)
@@ -430,24 +430,23 @@ final class DelegatesTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        XCTAssertEqual(try d.startGateway(), 4242)
+        XCTAssertNil(try d.startGateway(), "the process id comes from the launcher's own record")
         let sh = try XCTUnwrap(runner.calls.first { $0.executable == d.venvPython.path })
         XCTAssertEqual(
-            Array(sh.args.suffix(4)),
-            [d.litellmBinary.path, d.gatewayConfig.path, String(Delegates.port), d.logFile.path])
-        XCTAssertTrue(sh.args[1].contains("\"127.0.0.1\""))
+            Array(sh.args.dropFirst(2)),
+            [d.venvPython.path, d.launcherFile.path, String(Delegates.port), "--rev", String(GatewayLauncher.revision)])
         XCTAssertTrue(sh.args[1].contains("close_fds=True"))
-        XCTAssertFalse(sh.args.contains(providerKey), "keys go in the environment, not the command line")
-        XCTAssertEqual(sh.env?["ACME_API_KEY"], providerKey)
-        XCTAssertNotNil(sh.env?["SPILLOVER_GATEWAY_KEY"])
-        XCTAssertEqual(sh.env?["PYTHONPATH"], d.folder.path)
-        XCTAssertEqual(box.read(d.pidFile), "4242\n")
-        XCTAssertEqual(SafeFS.permissions(of: d.logFile), 0o600)
+        XCTAssertFalse(sh.args.joined().contains(providerKey))
+        XCTAssertFalse((sh.env ?? [:]).values.contains(providerKey), "the launcher reads the keys itself")
+        XCTAssertEqual(box.read(d.launcherFile), GatewayLauncher.script)
         XCTAssertEqual(SafeFS.permissions(of: d.ledger), 0o600)
         XCTAssertFalse(box.read(d.loggerFile).isEmpty)
 
         // Already up: nothing started.
-        XCTAssertNil(try d.startGateway())
+        let calls = runner.calls.filter { $0.executable == d.venvPython.path }.count
+        try d.startGateway()
+        XCTAssertEqual(runner.calls.filter { $0.executable == d.venvPython.path }.count, calls)
+        XCTAssertTrue(try XCTUnwrap(d.gatewayStatus().serviceNote).contains("detached"))
     }
 
     func testGatewayErrorsNeverCarryKeys() throws {
