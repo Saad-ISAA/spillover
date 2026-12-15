@@ -827,8 +827,9 @@ public struct Delegates {
         // The old one must not run from a folder that is being replaced.
         let wasUp = gatewayPid() != nil || service.map { $0.isInstalled && $0.isActive } ?? false
         if wasUp { stopGateway(reason: "restart: LiteLLM is being installed again") }
+        // Run from Spillover's folder: `-m` looks for modules in the working folder first.
         // --clear: a venv left by an earlier, failed install (or another Python) starts afresh.
-        let made = runner.run(python, ["-m", "venv", "--clear", venv.path], env: env.processEnv, timeout: 600)
+        let made = runner.run(python, ["-m", "venv", "--clear", venv.path], env: env.processEnv, timeout: 600, stdin: nil, directory: folder)
         guard made.succeeded else {
             let said = made.stderr + made.stdout
             if said.contains("ensurepip") {
@@ -845,7 +846,7 @@ public struct Delegates {
                 "-m", "pip", "install", "--disable-pip-version-check", "--quiet",
                 "litellm[proxy]==\(version)", "prisma==\(Self.prismaVersion)",
             ],
-            env: env.processEnv, timeout: 600)
+            env: env.processEnv, timeout: 600, stdin: nil, directory: folder)
         guard result.succeeded, FileManager.default.isExecutableFile(atPath: litellmBinary.path) else {
             throw DelegateError.installFailed(hide(String((result.stderr + result.stdout).suffix(300))))
         }
@@ -952,10 +953,12 @@ public struct Delegates {
 
     private func startDetached() throws {
         try SafeFS.writeAtomic(Data(GatewayLauncher.script.utf8), to: launcherFile)
+        // Isolated and from Spillover's folder: Python would otherwise import modules from the
+        // caller's working folder, which can be any project.
         let result = runner.run(
             venvPython.path,
-            ["-c", Self.detach, venvPython.path, launcherFile.path, String(Self.port), "--rev", String(GatewayLauncher.revision)],
-            env: env.processEnv, timeout: 15)
+            ["-I", "-c", Self.detach, venvPython.path, "-I", launcherFile.path, String(Self.port), "--rev", String(GatewayLauncher.revision)],
+            env: env.processEnv, timeout: 15, stdin: nil, directory: folder)
         guard result.succeeded else { throw DelegateError.startFailed(hide(String(result.stderr.suffix(300)))) }
     }
 

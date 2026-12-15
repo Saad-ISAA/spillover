@@ -433,9 +433,11 @@ final class DelegatesTests: XCTestCase {
         XCTAssertNil(try d.startGateway(), "the process id comes from the launcher's own record")
         let sh = try XCTUnwrap(runner.calls.first { $0.executable == d.venvPython.path })
         XCTAssertEqual(
-            Array(sh.args.dropFirst(2)),
-            [d.venvPython.path, d.launcherFile.path, String(Delegates.port), "--rev", String(GatewayLauncher.revision)])
-        XCTAssertTrue(sh.args[1].contains("close_fds=True"))
+            Array(sh.args.dropFirst(3)),
+            [d.venvPython.path, "-I", d.launcherFile.path, String(Delegates.port), "--rev", String(GatewayLauncher.revision)])
+        XCTAssertTrue(sh.args[2].contains("close_fds=True"))
+        XCTAssertEqual(Array(sh.args.prefix(2)), ["-I", "-c"], "no modules from the caller's folder")
+        XCTAssertEqual(sh.directory?.path, d.folder.path)
         XCTAssertFalse(sh.args.joined().contains(providerKey))
         XCTAssertFalse((sh.env ?? [:]).values.contains(providerKey), "the launcher reads the keys itself")
         XCTAssertEqual(box.read(d.launcherFile), GatewayLauncher.script)
@@ -506,6 +508,7 @@ final class DelegatesTests: XCTestCase {
         let pip = try XCTUnwrap(runner.calls.last)
         XCTAssertEqual(pip.executable, d.venv.appendingPathComponent("bin/python").path)
         XCTAssertTrue(pip.args.contains("litellm[proxy]==\(Delegates.litellmVersion)"))
+        XCTAssertEqual([venv.directory?.path, pip.directory?.path], [d.folder.path, d.folder.path])
         XCTAssertTrue(pip.args.contains("prisma==\(Delegates.prismaVersion)"))
         let count = runner.calls.count
         try d.installGateway()
