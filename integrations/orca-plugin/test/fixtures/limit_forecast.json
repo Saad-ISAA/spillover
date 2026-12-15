@@ -1,0 +1,25 @@
+{
+  "accounts": [
+    {
+      "account": { "id": "default", "name": "Default" },
+      "capturedAt": "2027-03-01T09:55:00Z",
+      "isDefault": true,
+      "outOfRoom": false,
+      "runningChats": 2,
+      "windows": [
+        { "burnPerHour": 10, "capReached": false, "kind": "five_hour", "leftPercent": 70.4, "outlook": "lastsUntilReset", "projectedAtReset": 49.5, "resetsAt": "2027-03-01T12:00:00Z", "usedPercent": 29.6 },
+        { "burnPerHour": 1.5, "capPercent": 80, "capReached": false, "hoursToLimit": 20, "kind": "seven_day", "leftPercent": 22, "outlook": "runsOut", "resetsAt": "2027-03-05T12:00:00Z", "runsOutAt": "2027-03-02T06:00:00Z", "usedPercent": 78 }
+      ]
+    },
+    {
+      "account": { "id": "acct-0a1b2c3d4e5f", "name": "j***@example.com" },
+      "isDefault": false,
+      "outOfRoom": true,
+      "runningChats": 0,
+      "windows": [
+        { "capReached": false, "kind": "five_hour", "leftPercent": 0, "outlook": "full", "resetsAt": "2027-03-01T11:00:00Z", "usedPercent": 100 }
+      ]
+    }
+  ],
+  "method": "Average so far."
+}

@@ -1,0 +1,12 @@
+{
+  "accounts": [
+    { "account": { "id": "default", "name": "Default" }, "inputTokens": 1200000, "messages": 5400, "outputTokens": 340000, "tokens": 1234567890 },
+    { "account": { "id": "acct-0a1b2c3d4e5f", "name": "j***@example.com" }, "inputTokens": 900, "messages": 12, "outputTokens": 99, "tokens": 999 }
+  ],
+  "bots": [
+    { "account": { "id": "acct-0a1b2c3d4e5f", "name": "j***@example.com" }, "bot": "Garden Bot", "byAccount": [{ "account": "default", "tokens": 4200000 }], "folder": "/srv/bots/garden-bot", "tokens": 4200000 },
+    { "bot": "Idle Bot", "byAccount": [], "folder": "/srv/bots/idle-bot", "tokens": 0 }
+  ],
+  "days": 7,
+  "note": "Tokens from the local session logs."
+}

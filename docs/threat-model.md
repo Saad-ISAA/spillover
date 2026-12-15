@@ -42,6 +42,7 @@ Spillover app ──► claude -p /usage (per account) ──► <account>/.clau
 | Another tool's wrapper clobbered | Refuse to replace without explicit confirmation; restore it on disconnect. | `VSCodeInstaller` |
 | Credentials shared between accounts by mistake | Sharing uses an allow-list; identity, credential and history files are on a never-share list. | `ProfileSharing` |
 | An extension update changes the wrapper contract | Health checks the installed extension's setting and its scope. | `ExtensionContract` |
+| The Orca plugin leaks or is used to act | It runs only read commands, through `mcp-server call`, so ids and emails are masked before they leave Spillover. The Spillover path is quoted or refused. It reads only terminals it opened. | `integrations/orca-plugin` |
 | Supply chain | No third-party dependencies. | `Package.swift` |
 
 ## Out of scope

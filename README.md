@@ -165,6 +165,10 @@ Before it starts, the server checks three things: the ops bot is set, `--bot` na
 
 The ops bot's chats run through the delegate gateway, with the models its tier (Quick unless `--tier` says otherwise) uses by day and at night. They fall back to the tier's Claude model only when the gateway does not answer. No other chat changes.
 
+#### Spillover in Orca's sidebar
+
+[A plugin for the Orca desktop app](integrations/orca-plugin/README.md) shows the same answers in a panel and the status bar: limits and forecasts, usage per bot and account, moves and resumes, delegate savings and the health of the delegate gateway. Spillover can run on that computer or on another machine Orca is connected to. The panel only reads.
+
 ### Delegates
 
 - Hand bounded work (a first-pass review, a sweep through a big tree, drafting tests) to models on **other providers**, such as Alibaba Cloud Model Studio, so it doesn't use up your Claude limits.
