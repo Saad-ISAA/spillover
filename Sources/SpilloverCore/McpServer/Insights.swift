@@ -1,0 +1,363 @@
+import Foundation
+
+/// What `spillover mcp-server` reports, built from the data the CLI's `--json` commands read:
+/// `StateReport.build` (accounts, limits, forecasts, stopped chats), `FrontEndCommands.usage`
+/// (local token totals per folder), the launch log, the Herdr-to-Orca move records and the
+/// delegate ledger. The rules here are pure and tested; `Insights.live` gathers the inputs.
+///
+/// Never in a result: chat text or titles, conversation contents, full email addresses, tokens,
+/// keys, MCP server entries or headers.
+public enum Insights {
+    // MARK: Accounts
+
+    /// An account as the tools name it: its id and its name with any email masked.
+    public struct AccountRef: Encodable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+    }
+
+    public static func ref(_ id: String, profiles: [Profile]) -> AccountRef {
+        AccountRef(id: id, name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
+    }
+
+    /// One limit window: how much is used and left, when it resets, and where it is heading.
+    public struct WindowLeft: Encodable, Equatable, Sendable {
+        public let kind: String
+        public let usedPercent: Double
+        public let leftPercent: Double
+        public let resetsAt: Date
+        /// tooEarly, idle, full, lastsUntilReset or runsOut (see `forecastMethod`).
+        public let outlook: String?
+        /// Percent of the window used per hour so far (used / hours since the window started).
+        public let burnPerHour: Double?
+        public let runsOutAt: Date?
+        /// Hours from now until the limit at this rate, when it is reached before the reset.
+        public let hoursToLimit: Double?
+        /// Percent used at the reset, when the limit is not reached first.
+        public let projectedAtReset: Double?
+        /// A cap the owner set below 100%, and whether it is reached.
+        public let capPercent: Double?
+        public let capReached: Bool
+    }
+
+    public static let forecastMethod = """
+        Each limit window's rate is its average so far: percent used divided by the time since the \
+        window started. At that rate the window either runs out (runsOutAt, hoursToLimit) before its \
+        reset or ends at projectedAtReset. No run-out is predicted early in a window, when the average \
+        is still noisy (outlook tooEarly). Readings come from Claude's limits as last captured \
+        (capturedAt); a window that already reset shows no forecast until the next capture.
+        """
+
+    public static func windows(_ usage: StateReport.Usage?, now: Date) -> [WindowLeft] {
+        guard let usage else { return [] }
+        return usage.windows.map { w in
+            let f = w.forecast
+            let hours = f.map { $0.elapsedFraction > 0 ? Self.hoursElapsed($0) : 0 } ?? 0
+            let burn = f.flatMap { $0.outlook == "tooEarly" || hours <= 0 ? nil : round2($0.used / hours) }
+            let toLimit = f?.runsOutAt.map { max(0, round2($0.timeIntervalSince(now) / 3600)) }
+            return WindowLeft(
+                kind: w.kind, usedPercent: round2(w.used), leftPercent: round2(max(0, 100 - w.used)), resetsAt: w.resetsAt,
+                outlook: f?.outlook, burnPerHour: burn, runsOutAt: f?.runsOutAt, hoursToLimit: toLimit,
+                projectedAtReset: f?.projected.map(round2), capPercent: w.cap, capReached: w.capReached)
+        }
+    }
+
+    static func hoursElapsed(_ f: StateReport.Forecast) -> Double {
+        let length = f.resetsAt.timeIntervalSince(f.windowStart)
+        return length * f.elapsedFraction / 3600
+    }
+
+    /// One account's limits now.
+    public struct AccountLimits: Encodable, Equatable, Sendable {
+        public let account: AccountRef
+        public let isDefault: Bool
+        public let capturedAt: Date?
+        public let outOfRoom: Bool
+        public let runningChats: Int
+        public let windows: [WindowLeft]
+    }
+
+    public struct Forecast: Encodable, Equatable, Sendable {
+        public let method: String
+        public let accounts: [AccountLimits]
+    }
+
+    public static func forecast(_ report: StateReport, profiles: [Profile], now: Date) -> Forecast {
+        Forecast(
+            method: forecastMethod,
+            accounts: report.accounts.map { a in
+                AccountLimits(
+                    account: ref(a.id, profiles: profiles), isDefault: a.isDefault, capturedAt: a.usage?.capturedAt,
+                    outOfRoom: a.usage?.outOfRoom ?? false, runningChats: a.running, windows: windows(a.usage, now: now))
+            })
+    }
+
+    // MARK: Which account am I on
+
+    public struct Here: Encodable, Equatable, Sendable {
+        public let folder: String
+        /// routed, unrouted (the normal login) or refused.
+        public let kind: String
+        public let account: AccountRef?
+        /// The assigned folder that decides it, when one does.
+        public let via: String?
+        public let auto: Bool
+        public let message: String?
+        public let limits: AccountLimits?
+        /// Claude chats running in this folder or below: pid, folder, account and state only.
+        public let chats: [Chat]
+    }
+
+    public struct Chat: Encodable, Equatable, Sendable {
+        public let pid: Int32
+        public let folder: String?
+        public let account: String?
+        public let state: String
+        /// Set when the chat runs in an Orca chat.
+        public let orca: Bool
+    }
+
+    public static func here(folder: String, resolved r: StateReport.Resolved, report: StateReport, profiles: [Profile], now: Date) -> Here {
+        let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
+        let limits = accountId.flatMap { id in forecast(report, profiles: profiles, now: now).accounts.first { $0.account.id == id } }
+        let chats = report.sessions
+            .filter { s in s.cwd.map { ChatMover.isInside($0, folder: folder, caseInsensitive: false) } ?? false }
+            .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId, state: $0.state, orca: $0.orca != nil) }
+        return Here(
+            folder: folder, kind: r.kind, account: accountId.map { ref($0, profiles: profiles) }, via: r.via, auto: r.auto,
+            message: r.message, limits: limits, chats: chats)
+    }
+
+    // MARK: Usage per account and per bot
+
+    public struct Usage: Encodable, Equatable, Sendable {
+        public let days: Int
+        public let accounts: [AccountUsage]
+        public let bots: [BotUsage]
+        public let note: String
+    }
+
+    public struct AccountUsage: Encodable, Equatable, Sendable {
+        public let account: AccountRef
+        public let tokens: Int
+        public let inputTokens: Int
+        public let outputTokens: Int
+        public let messages: Int
+        public let costUSD: Double?
+    }
+
+    public struct BotUsage: Encodable, Equatable, Sendable {
+        public let bot: String
+        public let folder: String
+        /// The account new chats in the bot's folder start on now.
+        public let account: AccountRef?
+        public let tokens: Int
+        /// Tokens per account the bot's chats used in the period, most first.
+        public let byAccount: [Share]
+    }
+
+    public struct Share: Encodable, Equatable, Sendable {
+        public let account: String
+        public let tokens: Int
+    }
+
+    /// An Orca bot and the folder its chats run in.
+    public struct BotFolder: Equatable, Sendable {
+        public let name: String
+        public let folder: String
+        public init(name: String, folder: String) {
+            self.name = name
+            self.folder = folder
+        }
+    }
+
+    /// How Orca names a bot's folder: its name in lower case, every other run of characters a `-`.
+    public static func botSlug(_ name: String) -> String {
+        var out = ""
+        var dash = false
+        for ch in name.lowercased() {
+            if ch.isASCII && (ch.isLetter || ch.isNumber) {
+                out.append(ch)
+                dash = false
+            } else if !dash, !out.isEmpty {
+                out.append("-")
+                dash = true
+            }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out
+    }
+
+    /// The bots' folders under Orca's bots folder: named after the bots Orca lists, else after the folder.
+    public static func botFolders(root: URL, names: [String]) -> [BotFolder] {
+        let dirs = ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        let bySlug = Dictionary(names.map { (botSlug($0), $0) }, uniquingKeysWith: { a, _ in a })
+        return dirs.compactMap { d in
+            var isDir: ObjCBool = false
+            let path = root.appendingPathComponent(d).path
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
+            return BotFolder(name: bySlug[d] ?? d, folder: path)
+        }
+    }
+
+    public static func usage(
+        _ summaries: [UsageSummary], days: Int, profiles: [Profile], bots: [BotFolder], account: (String) -> String?
+    ) -> Usage {
+        let accounts = summaries.map { s in
+            AccountUsage(
+                account: ref(s.profileId, profiles: profiles), tokens: s.total.total, inputTokens: s.total.input,
+                outputTokens: s.total.output, messages: s.total.messages, costUSD: s.costUSD)
+        }.sorted { $0.tokens > $1.tokens }
+        let botRows = bots.map { b in
+            var per: [String: Int] = [:]
+            for s in summaries {
+                for f in s.byFolder where ChatMover.isInside(f.name, folder: b.folder, caseInsensitive: false) {
+                    per[s.profileId, default: 0] += f.tokens
+                }
+            }
+            let shares = per.map { Share(account: $0.key, tokens: $0.value) }.sorted { ($0.tokens, $1.account) > ($1.tokens, $0.account) }
+            return BotUsage(
+                bot: b.name, folder: b.folder, account: account(b.folder).map { ref($0, profiles: profiles) },
+                tokens: shares.reduce(0) { $0 + $1.tokens }, byAccount: shares)
+        }.sorted { ($0.tokens, $1.bot) > ($1.tokens, $0.bot) }
+        return Usage(
+            days: days, accounts: accounts, bots: botRows,
+            note: "Tokens from the local Claude Code session logs of each account over the last \(days) days; a bot's tokens are its folder's.")
+    }
+
+    // MARK: Moves, resumes and limit stops
+
+    public struct Event: Encodable, Equatable, Sendable {
+        public let at: Date
+        /// move (a chat continued on another account), moveToOrca (a Herdr chat moved into Orca),
+        /// limitStop (a chat stopped at a limit), resume (Spillover continued it) or capRefused
+        /// (a chat did not start: its account was at the owner's cap).
+        public let kind: String
+        public let folder: String?
+        public let from: String?
+        public let to: String?
+        public let outcome: String?
+    }
+
+    public struct Timeline: Encodable, Equatable, Sendable {
+        public let events: [Event]
+        public let more: Bool
+    }
+
+    /// One launch log line as (time, account, result, folder), or nil for a malformed line.
+    public static func launchLine(_ line: String) -> (at: Date, profile: String, result: String, cwd: String)? {
+        let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 5, let at = ISO8601DateFormatter().date(from: parts[0]),
+            parts[2].hasPrefix("profile="), parts[3].hasPrefix("result="), parts[4].hasPrefix("cwd=")
+        else { return nil }
+        return (at, String(parts[2].dropFirst(8)), String(parts[3].dropFirst(7)), String(parts[4].dropFirst(4)))
+    }
+
+    public static func timeline(
+        launchLog: [String], stopped: [StateReport.StoppedChat], orcaMoves: [ConnectionMoveRecord], since: Date?, limit: Int
+    ) -> Timeline {
+        var events: [Event] = []
+        for raw in launchLog {
+            guard let l = launchLine(raw) else { continue }
+            let steps = l.result.split(separator: "+").map(String.init)
+            if let handoff = steps.first(where: { $0.hasPrefix("handoff:") }) {
+                events.append(
+                    Event(at: l.at, kind: "move", folder: l.cwd, from: String(handoff.dropFirst(8)), to: l.profile, outcome: "started"))
+            } else if steps.first == "refused:capped" {
+                events.append(Event(at: l.at, kind: "capRefused", folder: l.cwd, from: nil, to: l.profile, outcome: "refused"))
+            }
+        }
+        for s in stopped {
+            events.append(Event(at: s.stoppedAt, kind: "limitStop", folder: s.cwd, from: s.profileId, to: nil, outcome: s.pausedAtCap ? "cap" : "limit"))
+            if let tried = s.attemptedAt {
+                events.append(
+                    Event(at: tried, kind: "resume", folder: s.cwd, from: s.profileId, to: s.targetProfileId ?? s.profileId,
+                        outcome: s.outcome ?? "tried"))
+            }
+        }
+        for m in orcaMoves {
+            events.append(
+                Event(at: m.finishedAt ?? m.startedAt, kind: "moveToOrca", folder: m.folder, from: "herdr", to: "orca",
+                    outcome: m.status.rawValue))
+        }
+        let kept = events.filter { since == nil || $0.at >= since! }
+            .sorted { ($0.at, $0.kind) > ($1.at, $1.kind) }
+        return Timeline(events: Array(kept.prefix(limit)), more: kept.count > limit)
+    }
+
+    // MARK: Delegate spend
+
+    public struct Spend: Encodable, Equatable, Sendable {
+        public let since: String
+        /// The night window, local time (from the delegate settings).
+        public let nightStart: String
+        public let nightEnd: String
+        public let day: Window
+        public let night: Window
+        public let byModel: [ModelSpend]
+        public let note: String
+    }
+
+    public struct Window: Encodable, Equatable, Sendable {
+        public var calls = 0
+        public var failures = 0
+        public var inputTokens = 0
+        public var outputTokens = 0
+        /// Tokens these calls ran on other providers' models instead of the Claude plan.
+        public var tokensOffClaude: Int { inputTokens + outputTokens }
+
+        enum CodingKeys: String, CodingKey { case calls, failures, inputTokens, outputTokens, tokensOffClaude }
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(calls, forKey: .calls)
+            try c.encode(failures, forKey: .failures)
+            try c.encode(inputTokens, forKey: .inputTokens)
+            try c.encode(outputTokens, forKey: .outputTokens)
+            try c.encode(tokensOffClaude, forKey: .tokensOffClaude)
+        }
+    }
+
+    public struct ModelSpend: Encodable, Equatable, Sendable {
+        public let model: String
+        public let day: Window
+        public let night: Window
+    }
+
+    /// Splits the delegate ledger (one JSON object per call, as `spillover delegate usage` reads
+    /// it) by the night window. Media calls are left out, as there.
+    public static func spend(ledger: String, since: Date, nightStart: String, nightEnd: String, timeZone: TimeZone = .current) -> Spend {
+        var day = Window()
+        var night = Window()
+        var models: [String: (Window, Window)] = [:]
+        for line in ledger.split(whereSeparator: \.isNewline) {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                let ts = obj["ts"] as? String, let date = Delegates.parseTimestamp(ts), date >= since
+            else { continue }
+            if let type = obj["call_type"] as? String, Delegates.MediaKind(callType: type) != nil { continue }
+            let model = obj["model"] as? String ?? "?"
+            let isNight = Delegates.isNight(date, start: nightStart, end: nightEnd, timeZone: timeZone)
+            func add(_ w: inout Window) {
+                w.calls += 1
+                if obj["outcome"] as? String != "success" { w.failures += 1 }
+                w.inputTokens += obj["input_tokens"] as? Int ?? 0
+                w.outputTokens += obj["output_tokens"] as? Int ?? 0
+            }
+            var pair = models[model] ?? (Window(), Window())
+            if isNight {
+                add(&night)
+                add(&pair.1)
+            } else {
+                add(&day)
+                add(&pair.0)
+            }
+            models[model] = pair
+        }
+        return Spend(
+            since: Delegates.day(since, timeZone: timeZone), nightStart: nightStart, nightEnd: nightEnd, day: day, night: night,
+            byModel: models.map { ModelSpend(model: $0.key, day: $0.value.0, night: $0.value.1) }
+                .sorted { ($0.day.tokensOffClaude + $0.night.tokensOffClaude, $1.model) > ($1.day.tokensOffClaude + $1.night.tokensOffClaude, $0.model) },
+            note: "Every delegated call ran on another provider's model through Spillover's gateway, so its tokens are tokens the Claude plan did not spend. The ledger has no prices, so savings are counted in tokens.")
+    }
+
+    static func round2(_ x: Double) -> Double { (x * 100).rounded() / 100 }
+}

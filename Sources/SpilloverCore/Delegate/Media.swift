@@ -596,6 +596,7 @@ extension Delegates {
     /// order; a model that fails moves on to the next one. Each run adds a row to the ledger.
     public func generate(_ request: MediaRequest, now: Date = Date()) throws -> MediaResult {
         guard !request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DelegateError.emptyTask }
+        guard !isPaused else { throw DelegateError.paused }
         let config = load()
         let chain = request.model.map { [$0] } ?? mediaCandidates(request.kind, withImage: request.image != nil)
         guard !chain.isEmpty else {

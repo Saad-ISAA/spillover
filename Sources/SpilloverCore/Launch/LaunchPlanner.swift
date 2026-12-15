@@ -71,12 +71,15 @@ public struct LaunchPlanner {
     private let resolver: Resolver
     private let locator: RealClaudeLocator
     private let log: LaunchLog
+    /// Runs the gateway's health check for the ops bot's chats (tests give their own).
+    private let runner: CommandRunning
 
-    public init(env: SBEnvironment) {
+    public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
         self.env = env
         self.resolver = Resolver(env: env)
         self.locator = RealClaudeLocator(env: env)
         self.log = LaunchLog(env: env)
+        self.runner = runner
     }
 
     public func plan(_ request: LaunchRequest) -> LaunchDecision {
@@ -168,6 +171,27 @@ public struct LaunchPlanner {
         {
             extraArgs.append("--session-id=\(UUID().uuidString.lowercased())")
             outcome += "+herdr"
+        }
+        // The ops bot's chats (started in its folder) run on the gateway with its tier's models, as
+        // the delegate policy picks them, not on the account's Claude models; only when the
+        // gateway does not answer do they fall back to the tier's Claude model. No other chat.
+        if !bypass, Self.isChat(claudeArgs, mode: request.mode), let ops = OpsBot(env: env).current(), let folder = ops.folder,
+            ChatMover.isInside(request.cwd, folder: folder, caseInsensitive: env.caseInsensitivePaths)
+        {
+            let delegates = Delegates(env: env, runner: runner)
+            let model: String
+            if let chat = delegates.gatewayChat(tier: ops.gatewayTier) {
+                // Nothing of the account's own keys goes to the gateway, or past it.
+                for key in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"] { environment[key] = nil }
+                environment.merge(chat.environment) { $1 }
+                model = chat.model
+                outcome += "+gateway"
+            } else {
+                model = (delegates.config().route(ops.gatewayTier).claude ?? .haiku).rawValue
+                outcome += "+gateway-down"
+            }
+            // The last --model wins, so this one replaces the model Orca chose for the bot.
+            extraArgs.append("--model=\(model)")
         }
         log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: outcome)
         return .exec(

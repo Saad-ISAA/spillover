@@ -338,6 +338,28 @@ public struct Orca: Sendable {
         }
     }
 
+    // MARK: Which bot
+
+    /// Orca's key for a bot's tools (`hostMcpWorkspaceKey`, unique per bot). With a name, the bot
+    /// of that name, asked as an outside caller. Without one, the bot whose chat started this
+    /// process: Orca's command finds it from the chat's session (its id and spawn token, checked
+    /// by Orca's server), so a process outside a bot's chat gets no key, whatever folder it is in.
+    /// The token values are passed on to Orca's own command, never read.
+    public func botKey(named name: String?) throws -> String {
+        let out = try run(["bot", "tools", "--json"] + (name.map { ["--bot", $0] } ?? []), asCaller: name == nil)
+        guard let key = Self.parseBotKey(out) else { throw Failure.failed("Orca did not name the bot's tools") }
+        return key
+    }
+
+    /// Pure rule (tested): `result.hostMcpWorkspaceKey` of `bot tools --json`.
+    static func parseBotKey(_ json: String) -> String? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            obj["ok"] as? Bool != false, let result = obj["result"] as? [String: Any],
+            let key = result["hostMcpWorkspaceKey"] as? String, !key.isEmpty
+        else { return nil }
+        return key
+    }
+
     // MARK: Terminals (moving a chat in)
 
     /// Opens a terminal tab in `workspace` running `command`; returns its handle.
@@ -385,12 +407,15 @@ public struct Orca: Sendable {
     }
 
     @discardableResult
-    private func run(_ args: [String], timeout: TimeInterval = 30) throws -> String {
+    private func run(_ args: [String], timeout: TimeInterval = 30, asCaller: Bool = false) throws -> String {
         guard let cli = executable() else { throw Failure.notFound }
         var environment = env.processEnv
-        // Talk to Orca as an outside caller, never as the chat Spillover itself may run in.
-        for key in ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID", "ORCA_AGENT_SESSION_SPAWN_TOKEN"] {
-            environment.removeValue(forKey: key)
+        // Talk to Orca as an outside caller, never as the chat Spillover itself may run in
+        // (except to ask which bot that chat is).
+        if !asCaller {
+            for key in ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID", "ORCA_AGENT_SESSION_SPAWN_TOKEN", "ORCA_BOT_TOOLS_TOKEN"] {
+                environment.removeValue(forKey: key)
+            }
         }
         let result = runner.run(cli, args, env: environment, timeout: timeout)
         guard result.succeeded else {

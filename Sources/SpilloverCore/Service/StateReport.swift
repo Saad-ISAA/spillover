@@ -223,6 +223,13 @@ public struct StateReport: Encodable, Sendable {
         public let local: [McpScopes.LocalServer]
     }
 
+    public struct McpServerState: Encodable, Sendable, Equatable {
+        /// Every account's chats get the read-only server (`spillover mcp-server install`).
+        public let installed: Bool
+        /// The bot set to get the act tools (`spillover mcp-server ops-bot`), if any.
+        public let opsBot: String?
+    }
+
     public struct StoppedChat: Encodable, Sendable {
         public let conversationId: String
         public let title: String?
@@ -251,6 +258,8 @@ public struct StateReport: Encodable, Sendable {
     public let routesProblem: String?
     public let loginChanges: [LoginChange]
     public let mcpLogins: McpLoginsState
+    /// Spillover's own MCP server: whether chats get the read-only one, and the ops bot.
+    public var mcpServer = McpServerState(installed: false, opsBot: nil)
     /// Delegates: providers (never their keys), models, the gateway, the CLAUDE.md switch, usage.
     public let delegate: Delegates.State
     public let folders: [Folder]
@@ -340,7 +349,7 @@ extension StateReport {
             Finding(profileId: p.id, kind: f.kind.rawValue, key: "\(p.id)|\(f.kind.rawValue)|\(Int(f.resetsAt.timeIntervalSince1970))")
         }
 
-        return StateReport(
+        var report = StateReport(
             schema: schema, generatedAt: now, platform: platformName, home: env.home.path,
             accounts: accounts, routesProblem: routesProblem,
             loginChanges: LoginWatch(env: env).observe(profiles, now: now).map {
@@ -361,6 +370,8 @@ extension StateReport {
                 order: policy.ordered(profiles).map(\.id), unavailable: policy.unavailable),
             stoppedChats: stoppedChats(env: env, profiles: profiles, snapshots: snapshots, policy: policy, now: now),
             launches: LaunchLog(env: env).tail(50).reversed())
+        report.mcpServer = McpServerState(installed: McpLogins(env: env).ownServer() != nil, opsBot: OpsBot(env: env).current()?.name)
+        return report
     }
 
     static func mcpLogins(env: SBEnvironment, folders: [String]) -> McpLoginsState {

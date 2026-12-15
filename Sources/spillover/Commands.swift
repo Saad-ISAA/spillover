@@ -459,6 +459,10 @@ struct Commands {
             try d.setFrequency(f)
             Out.line("Claude is told to delegate \(f == .rarely ? "rarely" : f == .often ? "often" : "when it fits")."
                 + (d.instructionsOn ? " The block in ~/.claude/CLAUDE.md was updated." : ""))
+        case "pause":
+            Out.line(try d.pause() ? "Delegating is paused: delegated runs are refused until spillover delegate resume." : "Delegating was already paused.")
+        case "resume":
+            Out.line(try d.resume() ? "Delegating runs again." : "Delegating was not paused.")
         case "usage":
             let rows = d.usage(since: args.option("since"))
             if args.flag("json") {

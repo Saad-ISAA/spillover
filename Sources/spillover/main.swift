@@ -32,6 +32,12 @@ let help = """
       spillover mcp folder <folder> [--only a,b | --on a --off b | --none | --reset]  Servers a folder gets
       spillover mcp everywhere <name> on|off  Every folder by default, or only folders that turn it on
       spillover mcp local [--json]            Servers your normal setup sets for one folder only
+      spillover mcp-server [--read-only | --act --bot <name>]
+                                          Spillover's own MCP server (stdio): accounts, limits, moves
+      spillover mcp-server install [--remove] Give every account's chats the read-only server
+      spillover mcp-server ops-bot [<name> [--tier quick|standard|heavy] | --clear]
+                                          The one bot that gets the act tools (prints the Orca line)
+      spillover mcp-server status [--json]    Whether it is installed, and the ops bot
       spillover mcp local --share <name> [--folder <path>] [--yes]  Give one to every account
       spillover mcp export [<name>...]        Token entries as JSON, into a pipe (never the screen)
       spillover mcp import                    Add token entries exported on another machine
@@ -59,6 +65,7 @@ let help = """
                                           How strongly Claude is told to delegate
       spillover delegate default <model> [--night <model>|none] [--window 17:00-03:00]
       spillover delegate usage [--json] [--since YYYY-MM-DD]
+      spillover delegate pause|resume         Refuse delegated runs until resumed
       spillover delegate import <folder>      Take in an existing LiteLLM gateway folder
       spillover delegate instructions on|off|preview
                                           Let Claude delegate (a block in ~/.claude/CLAUDE.md)
@@ -159,6 +166,8 @@ do {
         commands.statusline()
     case "mcp":
         try commands.mcp(args)
+    case "mcp-server":
+        try await commands.mcpServer(args, raw: Array(CommandLine.arguments.dropFirst()))
     case "delegate":
         try commands.delegate(Array(CommandLine.arguments.dropFirst(2)), args)
     case "doctor":

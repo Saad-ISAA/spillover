@@ -106,6 +106,7 @@ public struct McpLogins {
         case sameName
         case usesToken(String)
         case badImport
+        case notACommand(String)
 
         public var errorDescription: String? {
             switch self {
@@ -123,6 +124,7 @@ public struct McpLogins {
             case .removeFailed(let why): return "Could not take the server out of your normal setup: \(why)"
             case .sameName: return "That is already its name."
             case .usesToken(let n): return "'\(n)' uses a token, so there is nothing to sign in to."
+            case .notACommand(let c): return "'\(c)' is not the full path of the spillover command."
             case .badImport: return "That is not a list of MCP servers exported by Spillover."
             }
         }
@@ -132,7 +134,13 @@ public struct McpLogins {
         var node: String?
         var servers: [Server] = []
         var folders: [String: FolderRule]?
+        /// Spillover's own read-only MCP server (`spillover mcp-server`): the command that starts
+        /// it, when installed. Every folder's chats get it.
+        var spillover: String?
     }
+
+    /// The name chats know Spillover's own server by.
+    public static let ownName = "spillover"
 
     private let env: SBEnvironment
     private let runner: CommandRunning
@@ -179,14 +187,14 @@ public struct McpLogins {
         let ready = store.servers.filter { $0.usesToken || (store.node != nil && isSignedIn($0)) }
         let chosen = folder.map { f in ready.filter { Self.gets($0, folder: f, rules: store.folders ?? [:]) } }
             ?? ready.filter(\.inEveryFolder)
-        guard !chosen.isEmpty else { return nil }
+        guard !chosen.isEmpty || store.spillover != nil else { return nil }
         // The common case, every folder's servers, is the shared file sync writes.
         if chosen.map(\.name) == ready.filter(\.inEveryFolder).map(\.name) {
             return FileManager.default.fileExists(atPath: configFile.path) ? configFile : nil
         }
         let key = Self.candidateId(url: chosen.map(\.name).joined(separator: ","), headers: nil)
         let file = folderConfigs.appendingPathComponent("\(key).json")
-        guard let data = try? Self.config(for: chosen, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path)
+        guard let data = try? Self.config(for: chosen, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path, own: store.spillover)
         else { return nil }
         if (try? Data(contentsOf: file)) != data {
             do {
@@ -375,7 +383,7 @@ public struct McpLogins {
         try SafeFS.withLock(root: env.paths.root) {
             var store = load()
             guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
-            guard !store.servers.contains(where: { $0.name == newName }) else { throw McpError.exists(newName) }
+            guard !store.servers.contains(where: { $0.name == newName }), !(store.spillover != nil && newName == Self.ownName) else { throw McpError.exists(newName) }
             let old = store.servers[i]
             store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers, everywhere: old.everywhere)
             store.folders = store.folders?.mapValues { r in
@@ -417,9 +425,9 @@ public struct McpLogins {
         let store = load()
         moveSharedSignIns(store.servers)
         let ready = store.servers.filter { ($0.usesToken || (store.node != nil && isSignedIn($0))) && $0.inEveryFolder }
-        let data = try Self.config(for: ready, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path)
+        let data = try Self.config(for: ready, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path, own: store.spillover)
         if (try? Data(contentsOf: configFile)) == data { return }
-        if ready.isEmpty, !FileManager.default.fileExists(atPath: configFile.path) { return }
+        if ready.isEmpty, store.spillover == nil, !FileManager.default.fileExists(atPath: configFile.path) { return }
         try SafeFS.ensureDir(folder)
         try SafeFS.writeAtomic(data, to: configFile)
     }
@@ -448,6 +456,42 @@ public struct McpLogins {
             throw McpError.installFailed(Redaction.scrub(String(result.stderr.suffix(300))))
         }
         return node
+    }
+
+    // MARK: Spillover's own server
+
+    /// The command chats start Spillover's read-only server with, when it is installed.
+    public func ownServer() -> String? { load().spillover }
+
+    /// Gives every account's chats Spillover's read-only server (`<spillover> mcp-server`).
+    /// Returns false when it was already installed with this command.
+    @discardableResult
+    public func installOwnServer(command: String) throws -> Bool {
+        guard command.hasPrefix("/") else { throw McpError.notACommand(command) }
+        let changed = try SafeFS.withLock(root: env.paths.root) { () throws -> Bool in
+            var store = load()
+            if store.servers.contains(where: { $0.name == Self.ownName }) { throw McpError.exists(Self.ownName) }
+            guard store.spillover != command else { return false }
+            store.spillover = command
+            try save(store)
+            return true
+        }
+        try sync()
+        return changed
+    }
+
+    /// Takes Spillover's server out of chats again. Returns false when it was not installed.
+    @discardableResult
+    public func removeOwnServer() throws -> Bool {
+        let changed = try SafeFS.withLock(root: env.paths.root) { () throws -> Bool in
+            var store = load()
+            guard store.spillover != nil else { return false }
+            store.spillover = nil
+            try save(store)
+            return true
+        }
+        try sync()
+        return changed
     }
 
     // MARK: Rules (tested)
@@ -502,8 +546,9 @@ public struct McpLogins {
         Insecure.MD5.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func config(for servers: [Server], node: String, bridge: String, auth: String) throws -> Data {
+    static func config(for servers: [Server], node: String, bridge: String, auth: String, own: String? = nil) throws -> Data {
         var entries: [String: Any] = [:]
+        if let own { entries[ownName] = ["type": "stdio", "command": own, "args": ["mcp-server"]] }
         for s in servers {
             if let headers = s.headers {
                 entries[s.name] = ["type": "http", "url": s.url, "headers": headers]
@@ -574,7 +619,7 @@ public struct McpLogins {
         if headers == nil { try installBridge() }
         let server = try SafeFS.withLock(root: env.paths.root) { () -> Server in
             var store = load()
-            guard !store.servers.contains(where: { $0.name == name }) else { throw McpError.exists(name) }
+            guard !store.servers.contains(where: { $0.name == name }), !(store.spillover != nil && name == Self.ownName) else { throw McpError.exists(name) }
             let s = Server(
                 name: name, url: url, port: Self.nextPort(after: store.servers), headers: headers,
                 everywhere: initialFolders == nil ? nil : false)

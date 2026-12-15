@@ -339,6 +339,8 @@ public struct Delegates {
         public let modelHealth: [ModelHealthStatus]
         /// Image and video models: lists, health, templates and the last 7 days' use.
         public var media = MediaState()
+        /// Delegating is paused (`spillover delegate pause`): runs are refused until resumed.
+        public var paused = false
     }
 
     public struct ModelHealthStatus: Encodable, Equatable, Sendable {
@@ -405,6 +407,7 @@ public struct Delegates {
         case unbalancedMarkers(String)
         case emptyTask
         case noChatModels(String)
+        case paused
 
         public var errorDescription: String? {
             switch self {
@@ -431,6 +434,7 @@ public struct Delegates {
                 return "\(p) has an incomplete or repeated Spillover delegate block. Remove the lines between \(Delegates.startMarker) and \(Delegates.endMarker) by hand, then try again."
             case .emptyTask: return "No task given."
             case .noChatModels(let n): return "'\(n)' is a ComfyUI server: it runs workflow templates, not chat models. See: spillover delegate media import-workflow"
+            case .paused: return "Delegating is paused. Resume it with: spillover delegate resume"
             }
         }
     }
@@ -453,6 +457,8 @@ public struct Delegates {
     var loggerFile: URL { folder.appendingPathComponent("usage_logger.py") }
     public var ledger: URL { folder.appendingPathComponent("usage.jsonl") }
     var pidFile: URL { folder.appendingPathComponent("gateway.pid") }
+    /// Present while delegating is paused.
+    var pauseFile: URL { folder.appendingPathComponent("paused") }
     public var healthFile: URL { folder.appendingPathComponent("health.json") }
     public var logFile: URL { folder.appendingPathComponent("gateway.log") }
     var venv: URL { folder.appendingPathComponent("venv", isDirectory: true) }
@@ -524,7 +530,31 @@ public struct Delegates {
                 ModelHealthStatus(model: $0, ok: health[$0]!.ok, checkedAt: health[$0]!.checkedAt, answeredBy: health[$0]!.answeredBy)
             })
         state.media = mediaState(config: config, ledger: ledgerText, since: weekStart)
+        state.paused = isPaused
         return state
+    }
+
+    // MARK: Pausing
+
+    /// Delegating is paused: `delegate` refuses every run until `resume`.
+    public var isPaused: Bool { FileManager.default.fileExists(atPath: pauseFile.path) }
+
+    /// Pauses delegating; false when it already was. Nothing else changes (the gateway keeps
+    /// running, settings and keys stay).
+    @discardableResult
+    public func pause(now: Date = Date()) throws -> Bool {
+        guard !isPaused else { return false }
+        try SafeFS.ensureDir(folder)
+        try SafeFS.writeAtomic(Data(ISO8601DateFormatter().string(from: now).utf8), to: pauseFile)
+        return true
+    }
+
+    /// Lets runs through again; false when delegating was not paused.
+    @discardableResult
+    public func resume() throws -> Bool {
+        guard isPaused else { return false }
+        try FileManager.default.removeItem(at: pauseFile)
+        return true
     }
 
     /// The model a run of `tier` started at `date` uses (the override wins).
@@ -946,6 +976,7 @@ public struct Delegates {
     /// Starts the gateway when it is not answering. Read-only unless `write` or `bash` widen it.
     public func delegate(_ request: Request, now: Date = Date()) throws -> CommandResult {
         guard !request.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DelegateError.emptyTask }
+        guard !isPaused else { throw DelegateError.paused }
         let config = load()
         let chain = request.model.map { [$0] } ?? candidates(for: request.tier ?? .standard, at: now)
         guard let first = chain.first else { throw DelegateError.noModels }
@@ -1203,14 +1234,46 @@ public struct Delegates {
         // the caller's environment (tokens, cloud credentials) goes with it.
         let kept = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "XDG_RUNTIME_DIR"]
         var e = base.filter { kept.contains($0.key) || $0.key.hasPrefix("LC_") }
-        e["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:\(port)"
-        e["ANTHROPIC_AUTH_TOKEN"] = gatewayKey
-        e["ANTHROPIC_MODEL"] = model
-        e["ANTHROPIC_SMALL_FAST_MODEL"] = model
-        e["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model
-        e["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+        e.merge(gatewayVariables(port: port, gatewayKey: gatewayKey, model: model, maxContext: maxContext)) { $1 }
+        e["ANTHROPIC_DEFAULT_SONNET_MODEL"] = nil
+        e["ANTHROPIC_DEFAULT_OPUS_MODEL"] = nil
+        return e
+    }
+
+    /// What points a Claude at the gateway: its address and key (never a provider key), and
+    /// `model` for every role. Shared by delegated runs and the ops bot's chats.
+    static func gatewayVariables(port: Int, gatewayKey: String, model: String, maxContext: Int?) -> [String: String] {
+        var e: [String: String] = [
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:\(port)",
+            "ANTHROPIC_AUTH_TOKEN": gatewayKey,
+            "ANTHROPIC_MODEL": model,
+            "ANTHROPIC_SMALL_FAST_MODEL": model,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            // Gateway models get MCP tools loaded up front: behind tool search they never saw them.
+            "ENABLE_TOOL_SEARCH": "false",
+        ]
         e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = maxContext.map(String.init)
         return e
+    }
+
+    /// A chat that runs on the gateway with a tier's models, as the delegate policy picks them
+    /// now (by day or at night, failing models last): the model and the environment to add.
+    /// Nil when the gateway is not answering or has no models or key; the caller then falls
+    /// back to the tier's Claude model. The gateway is not started here (that can take a minute).
+    public struct GatewayChat: Equatable, Sendable {
+        public let model: String
+        public let environment: [String: String]
+    }
+
+    public func gatewayChat(tier: Tier, at date: Date = Date()) -> GatewayChat? {
+        guard isAnswering(), let model = candidates(for: tier, at: date).first,
+            let key = (try? ensureGatewayKey())?[Self.gatewayKeyName], !key.isEmpty
+        else { return nil }
+        return GatewayChat(
+            model: model, environment: Self.gatewayVariables(port: Self.port, gatewayKey: key, model: model, maxContext: load().maxContextTokens))
     }
 
     /// The gateway's configuration. Only providers with a key are listed; keys appear only as
