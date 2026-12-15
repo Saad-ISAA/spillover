@@ -33,7 +33,10 @@ public struct SpilloverMcpTools {
 
     var service: AppService { AppService(env: env) }
     var frontEnd: FrontEndCommands { FrontEndCommands(service: service) }
-    var profiles: [Profile] { (try? service.allProfiles()) ?? [Profile.builtInDefault()] }
+    /// The accounts and the key that hides their ids. Fails rather than show ids unhidden.
+    func accountIds() throws -> Insights.AccountIds {
+        Insights.AccountIds(profiles: try service.allProfiles(), key: try Insights.AccountIds.key(home: env.home))
+    }
     /// Where Orca keeps its bots' folders.
     var botsRoot: URL { env.home.appendingPathComponent(".orca/bots", isDirectory: true) }
 
@@ -75,7 +78,7 @@ public struct SpilloverMcpTools {
             let explained = Resolver(env: env).explain(cwd: folder, record: false)
             let routes = (try? service.routes.routes()) ?? []
             let resolved = StateReport.resolved(explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository)
-            return Insights.here(folder: folder, resolved: resolved, report: frontEnd.state(now: now()), profiles: profiles, now: now())
+            return Insights.here(folder: folder, resolved: resolved, report: frontEnd.state(now: now()), ids: try accountIds(), now: now())
         }
     }
 
@@ -91,7 +94,7 @@ public struct SpilloverMcpTools {
             let summaries = try frontEnd.usage(days: days, now: now())
             let bots = Insights.botFolders(root: botsRoot, names: botNames())
             let resolver = Resolver(env: env)
-            return Insights.usage(summaries, days: days, profiles: profiles, bots: bots) { folder in
+            return Insights.usage(summaries, days: days, ids: try accountIds(), bots: bots) { folder in
                 switch resolver.explain(cwd: folder, record: false).resolution {
                 case .routed(let p, _): return p.id
                 case .unrouted: return Profile.defaultID
@@ -108,7 +111,7 @@ public struct SpilloverMcpTools {
             inputSchema: Self.schema()
         ) { raw in
             try McpArguments(raw).only([])
-            return Insights.forecast(frontEnd.state(now: now()), profiles: profiles, now: now())
+            return Insights.forecast(frontEnd.state(now: now()), ids: try accountIds(), now: now())
         }
     }
 
@@ -131,7 +134,7 @@ public struct SpilloverMcpTools {
             let moves = ConnectionMoveStore(env: env)
             return Insights.timeline(
                 launchLog: LaunchLog(env: env).tail(5000), stopped: frontEnd.state(now: now()).stoppedChats, orcaMoves: moves.all(),
-                since: since, limit: limit, profiles: profiles)
+                since: since, limit: limit, ids: try accountIds())
         }
     }
 
@@ -239,10 +242,10 @@ public struct SpilloverMcpTools {
             try args.only(["folder", "account"])
             let folder = try args.required("folder")
             guard folder.hasPrefix("/") else { throw McpServer.BadInput("folder must be an absolute path") }
-            let known = profiles
+            let ids = try accountIds()
             let given = try args.required("account")
-            let account = Insights.accountId(given, profiles: known)
-            let shown = { (id: String) in Insights.publicId(id, profiles: known) }
+            let account = ids.id(given: given)
+            let shown = { (id: String) in ids.shown(id) }
             let store = service.routes
             let key = McpLogins.key(folder)
             let before = (try store.routes()).first { McpLogins.key($0.folder) == key }?.profileId

@@ -147,7 +147,7 @@ An http server Spillover can sign in once moves into its MCP servers and still g
 | `moves_timeline` | moves between accounts, Herdr-to-Orca moves, limit stops, resumes and cap refusals, newest first (`limit`, `since`) |
 | `delegate_spend` | delegated calls and tokens, split into the day and night windows, per model |
 
-No answer carries chat text or titles, a full email address, a token, a key or an MCP server's entry. An account whose name is an email shows as `acct-<hash>` instead of its id.
+No answer carries chat text or titles, a full email address, a token, a key or an MCP server's entry. Account ids show as `acct-` and a keyed hash (the key is made once per install in `~/.spillover/mcp-server.key`), and tools that take an account accept that form.
 
 ```bash
 spillover mcp-server install            # every account's chats get the read-only server (--remove takes it out)

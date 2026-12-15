@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 
 /// What `spillover mcp-server` reports, built from the data the CLI's `--json` commands read:
 /// `StateReport.build` (accounts, limits, forecasts, stopped chats), `FrontEndCommands.usage`
@@ -16,27 +21,51 @@ public enum Insights {
         public let name: String
     }
 
-    public static func ref(_ id: String, profiles: [Profile]) -> AccountRef {
-        AccountRef(id: publicId(id, profiles: profiles), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
-    }
+    /// How the tools show account ids. Ids are made from account names, so an account named by its
+    /// email has an id that spells the email out. Every id but the default one is therefore shown
+    /// as `acct-` and 12 hex digits of an HMAC-SHA256 of the id under a random key kept for this
+    /// install (`~/.spillover/mcp-server.key`, mode 600): a reader without that key cannot test
+    /// guesses against it. Tools that take an account accept that form.
+    public struct AccountIds: Sendable {
+        public let profiles: [Profile]
+        let key: Data
 
-    /// An account id as the tools show it. Ids are made from the account's name, so an account
-    /// named by its email has an id that spells the email out: that one is shown as
-    /// `acct-<hash of the id>` instead (tools that take an account accept that form too).
-    public static func publicId(_ id: String, profiles: [Profile]) -> String {
-        let named = profiles.first { $0.id == id }?.displayName ?? ""
-        guard named.contains("@") || id.contains("@") else { return id }
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in id.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x100_0000_01b3
+        public init(profiles: [Profile], key: Data) {
+            self.profiles = profiles
+            self.key = key
         }
-        return "acct-" + String(String(hash, radix: 16).suffix(10))
-    }
 
-    /// The account id a tool was given: an id as `publicId` shows it, or the id itself.
-    public static func accountId(_ given: String, profiles: [Profile]) -> String {
-        profiles.first { publicId($0.id, profiles: profiles) == given }?.id ?? given
+        public func shown(_ id: String) -> String {
+            if id == Profile.defaultID { return id }
+            let mac = HMAC<SHA256>.authenticationCode(for: Data(id.utf8), using: SymmetricKey(data: key))
+            return "acct-" + mac.prefix(6).map { String(format: "%02x", $0) }.joined()
+        }
+
+        /// The account id a tool was given: an id as `shown` gives it, or the id itself.
+        public func id(given: String) -> String {
+            profiles.first { shown($0.id) == given }?.id ?? given
+        }
+
+        public func ref(_ id: String) -> AccountRef {
+            AccountRef(id: shown(id), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
+        }
+
+        public static func keyFile(home: URL) -> URL {
+            home.appendingPathComponent(".spillover/mcp-server.key")
+        }
+
+        /// This install's key, made on first use.
+        public static func key(home: URL) throws -> Data {
+            let file = keyFile(home: home)
+            if let data = try? Data(contentsOf: file), data.count >= 32 { return data }
+            var rng = SystemRandomNumberGenerator()
+            let data = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return data
+        }
     }
 
     /// One limit window: how much is used and left, when it resets, and where it is heading.
@@ -101,12 +130,12 @@ public enum Insights {
         public let accounts: [AccountLimits]
     }
 
-    public static func forecast(_ report: StateReport, profiles: [Profile], now: Date) -> Forecast {
+    public static func forecast(_ report: StateReport, ids: AccountIds, now: Date) -> Forecast {
         Forecast(
             method: forecastMethod,
             accounts: report.accounts.map { a in
                 AccountLimits(
-                    account: ref(a.id, profiles: profiles), isDefault: a.isDefault, capturedAt: a.usage?.capturedAt,
+                    account: ids.ref(a.id), isDefault: a.isDefault, capturedAt: a.usage?.capturedAt,
                     outOfRoom: a.usage?.outOfRoom ?? false, runningChats: a.running, windows: windows(a.usage, now: now))
             })
     }
@@ -136,14 +165,14 @@ public enum Insights {
         public let orca: Bool
     }
 
-    public static func here(folder: String, resolved r: StateReport.Resolved, report: StateReport, profiles: [Profile], now: Date) -> Here {
+    public static func here(folder: String, resolved r: StateReport.Resolved, report: StateReport, ids: AccountIds, now: Date) -> Here {
         let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
-        let limits = accountId.flatMap { id in forecast(report, profiles: profiles, now: now).accounts.first { $0.account.id == publicId(id, profiles: profiles) } }
+        let limits = accountId.flatMap { id in forecast(report, ids: ids, now: now).accounts.first { $0.account.id == ids.shown(id) } }
         let chats = report.sessions
             .filter { s in s.cwd.map { ChatMover.isInside($0, folder: folder, caseInsensitive: false) } ?? false }
-            .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { publicId($0, profiles: profiles) }, state: $0.state, orca: $0.orca != nil) }
+            .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { ids.shown($0) }, state: $0.state, orca: $0.orca != nil) }
         return Here(
-            folder: folder, kind: r.kind, account: accountId.map { ref($0, profiles: profiles) }, via: r.via, auto: r.auto,
+            folder: folder, kind: r.kind, account: accountId.map { ids.ref($0) }, via: r.via, auto: r.auto,
             message: r.message, limits: limits, chats: chats)
     }
 
@@ -220,11 +249,11 @@ public enum Insights {
     }
 
     public static func usage(
-        _ summaries: [UsageSummary], days: Int, profiles: [Profile], bots: [BotFolder], account: (String) -> String?
+        _ summaries: [UsageSummary], days: Int, ids: AccountIds, bots: [BotFolder], account: (String) -> String?
     ) -> Usage {
         let accounts = summaries.map { s in
             AccountUsage(
-                account: ref(s.profileId, profiles: profiles), tokens: s.total.total, inputTokens: s.total.input,
+                account: ids.ref(s.profileId), tokens: s.total.total, inputTokens: s.total.input,
                 outputTokens: s.total.output, messages: s.total.messages, costUSD: s.costUSD)
         }.sorted { $0.tokens > $1.tokens }
         let botRows = bots.map { b in
@@ -234,9 +263,9 @@ public enum Insights {
                     per[s.profileId, default: 0] += f.tokens
                 }
             }
-            let shares = per.map { Share(account: publicId($0.key, profiles: profiles), tokens: $0.value) }.sorted { ($0.tokens, $1.account) > ($1.tokens, $0.account) }
+            let shares = per.map { Share(account: ids.shown($0.key), tokens: $0.value) }.sorted { ($0.tokens, $1.account) > ($1.tokens, $0.account) }
             return BotUsage(
-                bot: b.name, folder: b.folder, account: account(b.folder).map { ref($0, profiles: profiles) },
+                bot: b.name, folder: b.folder, account: account(b.folder).map { ids.ref($0) },
                 tokens: shares.reduce(0) { $0 + $1.tokens }, byAccount: shares)
         }.sorted { ($0.tokens, $1.bot) > ($1.tokens, $0.bot) }
         return Usage(
@@ -274,7 +303,7 @@ public enum Insights {
 
     public static func timeline(
         launchLog: [String], stopped: [StateReport.StoppedChat], orcaMoves: [ConnectionMoveRecord], since: Date?, limit: Int,
-        profiles: [Profile] = []
+        ids: AccountIds
     ) -> Timeline {
         var events: [Event] = []
         for raw in launchLog {
@@ -300,7 +329,7 @@ public enum Insights {
                 Event(at: m.finishedAt ?? m.startedAt, kind: "moveToOrca", folder: m.folder, from: "herdr", to: "orca",
                     outcome: m.status.rawValue))
         }
-        let shown = { (id: String?) in id.map { publicId($0, profiles: profiles) } }
+        let shown = { (id: String?) in id.map { ids.shown($0) } }
         events = events.map { Event(at: $0.at, kind: $0.kind, folder: $0.folder, from: shown($0.from), to: shown($0.to), outcome: $0.outcome) }
         let kept = events.filter { since == nil || $0.at >= since! }
             .sorted { ($0.at, $0.kind) > ($1.at, $1.kind) }

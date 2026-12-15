@@ -130,6 +130,29 @@ final class McpServerTests: XCTestCase {
 
     // MARK: Read tools
 
+    func testAccountIdsAreHiddenUnderAKeyOfThisInstall() throws {
+        let box = try Sandbox()
+        let profiles = [Profile.builtInDefault()]
+        let key = try Insights.AccountIds.key(home: box.env.home)
+        XCTAssertEqual(key.count, 32)
+        let file = Insights.AccountIds.keyFile(home: box.env.home)
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+        XCTAssertEqual(try Insights.AccountIds.key(home: box.env.home), key, "the key is kept")
+
+        let ids = Insights.AccountIds(profiles: profiles, key: key)
+        // Every id but the default one is hidden, whether or not the account is known or named by email.
+        XCTAssertEqual(ids.shown(Profile.defaultID), Profile.defaultID)
+        for id in ["work", "jane-doe-example-com", "unknown-account"] {
+            let shown = ids.shown(id)
+            XCTAssertTrue(shown.hasPrefix("acct-") && shown.count == 17, shown)
+            XCTAssertFalse(shown.contains(id))
+        }
+        // Without this install's key the same id gives another value, so guesses can't be checked.
+        let other = Insights.AccountIds(profiles: profiles, key: Data(repeating: 7, count: 32))
+        XCTAssertNotEqual(other.shown("jane-doe-example-com"), ids.shown("jane-doe-example-com"))
+    }
+
     func testWhereAmINamesTheAccountMasksItsEmailAndSaysWhatIsLeft() async throws {
         let box = try Sandbox()
         let service = AppService(env: box.env)
@@ -144,7 +167,8 @@ final class McpServerTests: XCTestCase {
         XCTAssertEqual(work.id, "jane-doe-example-com")
         let shownId = try XCTUnwrap((here["account"] as? [String: Any])?["id"] as? String)
         XCTAssertTrue(shownId.hasPrefix("acct-"), shownId)
-        XCTAssertEqual(Insights.accountId(shownId, profiles: try service.allProfiles()), work.id)
+        let key = try Insights.AccountIds.key(home: box.env.home)
+        XCTAssertEqual(Insights.AccountIds(profiles: try service.allProfiles(), key: key).id(given: shownId), work.id)
         XCTAssertEqual((here["account"] as? [String: Any])?["name"] as? String, "j***@example.com")
         XCTAssertFalse(text.contains("jane.doe@"))
         XCTAssertFalse(text.contains("jane-doe"))
@@ -240,7 +264,8 @@ final class McpServerTests: XCTestCase {
         let events = try XCTUnwrap(all["events"] as? [[String: Any]])
         XCTAssertEqual(events.map { $0["kind"] as? String }, ["moveToOrca", "capRefused", "move"])
         XCTAssertEqual(events[2]["from"] as? String, "default")
-        XCTAssertEqual(events[2]["to"] as? String, "work")
+        let ids = Insights.AccountIds(profiles: [], key: try Insights.AccountIds.key(home: box.env.home))
+        XCTAssertEqual(events[2]["to"] as? String, ids.shown("work"))
         XCTAssertEqual(events[2]["folder"] as? String, "/p/one")
         XCTAssertEqual(all["more"] as? Bool, false)
 
