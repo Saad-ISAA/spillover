@@ -141,13 +141,13 @@ public struct LaunchPlanner {
             }
         }
         // An account that shares MCP servers gets them for chats (not for commands such as
-        // `claude auth status` or `claude edit-chrome-settings`), unless the launch already chooses
-        // its MCP configuration. One `--opt=value` token at the end (before a `--`), so it can
-        // neither take nor give up a neighbouring argument.
+        // `claude auth status` or `claude edit-chrome-settings`), unless the launch asks for its own
+        // servers alone (`--strict-mcp-config`). A launch that brings its own `--mcp-config` (Orca
+        // gives a bot its own tools that way) still gets them: Claude merges every config it is
+        // given. One `--opt=value` token at the end (before a `--`), so it can neither take nor
+        // give up a neighbouring argument.
         var extraArgs: [String] = []
-        if Self.isChat(claudeArgs, mode: request.mode),
-            !claudeArgs.contains(where: { $0.hasPrefix("--mcp-config") || $0 == "--strict-mcp-config" })
-        {
+        if Self.isChat(claudeArgs, mode: request.mode), !claudeArgs.contains("--strict-mcp-config") {
             // Shared plugins are turned on as they are in the account they come from.
             if ProfileSharing(env: env).syncPluginSwitches(for: target) { outcome += "+plugins" }
             if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target) {

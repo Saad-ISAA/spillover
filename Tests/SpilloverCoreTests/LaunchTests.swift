@@ -81,6 +81,44 @@ final class LaunchPlannerTests: XCTestCase {
         XCTAssertNil(sharing.sharedMcpConfig(for: .builtInDefault()))
     }
 
+    func testABotsOwnToolsFromOrcaKeepSpilloversServersToo() throws {
+        // Orca gives a bot its own tools as one more `--mcp-config=<file>` and puts the bot's
+        // token in the environment. Claude merges every config it is given, so the bot keeps
+        // Orca's file and its token, and still gets the servers Spillover shares.
+        let (box, env, _) = try setup()
+        let service = AppService(env: env)
+        let work = try service.profiles.create(displayName: "work")
+        let project = try box.mkdir("bot")
+        try service.assign(folder: project.path, to: work.id)
+        try box.write(".claude.json", #"{"mcpServers": {"tools": {"command": "x"}}}"#)
+        try ProfileSharing(env: env).share(ProfileSharing.mcpServers, from: .builtInDefault(), to: work)
+        let link = URL(fileURLWithPath: work.configDir!).appendingPathComponent(ProfileSharing.mcpServers)
+
+        let orcaFile = box.root.appendingPathComponent("orca-launch/mcp.json").path
+        var environment = env.processEnv
+        environment["ORCA_BOT_TOOLS_TOKEN"] = "test-token"
+        let args = ["--add-dir=/tmp/linked", "--mcp-config=\(orcaFile)", "--permission-mode", "default"]
+        let request = LaunchRequest(mode: .shellShim, cwd: project.path, args: args, environment: environment)
+        guard case .exec(let plan, _) = LaunchPlanner(env: env).plan(request) else { return XCTFail() }
+        XCTAssertEqual(plan.args, args)
+        XCTAssertEqual(plan.extraArgs, ["--mcp-config=\(link.path)"])
+        XCTAssertEqual(plan.fullArgs.filter { $0.hasPrefix("--mcp-config") }, ["--mcp-config=\(orcaFile)", "--mcp-config=\(link.path)"])
+        XCTAssertEqual(plan.environment["ORCA_BOT_TOOLS_TOKEN"], "test-token")
+
+        // The space-separated form is kept the same way.
+        let spaced = ["--mcp-config", orcaFile, "-p", "hi"]
+        guard case .exec(let other, _) = LaunchPlanner(env: env).plan(
+            LaunchRequest(mode: .shellShim, cwd: project.path, args: spaced, environment: environment))
+        else { return XCTFail() }
+        XCTAssertEqual(other.args, spaced)
+        XCTAssertEqual(other.extraArgs, ["--mcp-config=\(link.path)"])
+        // Only a launch that asks for its own servers alone keeps Spillover's out.
+        guard case .exec(let strict, _) = LaunchPlanner(env: env).plan(
+            LaunchRequest(mode: .shellShim, cwd: project.path, args: ["--strict-mcp-config"] + args, environment: environment))
+        else { return XCTFail() }
+        XCTAssertEqual(strict.extraArgs, [])
+    }
+
     func testTheEditorsClaudeBinaryIsRunNotPassedOn() throws {
         // Editors call the wrapper as `<launcher> <their Claude> <arguments>`. Passed on, the
         // binary's path read as a prompt and broke commands: `claude <path> edit-chrome-settings
