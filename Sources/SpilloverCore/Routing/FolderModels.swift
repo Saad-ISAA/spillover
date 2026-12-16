@@ -191,6 +191,8 @@ public struct FolderModels {
         public let fallback: String?
         /// All of it in one line.
         public let summary: String
+        /// The ops bot's folder (`OpsLimit`): the apps offer it no tier.
+        public let opsBot: Bool
     }
 
     public func report(for folder: String, at date: Date = Date()) -> Report {
@@ -202,7 +204,8 @@ public struct FolderModels {
         func report(model: String?, gateway: Bool = false, fallback: String? = nil, _ text: String) -> Report {
             Report(
                 setting: (choice?.model ?? .usual).id, setOn: choice?.folder, viaMainRepository: choice?.viaMainRepository ?? false,
-                model: model, gateway: gateway, fallback: fallback, summary: text)
+                model: model, gateway: gateway, fallback: fallback, summary: text,
+                opsBot: OpsLimit.applies(to: folder, env: env))
         }
         switch choice?.model ?? .usual {
         case .usual: return report(model: nil, "\(FolderModel.usual.title) (\(from))")
@@ -237,6 +240,12 @@ public struct FolderModels {
             .map { Option(id: $0.id, title: $0.title, warning: warning(for: $0)) }
     }
 
+    /// The choices a folder's menu offers: the ops bot's chats only use Spillover's tools, so its
+    /// folder is offered no tier.
+    public static func offered(_ choices: [Option], for report: Report) -> [Option] {
+        report.opsBot ? choices.filter { $0.warning == nil } : choices
+    }
+
     /// Said in plain words wherever a tier is chosen.
     public func warning(for model: FolderModel) -> String? {
         guard case .tier(let t) = model else { return nil }
@@ -246,6 +255,9 @@ public struct FolderModels {
             + (names.isEmpty ? "" : " (\(names.joined(separator: ", ")))")
             + " instead of Claude. \(d.fallbackModel(t).title) on the folder's account is used only while delegating is paused or the gateway does not answer."
     }
+
+    /// Why the ops bot's folder offers no tier, for the menu's tooltip.
+    public static let opsBotNote = "This is the ops bot: its chats can use only Spillover's tools, so no tier is offered."
 
     /// Said wherever the setting is changed.
     public static let runningChats = "Chats already open keep their model until they restart."

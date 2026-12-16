@@ -184,7 +184,8 @@ public struct Herdr {
 
     /// Live terminals (`hc ls --json`).
     public func terminals() throws -> [TerminalInfo] {
-        Self.parseTerminals(try run(["ls", "--json"], socket: nil))
+        guard let list = Self.parseTerminals(try run(["ls", "--json"], socket: nil)) else { throw Failure.failed("hc ls did not answer with a list") }
+        return list
     }
 
     /// One terminal (`hc get --json`), or nil when hc does not know it.
@@ -214,11 +215,12 @@ public struct Herdr {
         return Self.parseSnapshot(out)
     }
 
-    /// Pure rule (tested): `terminals` of `hc ls --json` (or a bare list).
-    static func parseTerminals(_ json: String) -> [TerminalInfo] {
+    /// Pure rule (tested): `terminals` of `hc ls --json` (or a bare list); nil when it
+    /// is neither.
+    static func parseTerminals(_ json: String) -> [TerminalInfo]? {
         let any = try? JSONSerialization.jsonObject(with: Data(json.utf8))
-        let list = (any as? [String: Any])?["terminals"] as? [[String: Any]] ?? any as? [[String: Any]] ?? []
-        return list.compactMap(terminalInfo)
+        let list = (any as? [String: Any])?["terminals"] as? [[String: Any]] ?? any as? [[String: Any]]
+        return list?.compactMap(terminalInfo)
     }
 
     static func terminalInfo(_ t: [String: Any]) -> TerminalInfo? {

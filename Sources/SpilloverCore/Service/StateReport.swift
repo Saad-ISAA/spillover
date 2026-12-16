@@ -285,7 +285,7 @@ public struct StateReport: Encodable, Sendable {
 
 extension StateReport {
     /// Reads the current state. `sessions` replaces the process table (demo homes).
-    public static func build(env: SBEnvironment, now: Date = Date(), sessions demo: [RunningSession]? = nil) -> StateReport {
+    public static func build(env: SBEnvironment, now: Date = Date(), sessions demo: [RunningSession]? = nil, also: [String] = []) -> StateReport {
         let service = AppService(env: env)
         let profiles = (try? service.allProfiles()) ?? [Profile.builtInDefault()]
         var routesProblem: String?
@@ -323,13 +323,13 @@ extension StateReport {
                 autoMovesAllowed: policy.organizationMoves.contains(p.id))
         }
 
-        // Folders the windows show: assigned ones, ones with a model set, recently opened ones, and ones with open chats.
+        // Folders the windows show: assigned ones, ones with a model set, recently opened ones, ones with open chats, and `also`.
         let resolver = Resolver(env: env)
         let windows = openWindows(assessed, resolver: resolver)
         let recent = RecentWorkspaces(env: env).folders(limit: 30).map(\.path)
         var paths: [String] = []
         let models = FolderModels(env: env)
-        for p in routes.map(\.folder) + models.all().map(\.folder) + windows.map(\.folder) + recent where !paths.contains(p) { paths.append(p) }
+        for p in routes.map(\.folder) + models.all().map(\.folder) + windows.map(\.folder) + recent + also where !paths.contains(p) { paths.append(p) }
         let folders = paths.map { path -> Folder in
             let key = PathNormalizer.normalize(path, caseInsensitive: env.caseInsensitivePaths)?.key
             let exact = routes.first { PathNormalizer.normalize($0.folder, caseInsensitive: env.caseInsensitivePaths)?.key == key }

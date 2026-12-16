@@ -68,7 +68,7 @@
         <div class="rule"></div>
         {@render step(2, "Log in to each account. A terminal window opens the official Claude login.", done2)}
         <div class="rule"></div>
-        {@render step(3, "Assign project folders to accounts", assigned, () => (app.section = "folders"), "Go to Folders")}
+        {@render step(3, "Assign project folders to accounts", assigned, () => (app.section = "folders"), "Go to Folders & bots")}
         <div class="rule"></div>
         {#if app.linux}
           {@render step(4, "Connect your terminals so claude follows your folders (an editor is optional)", app.routingConnected, () => (app.section = "setup"), "Go to Setup")}
@@ -184,7 +184,7 @@
       <div class="col" style="gap:8px;min-width:0;flex:1">
         <span class="t-meta-strong c-muted">Folders</span>
         {#if !a.folders.length}
-          <span class="t-body c-muted">{a.isDefault ? "Every folder without an assignment." : "None yet. Assign one under Folders."}</span>
+          <span class="t-body c-muted">{a.isDefault ? "Every folder without an assignment." : "None yet. Assign one under Folders & bots."}</span>
         {/if}
         {#each a.folders as f (f)}
           <div class="row" style="gap:6px">

@@ -2,8 +2,10 @@
   import { app } from "../lib/app.svelte";
   import { fmt, windowOf } from "../lib/fmt";
   import { listedFolders } from "../lib/folderModel";
-  import type { Resolution, RunsOn } from "../lib/types";
+  import type { ConnectionTool, Resolution, RunsOn } from "../lib/types";
   import Page from "../components/Page.svelte";
+  import Tabs from "../components/Tabs.svelte";
+  import FolderTab from "./FolderTab.svelte";
   import Monogram from "../components/Monogram.svelte";
   import MeterBar from "../components/MeterBar.svelte";
   import Notice from "../components/Notice.svelte";
@@ -15,6 +17,8 @@
   import McpFolderMenu from "../components/McpFolderMenu.svelte";
   import AssignFolderMenu from "../components/AssignFolderMenu.svelte";
   import Dropdown, { action, divider, type DropdownItem } from "../components/Dropdown.svelte";
+
+  const tab = $derived(app.tab("folders", "folders") as "folders" | ConnectionTool);
 
   let probePath = $state("");
   let probe = $state<Resolution | undefined>(undefined);
@@ -47,84 +51,94 @@
   }
 </script>
 
-<Page title="Folders" subtitle="A folder's account and model also apply to everything inside it.">
-  {#snippet actions()}<AssignFolderMenu bordered />{/snippet}
+<Page title="Folders & bots" subtitle="A folder's account and model also apply to everything inside it.">
+  {#snippet actions()}
+    {#if tab === "folders"}<AssignFolderMenu bordered />
+    {:else}<button class="btn-quiet" disabled={app.folderTabs[tab].waiting} onclick={() => void app.askFolderTab(tab)}>Refresh</button>{/if}
+  {/snippet}
 
-  <div class="row" style="gap:8px">
-    <span class="t-body c-muted">Folders without an assignment use</span>
-    <Dropdown title={unassignedName} look="chip" help="Applies to every folder you have not assigned" items={() => {
-      const items: DropdownItem[] = [
-        action(`Your normal login (${app.defaultName})`, () => app.setUnassigned(undefined), !unassigned),
-        action("Auto (most room)", () => app.setUnassigned("auto"), unassigned === "auto"),
-        divider,
-      ];
-      for (const a of app.accounts.filter((x) => !x.isDefault)) items.push(action(a.name, () => app.setUnassigned(a.id), unassigned === a.id));
-      return items;
-    }} />
-  </div>
+  <Tabs label="Folders & bots" value={tab} onchange={(v) => (app.tabs.folders = v)}
+    options={[{ value: "folders", title: "Folders" }, { value: "orca", title: "Orca bots" }, { value: "herdr", title: "Herdr spaces" }]} />
 
-  {#if app.state?.routesProblem}
-    <Notice icon="refused" tone="negative" text="Folder assignments cannot be read: {app.state.routesProblem} Claude refuses to start in any folder until this is fixed, so no session silently uses the wrong account.">
-      {#snippet action()}<button class="btn-link" onclick={() => (app.section = "health")}>Health</button>{/snippet}
-    </Notice>
-  {/if}
-
-  {#if app.state?.folderModelsProblem}
-    <Notice icon="refused" tone="negative" text="The folders' models cannot be read: {app.state.folderModelsProblem}. Every folder runs Claude as usual until folder-models.json is fixed or removed." />
-  {/if}
-
-  <div class="col" style="gap:8px">
-    <SectionHeader title="Assigned" large>
-      {#snippet trailing()}<span class="t-meta c-faint">{fmt.plural(assigned.length, "folder")}</span>{/snippet}
-    </SectionHeader>
-    {#if !assigned.length}
-      <div class="dashed t-body c-muted">Nothing assigned yet. Every folder uses the choice above.</div>
-    {/if}
-    <div class="col">
-      {#each assigned as f, i (f.path)}
-        {#if i > 0}<div class="rule"></div>{/if}
-        {@render folderRow(f.path, f.assigned)}
-      {/each}
+  {#if tab !== "folders"}
+    {#key tab}<FolderTab tool={tab} />{/key}
+  {:else}
+    <div class="row" style="gap:8px">
+      <span class="t-body c-muted">Folders without an assignment use</span>
+      <Dropdown title={unassignedName} look="chip" help="Applies to every folder you have not assigned" items={() => {
+        const items: DropdownItem[] = [
+          action(`Your normal login (${app.defaultName})`, () => app.setUnassigned(undefined), !unassigned),
+          action("Auto (most room)", () => app.setUnassigned("auto"), unassigned === "auto"),
+          divider,
+        ];
+        for (const a of app.accounts.filter((x) => !x.isDefault)) items.push(action(a.name, () => app.setUnassigned(a.id), unassigned === a.id));
+        return items;
+      }} />
     </div>
-  </div>
 
-  {#if recent.length}
+    {#if app.state?.routesProblem}
+      <Notice icon="refused" tone="negative" text="Folder assignments cannot be read: {app.state.routesProblem} Claude refuses to start in any folder until this is fixed, so no session silently uses the wrong account.">
+        {#snippet action()}<button class="btn-link" onclick={() => (app.section = "health")}>Health</button>{/snippet}
+      </Notice>
+    {/if}
+
+    {#if app.state?.folderModelsProblem}
+      <Notice icon="refused" tone="negative" text="The folders' models cannot be read: {app.state.folderModelsProblem}. Every folder runs Claude as usual until folder-models.json is fixed or removed." />
+    {/if}
+
     <div class="col" style="gap:8px">
-      <SectionHeader title="Recently opened in VS Code" large />
+      <SectionHeader title="Assigned" large>
+        {#snippet trailing()}<span class="t-meta c-faint">{fmt.plural(assigned.length, "folder")}</span>{/snippet}
+      </SectionHeader>
+      {#if !assigned.length}
+        <div class="dashed t-body c-muted">Nothing assigned yet. Every folder uses the choice above.</div>
+      {/if}
       <div class="col">
-        {#each recent as f, i (f.path)}
+        {#each assigned as f, i (f.path)}
           {#if i > 0}<div class="rule"></div>{/if}
-          {@render folderRow(f.path, false)}
+          {@render folderRow(f.path, f.assigned)}
         {/each}
       </div>
     </div>
-  {/if}
 
-  <div class="panel" style="padding:20px">
-    <span class="t-section">Which account will Claude use here?</span>
-    <div class="row" style="gap:8px">
-      <input class="field" style="flex:1" placeholder="Folder path" bind:value={probePath} />
-      <button class="btn-quiet" onclick={async () => { const p = await app.chooseFolder(); if (p) probePath = p; }}>Choose…</button>
-    </div>
-    {#if probePath && probe}
-      {@const r = probe.resolution}
-      {#if r.kind === "unrouted"}
-        <Notice icon="person" tone="neutral" text="No assignment: your normal login ({app.defaultName})." />
-      {:else if r.kind === "routed"}
-        <Notice icon="success" tone="positive" text="{app.account(r.profileId)?.name ?? r.profileId}, via {fmt.shortFolder(r.via ?? '')}." />
-      {:else}
-        <Notice icon="failure" tone="negative" text="Claude would refuse to start: {r.message}" />
-      {/if}
-      {#if probeRunsOn}
-        <div class="row" style="gap:8px">
-          <FolderModelMenu folder={probePath.trim()} runsOn={probeRunsOn} onchange={() => readRunsOn(probePath.trim())} />
-          <span class="t-meta c-muted">{probeRunsOn.summary}</span>
+    {#if recent.length}
+      <div class="col" style="gap:8px">
+        <SectionHeader title="Recently opened in VS Code" large />
+        <div class="col">
+          {#each recent as f, i (f.path)}
+            {#if i > 0}<div class="rule"></div>{/if}
+            {@render folderRow(f.path, false)}
+          {/each}
         </div>
-      {/if}
+      </div>
     {/if}
-  </div>
 
-  <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open move to it after their current reply. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: chats already open keep theirs until they restart. A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.</span>
+    <div class="panel" style="padding:20px">
+      <span class="t-section">Which account will Claude use here?</span>
+      <div class="row" style="gap:8px">
+        <input class="field" style="flex:1" placeholder="Folder path" bind:value={probePath} />
+        <button class="btn-quiet" onclick={async () => { const p = await app.chooseFolder(); if (p) probePath = p; }}>Choose…</button>
+      </div>
+      {#if probePath && probe}
+        {@const r = probe.resolution}
+        {#if r.kind === "unrouted"}
+          <Notice icon="person" tone="neutral" text="No assignment: your normal login ({app.defaultName})." />
+        {:else if r.kind === "routed"}
+          <Notice icon="success" tone="positive" text="{app.account(r.profileId)?.name ?? r.profileId}, via {fmt.shortFolder(r.via ?? '')}." />
+        {:else}
+          <Notice icon="failure" tone="negative" text="Claude would refuse to start: {r.message}" />
+        {/if}
+        {#if probeRunsOn}
+          <div class="row" style="gap:8px">
+            <FolderModelMenu folder={probePath.trim()} runsOn={probeRunsOn} onchange={() => readRunsOn(probePath.trim())} />
+            <span class="t-meta c-muted">{probeRunsOn.summary}</span>
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open move to it after their current reply. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: chats already open keep theirs until they restart. A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.</span>
+  {/if}
 </Page>
 
 {#snippet folderRow(path: string, isAssigned: boolean)}

@@ -1,7 +1,7 @@
 <script lang="ts">
   // What a folder's chats run on. A tier sends them to other providers, so it is asked about first.
   import { app } from "../lib/app.svelte";
-  import { modelChecked, modelLabel } from "../lib/folderModel";
+  import { modelChecked, modelHelp, modelLabel, offeredModels } from "../lib/folderModel";
   import type { FolderModelChoice, RunsOn } from "../lib/types";
   import Dropdown, { action, divider, type DropdownItem } from "./Dropdown.svelte";
   import Modal from "./Modal.svelte";
@@ -19,9 +19,9 @@
 </script>
 
 {#if runsOn && choices.length}
-  <Dropdown title={modelLabel(runsOn, choices)} look="chip" help="{runsOn.summary}. Applies to this folder and the folders below it." items={() => {
+  <Dropdown title={modelLabel(runsOn, choices)} look="chip" help={modelHelp(runsOn)} items={() => {
     const items: DropdownItem[] = [];
-    for (const c of choices) {
+    for (const c of offeredModels(choices, runsOn)) {
       if (c.warning && !items.includes(divider)) items.push(divider);
       items.push(action(c.warning ? `${c.title} (other providers)…` : c.title, () => (c.warning ? (asking = c) : void set(c.id)), modelChecked(runsOn, folder, c.id)));
     }

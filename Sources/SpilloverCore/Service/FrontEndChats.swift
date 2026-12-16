@@ -369,7 +369,7 @@ extension FrontEndCommands {
         guard let target = chat.targetProfileId else {
             return PrepareReport(
                 conversationId: id, targetProfileId: "", outcome: "failed",
-                message: "Its folder's account cannot be used right now (see Folders).")
+                message: "Its folder's account cannot be used right now (see Folders & bots).")
         }
         let log = LimitResumeLog(env: env)
         do {

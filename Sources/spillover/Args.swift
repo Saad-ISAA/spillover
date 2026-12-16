@@ -8,7 +8,7 @@ struct Args {
 
     /// Options that take a value; everything else starting with `--` is a boolean flag.
     static let valued: Set<String> = [
-        "editor", "from", "days", "file", "profile", "as", "on", "off", "only", "models", "preset", "night", "window", "since", "claude", "name", "kind", "server", "from-server", "template", "model", "share", "folder", "hc", "socket", "data", "cli", "bot", "tier",
+        "editor", "from", "days", "file", "profile", "as", "on", "off", "only", "models", "preset", "night", "window", "since", "claude", "name", "kind", "server", "from-server", "template", "model", "share", "folder", "hc", "socket", "data", "cli", "bot", "tier", "tab",
     ]
 
     init(_ raw: [String]) {

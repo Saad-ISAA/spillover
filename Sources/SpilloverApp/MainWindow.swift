@@ -10,7 +10,7 @@ enum MainSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: return "Overview"
         case .accounts: return "Accounts"
-        case .folders: return "Folders"
+        case .folders: return "Folders & bots"
         case .sessions: return "Sessions"
         case .usage: return "Usage"
         case .mcp: return "MCP servers"
@@ -43,6 +43,22 @@ enum UsageTab: String, CaseIterable, Hashable {
     case claude, delegated
 
     var title: String { self == .claude ? "Claude" : "Delegated" }
+}
+
+/// The tabs of "Folders & bots".
+enum FoldersTab: String, CaseIterable, Hashable {
+    case folders, orca, herdr
+
+    var title: String {
+        switch self {
+        case .folders: return "Folders"
+        case .orca: return "Orca bots"
+        case .herdr: return "Herdr spaces"
+        }
+    }
+
+    /// The tool whose bots or spaces it shows.
+    var tool: ConnectionReport.Tool? { ConnectionReport.Tool(rawValue: rawValue) }
 }
 
 /// The Delegates page's tabs.

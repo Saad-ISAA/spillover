@@ -103,6 +103,8 @@ a window that runs out (the earlier, the higher).
 
 ### Folders
 
+`spillover state --json <folder> …` adds these folders to the list, whatever is set on them.
+
 | Key | Meaning |
 | --- | --- |
 | `path` | The folder. |
@@ -110,7 +112,7 @@ a window that runs out (the earlier, the higher).
 | `assigned`, `recent` | Whether it is assigned itself, and whether an editor opened it recently. |
 | `resolution` | How Claude started here would be routed (below). |
 | `openIn` | Editors with this folder open now (`code`, `cursor`, ...). |
-| `runsOn` | What a chat started here runs on: `setting` (`usual`, `haiku`, `sonnet`, `opus`, `tier:quick`, `tier:standard`, `tier:heavy`), `setOn` (the folder it is set on, absent when nothing is set), `viaMainRepository`, `model` (what a chat started now gets, absent when Claude picks it), `gateway`, `fallback` (a tier's Claude model) and `summary`, all of it in one line. |
+| `runsOn` | What a chat started here runs on: `setting` (`usual`, `haiku`, `sonnet`, `opus`, `tier:quick`, `tier:standard`, `tier:heavy`), `setOn` (the folder it is set on, absent when nothing is set), `viaMainRepository`, `model` (what a chat started now gets, absent when Claude picks it), `gateway`, `fallback` (a tier's Claude model) and `summary`, all of it in one line. `opsBot` marks the ops bot's folder, which the apps offer no tier. |
 
 A resolution has `kind`: `unrouted` (the Default account, untouched), `routed` (with
 `profileId`, `via` = the assigned folder that matched, `auto` when the account was chosen by

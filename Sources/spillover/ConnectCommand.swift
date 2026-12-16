@@ -12,7 +12,7 @@ extension Commands {
         do {
             code = try await ConnectCommand.run(
                 verb: args.positional(1), target: args.positional(2), options: options, reset: args.flag("reset"),
-                check: args.flag("check"), force: args.flag("force"), json: args.flag("json"),
+                check: args.flag("check"), force: args.flag("force"), json: args.flag("json"), tab: args.option("tab") ?? (args.flag("tab") ? "" : nil),
                 connections: Connections(env: env), mover: { ChatToOrca(env: env) }, moves: ConnectionMoveStore(env: env),
                 home: env.home.path, line: { Out.line($0) })
         } catch let error as ConnectCommand.UsageError {

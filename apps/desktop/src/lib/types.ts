@@ -98,6 +98,8 @@ export interface RunsOn {
   gateway: boolean;
   fallback?: string;
   summary: string;
+  /** The ops bot's folder: it is offered no tier. */
+  opsBot?: boolean;
 }
 
 /** One thing a folder can be set to; a `warning` is accepted first (`--yes`). */
@@ -268,7 +270,7 @@ export interface McpLoginsState {
   servers: McpLogin[];
   /** Servers in the accounts' settings that could move in, for every account. */
   candidates: McpCandidate[];
-  /** Each folder on the Folders page and the servers it gets. */
+  /** Each folder on the Folders tab and the servers it gets. */
   folders: McpFolder[];
   /** Folder-only servers of the normal setup, which other accounts never get (older cores leave it out). */
   local?: McpLocalServer[];
@@ -632,6 +634,22 @@ export interface ConnectionReport {
   spaces: ConnectionSpace[];
   bots: ConnectionBot[];
 }
+
+/** `spillover connect herdr|orca --tab on|off --json`: a tab of "Folders & bots". */
+export interface FolderTab {
+  tool: ConnectionTool;
+  setUp: boolean;
+  reason?: string;
+  /** Missing when only asked whether it is set up. */
+  groups?: FolderTabGroup[];
+}
+
+/** Rows of one computer: no title for this one. */
+export interface FolderTabGroup { title?: string; note?: string; rows: FolderTabRow[] }
+
+/** `folder`: the one its account and model are set on; without it the row is the name only, and
+ *  `note` may say why. */
+export interface FolderTabRow { name: string; folder?: string; note?: string }
 
 /** `spillover connect move <terminal> --json` (and `connect moves --json`, a list of these). */
 export interface ConnectionMoveRecord {

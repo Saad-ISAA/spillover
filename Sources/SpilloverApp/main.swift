@@ -157,6 +157,7 @@ struct MenuBarLabel: View {
                     if path.count > 1 {
                         if let tab = UsageTab(rawValue: path[1]) { model.usageTab = tab }
                         if let tab = DelegatesTab(rawValue: path[1]) { model.delegatesTab = tab }
+                        if let tab = FoldersTab(rawValue: path[1]) { model.foldersTab = tab }
                     }
                     // main:usage/claude/<account id> picks one account.
                     if path.count > 2 { model.usageScope = path[2] }

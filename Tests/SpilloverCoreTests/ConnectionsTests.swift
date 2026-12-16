@@ -797,12 +797,12 @@ final class ConnectionsTests: XCTestCase {
             Herdr.Snapshot(name: "app-docs", labels: ["herdr.space": "app"], keep: true, claudeOptions: ["--model", "sonnet"]))
     }
 
-    func testHerdrTerminalParsing() {
-        let list = Herdr.parseTerminals(#"""
+    func testHerdrTerminalParsing() throws {
+        let list = try XCTUnwrap(Herdr.parseTerminals(#"""
             {"terminals":[{"address":"t1","state":"running","cwd":"/a","labels":{"herdr.space":"s","herdr.tab":"tab","where":"S / 1 · Docs"},
               "foreground":{"argv":["/x/claude","--session-id","11111111-2222-4333-8444-555555555555"],"cwd":"/a/b","pid":7},"status":{"state":"done"}},
              {"id":"t2","argv":["bash"]},{"state":"running"}]}
-            """#)
+            """#))
         XCTAssertEqual(list.count, 2)
         XCTAssertEqual(list[0].cwd, "/a/b")
         XCTAssertEqual(list[0].title, "Docs")
@@ -811,6 +811,6 @@ final class ConnectionsTests: XCTestCase {
         XCTAssertEqual(list[0].pid, 7)
         XCTAssertEqual(list[1].title, "t2")
         XCTAssertFalse(list[1].isClaude)
-        XCTAssertTrue(Herdr.parseTerminals("not json").isEmpty)
+        XCTAssertNil(Herdr.parseTerminals("not json"))
     }
 }

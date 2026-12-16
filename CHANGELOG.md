@@ -9,8 +9,14 @@
   plugin's settings (`user@host`), read over SSH, because Orca doesn't tell plugins where a
   workspace is. It always names the computer its numbers are from, and never shows one in place of
   the other. It reads through an Orca terminal that closes after each check, and changes nothing.
+- *Folders* is now *Folders & bots*, with three tabs: your folders as before, *Orca bots* and
+  *Herdr spaces*. The two new tabs are off until you turn them on; each then lists its bots or
+  spaces with the account and model of the folder they run in, which you can change there. A bot
+  or space whose folder is not certain shows its name only, and so do bots on another computer,
+  whose settings are on that computer. Orca and Herdr are asked only when you open their tab, turn
+  it on or press Refresh. The ops bot's folder is no longer offered a delegate tier in the apps.
 - Setup's Connections is one line for Herdr and one for Orca. The lists of workspaces, folders and
-  bots are gone: accounts are set in Folders. Paths show only when something is not reachable or
+  bots are gone: accounts are set in Folders & bots. Paths show only when something is not reachable or
   while you change them, and Herdr chats that can move to Orca are in a list you open.
 - Fixed on macOS: Setup's Connections said Orca was not reachable while Orca was open. Orca.app's
   own command is named `orca`, and only `orca-ide` was looked for.

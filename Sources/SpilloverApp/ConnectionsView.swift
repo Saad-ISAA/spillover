@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Setup's Connections: whether Spillover reaches Herdr and Orca, on one line each. Where it looks
 /// shows only when that fails or is being changed. A Herdr chat can be moved into Orca from here;
-/// folders and their accounts are in Folders. Everything goes through `Connections` and `ChatToOrca`.
+/// folders and their accounts are in Folders & bots. Everything goes through `Connections` and `ChatToOrca`.
 struct ConnectionsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

@@ -103,7 +103,8 @@ let help = """
       spillover doctor [--no-keychain] [--json]  Health checks (read-only)
       spillover log [N]                       Recent launch decisions
       spillover open <folder> [--editor code] Open a folder in an editor
-      spillover state --json                  Everything the desktop app shows, as JSON
+      spillover state --json [<folder> …]     Everything the desktop app shows, as JSON (with these
+                                              folders besides the ones it always lists)
       spillover chats move <pid> [--auto] [--confirmed] --json
                                               Move a chat to its folder's account after its turn
                                               (--confirmed: into an organization account)
@@ -122,6 +123,9 @@ let help = """
                                               by itself unless given), then check it (read-only) and
                                               list its spaces, chats and bots with their accounts;
                                               --check only checks
+      spillover connect herdr|orca --tab on|off [--json]
+                                              What its tab in Folders & bots shows: on lists the
+                                              spaces or bots, off only says whether it answers
       spillover connect move <herdr-terminal> [--force] [--json]
                                               Move an idle Herdr chat into Orca (same conversation
                                               and folder); put back if any step fails

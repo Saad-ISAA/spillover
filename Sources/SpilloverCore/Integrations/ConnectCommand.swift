@@ -7,6 +7,8 @@ import Foundation
 ///   `--cli`; an empty value or `--reset` goes back to finding it), then checks it and lists what
 ///   it holds, with each folder's account. Exits 1 when it is not reachable.
 /// - `connect herdr|orca --check`: only checks and lists; nothing is saved.
+/// - `connect herdr|orca --tab on|off`: what that tab of "Folders & bots" shows, with one command:
+///   `off` only whether the tool answers, `on` its spaces or bots. Exits 1 when it is not set up.
 /// - `connect move <herdr-terminal> [--force]`: moves that Herdr chat into Orca. Exits 0 when it
 ///   moved, 3 when the chat is busy (run again with --force), 4 when refused (nothing changed),
 ///   1 when it failed and was put back.
@@ -19,6 +21,7 @@ public enum ConnectCommand {
     public static let usage = """
         usage: spillover connect herdr [--hc <path>] [--socket <path>] [--reset] [--check] [--json]
                spillover connect orca [--data <folder>] [--profile <id>] [--cli <path>] [--reset] [--check] [--json]
+               spillover connect herdr|orca --tab on|off [--json]
                spillover connect move <herdr-terminal> [--force] [--json]
                spillover connect moves [--json]
         """
@@ -27,7 +30,7 @@ public enum ConnectCommand {
     public static let choices: [ConnectionReport.Tool: [String]] = [.herdr: ["hc", "socket"], .orca: ["data", "profile", "cli"]]
 
     public static func run(
-        verb: String?, target: String?, options: [String: String], reset: Bool, check: Bool, force: Bool, json: Bool,
+        verb: String?, target: String?, options: [String: String], reset: Bool, check: Bool, force: Bool, json: Bool, tab: String? = nil,
         connections: Connections, mover: () -> ChatToOrca, moves: ConnectionMoveStore, home: String,
         line: (String) -> Void
     ) async throws -> Int32 {
@@ -35,6 +38,12 @@ public enum ConnectCommand {
         switch verb {
         case "herdr", "orca":
             let tool = ConnectionReport.Tool(rawValue: verb!)!
+            if let tab {
+                guard tab == "on" || tab == "off", options.isEmpty, !reset, !check else { throw UsageError(text: usage) }
+                let answer = connections.tab(tool, on: tab == "on")
+                if json { try line(encode(answer)) } else { describe(answer, tilde: tilde, line: line) }
+                return answer.setUp ? 0 : 1
+            }
             let given = options.filter { (choices[tool] ?? []).contains($0.key) }
             if check {
                 guard given.isEmpty, !reset else { throw UsageError(text: "--check only reads: leave out the choices to save.\n" + usage) }
@@ -75,6 +84,15 @@ public enum ConnectCommand {
             return 0
         default:
             throw UsageError(text: usage)
+        }
+    }
+
+    static func describe(_ tab: FolderTab, tilde: (String) -> String, line: (String) -> Void) {
+        guard tab.setUp else { return line(tab.reason ?? "Not set up.") }
+        guard let groups = tab.groups else { return line("Set up.") }
+        for group in groups {
+            if let title = group.title { line("\(title). \(group.note ?? "")") }
+            for row in group.rows { line("  \(row.name)\(row.folder.map { "  \(tilde($0))" } ?? "")") }
         }
     }
 

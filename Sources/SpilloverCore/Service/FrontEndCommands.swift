@@ -28,11 +28,12 @@ public struct FrontEndCommands {
 
     // MARK: state
 
-    public func state(now: Date = Date()) -> StateReport {
+    /// `also`: folders to report on besides the ones the windows always show (a bot's, a space's).
+    public func state(now: Date = Date(), also: [String] = []) -> StateReport {
         var env = self.env
         // Demo homes live in a temporary folder; their made-up chats are chats, not helpers.
         if DemoSessionsFile.isActive(env) { env.temporaryFolders = [] }
-        return StateReport.build(env: env, now: now, sessions: DemoSessionsFile.load(env))
+        return StateReport.build(env: env, now: now, sessions: DemoSessionsFile.load(env), also: also.filter { $0.hasPrefix("/") })
     }
 
     // MARK: usage

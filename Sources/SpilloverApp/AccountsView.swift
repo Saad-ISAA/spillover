@@ -53,7 +53,7 @@ private struct GettingStarted: View {
                 step(2, "Log in to each account. A Terminal window opens the official Claude login.", done: done2) { EmptyView() }
                 Rule()
                 step(3, "Assign project folders to accounts", done: !model.routes.isEmpty) {
-                    Button("Go to Folders") { model.selectedSection = .folders }.buttonStyle(QuietButtonStyle())
+                    Button("Go to Folders & bots") { model.selectedSection = .folders }.buttonStyle(QuietButtonStyle())
                 }
                 Rule()
                 step(4, "Connect VS Code so its Claude panel follows your folders", done: model.vscodeConnected) {
@@ -149,7 +149,7 @@ private struct AccountCard: View {
                     Text("Folders").font(TypeScale.metaStrong).foregroundStyle(Ink.muted)
                     let folders = model.folders(for: profile)
                     if folders.isEmpty {
-                        Text(profile.isDefault ? "Every folder without an assignment." : "None yet. Assign one under Folders.")
+                        Text(profile.isDefault ? "Every folder without an assignment." : "None yet. Assign one under Folders & bots.")
                             .font(TypeScale.body)
                             .foregroundStyle(Ink.muted)
                     }

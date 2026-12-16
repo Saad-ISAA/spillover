@@ -285,6 +285,13 @@ public struct Orca: Sendable {
         public let specialty: String?
         public let paused: Bool
         public let chats: Int
+        /// The other computer it lives on; nil: this one.
+        public var server: Server? = nil
+    }
+
+    public struct Server: Equatable, Sendable, Codable {
+        /// Nil when Orca named it in no way Spillover can read.
+        public let name: String?
     }
 
     /// Orca's version: what its runtime reports, else `orca-ide --version`.
@@ -346,22 +353,48 @@ public struct Orca: Sendable {
     }
 
     public func bots() throws -> [Bot] {
-        Self.parseBots(try run(["bot", "list", "--json"]))
+        guard let list = Self.parseBots(try run(["bot", "list", "--json"])) else { throw Failure.failed("bot list did not answer with a list") }
+        return list
     }
 
-    /// Pure rule (tested): `result.bots`; only names, agent, purpose, paused and the chat count.
-    static func parseBots(_ json: String) -> [Bot] {
+    /// This computer's bot folders by bot id: `~/.orca/bots/<folder>/bot.json` carries the `id`. More
+    /// than one folder for an id means none of them is certain.
+    func botFolders() -> [String: [String]] {
+        let root = env.home.appendingPathComponent(".orca/bots", isDirectory: true)
+        var out: [String: [String]] = [:]
+        for name in ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).sorted() {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("bot.json")),
+                let bot = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let id = bot["id"] as? String, !id.isEmpty,
+                let path = PathNormalizer.normalize(folder.path, caseInsensitive: env.caseInsensitivePaths)
+            else { continue }
+            out[id, default: []].append(path.display)
+        }
+        return out
+    }
+
+    /// Pure rule (tested): `result.bots`; only names, agent, purpose, paused, the chat count and
+    /// the computer. Without `server` (or null) a bot is this computer's; with anything else there
+    /// it is another's. Nil when there is no list.
+    static func parseBots(_ json: String) -> [Bot]? {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
             let result = obj["result"] as? [String: Any], let list = result["bots"] as? [[String: Any]]
-        else { return [] }
+        else { return nil }
         return list.compactMap { b in
             guard let id = b["id"] as? String else { return nil }
             return Bot(
                 id: id, name: b["name"] as? String ?? id, agent: b["agent"] as? String ?? "",
                 specialty: (b["specialty"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 paused: b["paused"] as? Bool ?? false,
-                chats: ((b["chats"] as? [String: Any])?["count"] as? NSNumber)?.intValue ?? 0)
+                chats: ((b["chats"] as? [String: Any])?["count"] as? NSNumber)?.intValue ?? 0,
+                server: server(b["server"]))
         }
+    }
+
+    private static func server(_ value: Any?) -> Server? {
+        guard let value, !(value is NSNull) else { return nil }
+        let name = ((value as? [String: Any])?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Server(name: name.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     // MARK: Which bot

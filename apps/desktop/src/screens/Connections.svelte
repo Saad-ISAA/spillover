@@ -1,7 +1,7 @@
 <script lang="ts">
   // Setup's Connections: whether Spillover reaches Herdr and Orca, on one line each. Where it
   // looks shows only when that fails or is being changed. A Herdr chat can be moved into Orca from
-  // here; folders and their accounts are in Folders.
+  // here; folders and their accounts are in Folders & bots.
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
   import { CONNECTION_FIELDS, movableChats, reportSummary, settingNote } from "../lib/connections";

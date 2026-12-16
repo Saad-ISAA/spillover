@@ -4,87 +4,132 @@ import SpilloverCore
 struct FoldersView: View {
     @EnvironmentObject var model: AppModel
     @State private var probePath = ""
+    @State private var tabs: [ConnectionReport.Tool: FolderTabState] = [:]
+    /// Off until the person turns a tab on.
+    @AppStorage("orcaTabOn") private var orcaOn = false
+    @AppStorage("herdrTabOn") private var herdrOn = false
 
     var body: some View {
         Page(
-            title: "Folders",
+            title: "Folders & bots",
             subtitle: "A folder's account and model also apply to everything inside it."
         ) {
-            AssignFolderMenu(bordered: true)
+            if let tool = model.foldersTab.tool {
+                Button("Refresh") { ask(tool) }.buttonStyle(QuietButtonStyle()).disabled(tabs[tool]?.waiting ?? false)
+            } else {
+                AssignFolderMenu(bordered: true)
+            }
         } content: {
             Color.clear.frame(height: 0).onAppear { model.refreshMcpLogins() }
-            HStack(spacing: 8) {
-                Text("Folders without an assignment use").font(TypeScale.body).foregroundStyle(Ink.muted)
-                UnassignedMenu()
-                Spacer()
+            PageTabs(options: FoldersTab.allCases.map { ($0, $0.title) }, selection: $model.foldersTab)
+            if let tool = model.foldersTab.tool {
+                FolderTabView(tool: tool, state: state(tool), on: isOn(tool), ask: { ask(tool) }).id(tool)
+            } else {
+                foldersTab
             }
-            if let problem = model.routesProblem {
-                Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
-                       text: "Folder assignments cannot be read: \(problem) Claude refuses to start in any folder until this is fixed, so no session silently uses the wrong account.") {
-                    Button("Health") { model.selectedSection = .health }.buttonStyle(LinkButtonStyle())
-                }
-            }
-
-            if let problem = model.folderModelsProblem {
-                Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
-                       text: "The folders' models cannot be read: \(problem). Every folder runs Claude as usual until folder-models.json is fixed or removed.")
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Assigned", font: TypeScale.section) {
-                    Text(Fmt.plural(model.ownFolders.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)
-                }
-                if model.ownFolders.isEmpty {
-                    Text("Nothing assigned yet. Every folder uses the choice above.")
-                        .font(TypeScale.body)
-                        .foregroundStyle(Ink.muted)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                }
-                VStack(spacing: 0) {
-                    ForEach(Array(model.ownFolders.enumerated()), id: \.element) { i, folder in
-                        if i > 0 { Rule() }
-                        FolderRow(path: folder, assigned: model.exactRoute(for: folder) != nil)
-                    }
-                }
-            }
-
-            let recent = model.recentFolders.filter { !model.ownFolders.contains($0.path) }
-            if !recent.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader(title: "Recently opened in VS Code", font: TypeScale.section)
-                    VStack(spacing: 0) {
-                        ForEach(Array(recent.prefix(15).enumerated()), id: \.element.path) { i, entry in
-                            if i > 0 { Rule() }
-                            FolderRow(path: entry.path, assigned: false)
-                        }
-                    }
-                }
-            }
-
-            Panel(padding: 20) {
-                Text("Which account will Claude use here?").font(TypeScale.section).foregroundStyle(Ink.text)
-                HStack {
-                    TextField("Folder path", text: $probePath).textFieldStyle(.spillover)
-                    Button("Choose…") { if let p = model.chooseFolder() { probePath = p } }
-                        .buttonStyle(QuietButtonStyle())
-                }
-                if !probePath.isEmpty {
-                    ResolutionText(resolution: model.resolution(for: probePath))
-                    if probePath.hasPrefix("/") || probePath.hasPrefix("~") {
-                        HStack(spacing: 8) {
-                            FolderModelMenu(folder: probePath)
-                            Text(FolderModels(env: model.env).report(for: probePath).summary).font(TypeScale.meta).foregroundStyle(Ink.muted)
-                        }
-                    }
-                }
-            }
-
-            Text("Switching a folder also moves the chats open in it: each waits for its current reply\(model.autoPolicy.resumeChats ? "" : " and background tasks"), then continues on the new account with its history. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: \(FolderModels.runningChats.prefix(1).lowercased() + FolderModels.runningChats.dropFirst()) A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.")
-                .font(TypeScale.meta)
-                .foregroundStyle(Ink.faint)
         }
+    }
+
+    // MARK: Orca bots and Herdr spaces
+
+    private func state(_ tool: ConnectionReport.Tool) -> Binding<FolderTabState> {
+        Binding(get: { tabs[tool] ?? FolderTabState() }, set: { tabs[tool] = $0 })
+    }
+
+    private func isOn(_ tool: ConnectionReport.Tool) -> Binding<Bool> {
+        Binding(
+            get: { tool == .orca ? orcaOn : herdrOn },
+            set: { on in
+                if tool == .orca { orcaOn = on } else { herdrOn = on }
+                if on { ask(tool, on: true) } else { tabs[tool]?.drop() }
+            })
+    }
+
+    /// Runs the tab's one command: the list when it is on, else only whether the tool is set up.
+    private func ask(_ tool: ConnectionReport.Tool, on chosen: Bool? = nil) {
+        let on = chosen ?? (tool == .orca ? orcaOn : herdrOn)
+        let number = tabs[tool, default: FolderTabState()].ask()
+        let env = model.env
+        Task {
+            let answer = await Task.detached(priority: .userInitiated) { Connections(env: env).tab(tool, on: on) }.value
+            tabs[tool]?.take(answer, asked: number)
+        }
+    }
+
+    // MARK: Folders
+
+    @ViewBuilder private var foldersTab: some View {
+        HStack(spacing: 8) {
+            Text("Folders without an assignment use").font(TypeScale.body).foregroundStyle(Ink.muted)
+            UnassignedMenu()
+            Spacer()
+        }
+        if let problem = model.routesProblem {
+            Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
+                   text: "Folder assignments cannot be read: \(problem) Claude refuses to start in any folder until this is fixed, so no session silently uses the wrong account.") {
+                Button("Health") { model.selectedSection = .health }.buttonStyle(LinkButtonStyle())
+            }
+        }
+
+        if let problem = model.folderModelsProblem {
+            Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
+                   text: "The folders' models cannot be read: \(problem). Every folder runs Claude as usual until folder-models.json is fixed or removed.")
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: "Assigned", font: TypeScale.section) {
+                Text(Fmt.plural(model.ownFolders.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
+            if model.ownFolders.isEmpty {
+                Text("Nothing assigned yet. Every folder uses the choice above.")
+                    .font(TypeScale.body)
+                    .foregroundStyle(Ink.muted)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(model.ownFolders.enumerated()), id: \.element) { i, folder in
+                    if i > 0 { Rule() }
+                    FolderRow(path: folder, assigned: model.exactRoute(for: folder) != nil)
+                }
+            }
+        }
+
+        let recent = model.recentFolders.filter { !model.ownFolders.contains($0.path) }
+        if !recent.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "Recently opened in VS Code", font: TypeScale.section)
+                VStack(spacing: 0) {
+                    ForEach(Array(recent.prefix(15).enumerated()), id: \.element.path) { i, entry in
+                        if i > 0 { Rule() }
+                        FolderRow(path: entry.path, assigned: false)
+                    }
+                }
+            }
+        }
+
+        Panel(padding: 20) {
+            Text("Which account will Claude use here?").font(TypeScale.section).foregroundStyle(Ink.text)
+            HStack {
+                TextField("Folder path", text: $probePath).textFieldStyle(.spillover)
+                Button("Choose…") { if let p = model.chooseFolder() { probePath = p } }
+                    .buttonStyle(QuietButtonStyle())
+            }
+            if !probePath.isEmpty {
+                ResolutionText(resolution: model.resolution(for: probePath))
+                if probePath.hasPrefix("/") || probePath.hasPrefix("~") {
+                    HStack(spacing: 8) {
+                        FolderModelMenu(folder: probePath)
+                        Text(FolderModels(env: model.env).report(for: probePath).summary).font(TypeScale.meta).foregroundStyle(Ink.muted)
+                    }
+                }
+            }
+        }
+
+        Text("Switching a folder also moves the chats open in it: each waits for its current reply\(model.autoPolicy.resumeChats ? "" : " and background tasks"), then continues on the new account with its history. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: \(FolderModels.runningChats.prefix(1).lowercased() + FolderModels.runningChats.dropFirst()) A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.")
+            .font(TypeScale.meta)
+            .foregroundStyle(Ink.faint)
     }
 }
 
@@ -277,7 +322,7 @@ private struct McpFolderMenu: View {
 }
 
 /// What a folder's chats run on. A tier sends them to other providers, so it is asked about first.
-private struct FolderModelMenu: View {
+struct FolderModelMenu: View {
     @EnvironmentObject var model: AppModel
     let folder: String
     @State private var asking: FolderModels.Option?
@@ -289,8 +334,8 @@ private struct FolderModelMenu: View {
         let own = report.setOn != nil && report.setOn == here
         let current = FolderModel(id: report.setting) ?? .usual
         let name = current == .usual ? "as usual" : current.title.replacingOccurrences(of: "Claude ", with: "")
-        Dropdown(title: "Model: \(name)", look: .chip, help: "\(report.summary). Applies to this folder and the folders below it.") {
-            let choices = store.choices()
+        Dropdown(title: "Model: \(name)", look: .chip, help: "\(report.summary). Applies to this folder and the folders below it.\(report.opsBot ? " " + FolderModels.opsBotNote : "")") {
+            let choices = FolderModels.offered(store.choices(), for: report)
             @MainActor func item(_ c: FolderModels.Option) -> DropdownItem {
                 .action(c.warning == nil ? c.title : "\(c.title) (other providers)…", checked: own && c.id == report.setting) {
                     if c.warning == nil { model.setModel(FolderModel(id: c.id), folder: folder) } else { asking = c }

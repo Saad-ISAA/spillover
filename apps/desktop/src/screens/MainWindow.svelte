@@ -18,7 +18,7 @@
 
   const work: { id: Section; title: string }[] = [
     { id: "overview", title: "Overview" }, { id: "usage", title: "Usage" }, { id: "accounts", title: "Accounts" },
-    { id: "folders", title: "Folders" }, { id: "sessions", title: "Sessions" }, { id: "mcp", title: "MCP servers" },
+    { id: "folders", title: "Folders & bots" }, { id: "sessions", title: "Sessions" }, { id: "mcp", title: "MCP servers" },
     { id: "delegates", title: "Delegates" },
   ];
   const system: { id: Section; title: string }[] = [{ id: "setup", title: "Setup" }, { id: "health", title: "Health" }];

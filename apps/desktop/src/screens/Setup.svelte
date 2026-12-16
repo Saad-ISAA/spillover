@@ -59,7 +59,7 @@
   {/if}
 
   {#if setup?.herdr?.found || setup?.orca?.found}
-    {@render settingRow("Connections", "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders.", connections)}
+    {@render settingRow("Connections", "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots.", connections)}
   {/if}
 
   {#if setup?.usageTimer !== undefined}

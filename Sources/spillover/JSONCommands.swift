@@ -12,7 +12,7 @@ extension Commands {
     }
 
     func state(_ args: Args) throws {
-        try print(frontEnd.state())
+        try print(frontEnd.state(also: Array(args.positionals.dropFirst())))
     }
 
     func usageJSON(_ args: Args) throws {

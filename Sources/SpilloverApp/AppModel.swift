@@ -55,6 +55,7 @@ final class AppModel: ObservableObject {
     @Published var usageTab: UsageTab = .claude
     @Published var usageScope: String?
     @Published var delegatesTab: DelegatesTab = .routing
+    @Published var foldersTab: FoldersTab = .folders
     @Published var scanning = false
     @Published var recentFolders: [RecentWorkspaces.Entry] = []
     @Published var editorStatus: [Editor: InstallStatus] = [:]
@@ -80,7 +81,7 @@ final class AppModel: ObservableObject {
     @Published var mcpCandidates: [McpLogins.Candidate] = []
     /// Servers the normal setup sets for one folder only; other accounts never get them.
     @Published var mcpLocal: [McpScopes.LocalServer] = []
-    /// The MCP servers each folder on the Folders page gets.
+    /// The MCP servers each folder on the Folders tab gets.
     @Published var mcpFolders: [McpLogins.FolderServers] = []
     /// Delegates page: providers, models, gateway and usage (files only, no requests).
     @Published var delegateState: Delegates.State?

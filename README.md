@@ -102,7 +102,9 @@ spillover folder model ~/Code/site --tier quick       # or standard, heavy: othe
 spillover folder model ~/Code/site --reset            # follow the folders above again
 ```
 
-The same choice is on the Folders page, and `spillover status` shows it.
+The same choice is on the Folders & bots page, and `spillover status` shows it. Its *Orca bots* and
+*Herdr spaces* tabs, off until you turn them on, show the same two settings for the folder each bot
+or space runs in.
 
 - **A tier sends the folder's chats to other providers.** The chat itself, with the code and files it reads, goes to the models you picked for that tier in Delegates (the night model at night) instead of to Claude. Spillover says so and asks before it sets one. Nothing turns a tier on by itself. While delegating is paused, or when the gateway doesn't answer, the chat starts on the tier's Claude model, on the folder's account, and the launch log says so.
 - A Claude model uses the folder's account as before and has nothing to do with the gateway. The account still comes from the folder's account setting, and its caps still apply, also to a tier folder.
@@ -129,7 +131,7 @@ The same choice is on the Folders page, and `spillover status` shows it.
 ### MCP servers
 
 - Set up an MCP server **once for the machine**: every chat on every account gets it.
-- Choose **which servers each folder gets** from the Folders page, next to its account: all by default, so heavy servers stay out of chats that never use them.
+- Choose **which servers each folder gets** from the Folders & bots page, next to its account: all by default, so heavy servers stay out of chats that never use them.
 - Browser sign-ins happen once, through a pinned [mcp-remote](https://www.npmjs.com/package/mcp-remote); Spillover only checks that a sign-in exists.
 - Servers that take a token keep it in an owner-only file, never shown again.
 - Add a server several times for several accounts on it, and rename entries freely.
@@ -302,7 +304,7 @@ to how they were. Then quit Spillover from its menu and delete the app (or
 ## Quick start
 
 1. **Accounts → Add account.** Name it, pick what to reuse from your normal setup, and log in with the official `claude auth login`. Repeat for each subscription.
-2. **Folders → Assign a folder.** Pick a folder and its account (or Auto), and which MCP servers it gets.
+2. **Folders & bots → Assign a folder.** Pick a folder and its account (or Auto), and which MCP servers it gets.
 3. **Setup → Connect** your editor and/or terminals, then start a new Claude chat.
 4. Optional: **Setup → Auto** to move and resume chats automatically, and **MCP servers** to share servers with every account.
 

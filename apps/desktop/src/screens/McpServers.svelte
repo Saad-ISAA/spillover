@@ -64,7 +64,7 @@
   }
 </script>
 
-<Page title="MCP servers" subtitle="Set up an MCP server once for this computer instead of once per account. Every chat on every account gets the servers ready here. Add a server again under another name to use a second account on it. Choose which folders get a server on the Folders page.">
+<Page title="MCP servers" subtitle="Set up an MCP server once for this computer instead of once per account. Every chat on every account gets the servers ready here. Add a server again under another name to use a second account on it. Choose which folders get a server on the Folders & bots page.">
   <div class="panel col" style="padding:16px;gap:10px">
     <span class="t-section">Add a server</span>
     <div class="row" style="gap:8px">
@@ -101,7 +101,7 @@
         <Pill text="Not signed in" tone="warning" />
       {/if}
       <Dropdown title={s.everywhere ? "Every folder" : "Only chosen folders"} look="chip"
-        help="Choose which folders get {s.name}. Pick the folders on the Folders page."
+        help="Choose which folders get {s.name}. Pick the folders on the Folders & bots page."
         items={() => [
           action("Every folder", () => app.mcp(["everywhere", s.name, "on"], `${s.name} now goes to every folder.`), s.everywhere),
           action("Only chosen folders", () => app.mcp(["everywhere", s.name, "off"], `${s.name} now goes only to the folders you choose.`), !s.everywhere),

@@ -9,6 +9,7 @@ import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
 import { folderModelArgs } from "./folderModel";
+import { askTab, dropTab, newTab, tabAnswer, tabArgs, tabFolders, takeTab, type FolderTabState } from "./folderTab";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, UsageSummary,
   MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
@@ -217,6 +218,33 @@ class AppState {
     await Promise.all([this.checkConnection("herdr"), this.checkConnection("orca"), this.refreshState()]);
   }
 
+  // MARK: Orca bots and Herdr spaces (tabs of Folders & bots)
+
+  folderTabs = $state<Record<ConnectionTool, FolderTabState>>({ orca: newTab(), herdr: newTab() });
+  /** Off until the person turns a tab on. */
+  folderTabOn = $state<Record<ConnectionTool, boolean>>({
+    orca: localStorage.getItem("orcaTabOn") === "true", herdr: localStorage.getItem("herdrTabOn") === "true",
+  });
+
+  /** The tab was opened, or Refresh pressed on it. This and nothing else runs an Orca or Herdr
+   *  command for it: one that lists when it is on, else one that only asks whether it is set up. */
+  async askFolderTab(tool: ConnectionTool) {
+    const tab = this.folderTabs[tool];
+    const asked = askTab(tab);
+    const answer = tabAnswer(tool, await cli(tabArgs(tool, this.folderTabOn[tool])));
+    // The menus read a row's folder from the state, which lists a bot's only when asked to.
+    if (takeTab(tab, answer, asked) && tabFolders(tab).some((f) => !this.folder(f))) await this.refreshState();
+  }
+
+  leaveFolderTab(tool: ConnectionTool) { dropTab(this.folderTabs[tool]); }
+
+  setFolderTab(tool: ConnectionTool, on: boolean) {
+    this.folderTabOn[tool] = on;
+    localStorage.setItem(`${tool}TabOn`, String(on));
+    if (on) return this.askFolderTab(tool);
+    dropTab(this.folderTabs[tool]);
+  }
+
   /** Terminals are connected: the launcher is in place and the shell block is in the rc file. */
   get terminalsConnected(): boolean {
     return !!this.state?.setup.launcherInstalled && !!this.state?.setup.shellConnected;
@@ -377,7 +405,8 @@ class AppState {
 
   async refreshState() {
     try {
-      const s = await cliJSON<StateReport>(["state", "--json"]);
+      const rows = (["orca", "herdr"] as const).filter((t) => this.folderTabOn[t]).flatMap((t) => tabFolders(this.folderTabs[t]));
+      const s = await cliJSON<StateReport>(["state", "--json", ...new Set(rows)]);
       fmt.home = s.home;
       this.state = s;
       this.syncChosenEditors(s);

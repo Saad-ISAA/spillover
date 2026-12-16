@@ -29,9 +29,9 @@ open dist/Spillover.app
 Already have hand-made `CLAUDE_CONFIG_DIR` folders? Test *Add account → Existing config folder*
 instead; the existing login must be kept.
 
-## 3. Folders
+## 3. Folders & bots
 
-- [ ] *Folders → Assign a folder… → Work…* → choose project folder X.
+- [ ] *Folders & bots → Assign a folder… → Work…* → choose project folder X.
 - [ ] Assign project folder Y to Personal.
 - [ ] *Which account will Claude use here?* → X/subfolder shows Work "via X"; an unassigned folder
       shows *No assignment*.
@@ -92,7 +92,7 @@ instead; the existing login must be kept.
 
 ## 11. A folder's model
 
-- [ ] *Folders* → a folder's *Model* → Claude Haiku. A new chat there, and in a folder inside it,
+- [ ] *Folders & bots* → a folder's *Model* → Claude Haiku. A new chat there, and in a folder inside it,
       runs on Haiku; one elsewhere does not.
 - [ ] With models set up in Delegates, choosing a tier first names the providers and asks. Cancel
       changes nothing.
@@ -203,3 +203,44 @@ The focused id against `workspace.list`, in case a remote workspace has the id o
           Note both workspaces and report it.
     - [ ] Every line ends with *cut short: false*. With *true* the panel always shows the pick.
 12. Remove it: `orca plugin dev unload /tmp/focus-probe && rm -r /tmp/focus-probe`.
+
+## 13. Orca bots and Herdr spaces
+
+On the Mac, with Orca and at least two bots. Herdr is optional: without it, do step 2 for it.
+To see the commands that run, keep this open in a Terminal:
+`while :; do ps -axo command | grep -E "bin/orca(-ide)? (bot|status)|hc (ls|server)" | grep -v grep; sleep 0.1; done`
+
+1. Open *Folders & bots* in the sidebar.
+    - [ ] The page title is *Folders & bots*, with the tabs *Folders*, *Orca bots*, *Herdr spaces*,
+          underlined like the ones in Delegates. *Folders* is chosen and looks as it did before.
+    - [ ] The Terminal shows no command.
+2. With Herdr not installed (or stopped), open *Herdr spaces*.
+    - [ ] One quiet line, *Set up Herdr first*, with a button, no switch and no red. Hovering the
+          line says why. The button opens Setup.
+3. Open *Orca bots*.
+    - [ ] One line saying what it shows, and a switch that is off. The Terminal shows `status`,
+          never `bot list`.
+4. Turn the switch on.
+    - [ ] One short row per bot: icon, name, model, account, in line with each other. No
+          descriptions, ids or paths. Hovering a name shows its folder. `bot list` ran once.
+    - [ ] With more than 8 bots: 8 rows and *Show all (n)*, which shows the rest.
+    - [ ] Bots on another computer are under *On* and its name, with no menus.
+5. Change one bot's model to Haiku and its account to another one, then set both back.
+    - [ ] The row follows each change at once. The Terminal shows no command.
+    - [ ] While it is set, the folder is in the *Folders* tab under *Assigned*.
+6. With an ops bot and models in Delegates, open its *Model* menu, then another bot's.
+    - [ ] The ops bot's has the Claude models and no tiers, and hovering says why. The other's has
+          the tiers.
+7. Leave the tab open for two minutes.
+    - [ ] The Terminal shows no command.
+8. Go to *Folders* and back to *Orca bots*, then press *Refresh*.
+    - [ ] `bot list` runs once each time. The rows stay while Refresh runs.
+9. Quit Orca and press *Refresh*. Then start Orca and press *Refresh*.
+    - [ ] *Set up Orca first*, and hovering says it does not answer. After Orca starts, the rows are
+          back without turning anything on.
+10. Quit Spillover, open it again and open *Orca bots*. Then turn it off and open it once more.
+    - [ ] It is still on, then still off.
+11. With Herdr running: turn on *Herdr spaces*, with one space whose terminals are all in one folder
+    and one with terminals in two.
+    - [ ] The first has both menus. The second is its name only, and hovering says why.
+12. Look at the page in light and dark, and at the narrowest window.

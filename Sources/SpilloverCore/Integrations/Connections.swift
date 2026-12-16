@@ -91,8 +91,8 @@ public struct ConnectionReport: Codable, Equatable, Sendable {
 /// them read-only. Herdr and Orca are only reached through `Herdr` and `Orca`, and accounts only
 /// through `Resolver`.
 public struct Connections {
-    private let env: SBEnvironment
-    private let runner: CommandRunning
+    let env: SBEnvironment
+    let runner: CommandRunning
 
     public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
         self.env = env
@@ -251,15 +251,7 @@ public struct Connections {
     /// Herdr's spaces in the order Herdr lists them, each with its terminals; a terminal with no
     /// space label goes under "Other". A space's folder is the one most of its terminals are in.
     static func herdrSpaces(_ terminals: [Herdr.TerminalInfo], account: (String) -> ConnectionReport.Account) -> [ConnectionReport.Space] {
-        var order: [String] = []
-        var grouped: [String: [Herdr.TerminalInfo]] = [:]
-        for t in terminals where t.state != "finished" {
-            let key = t.space ?? ""
-            if grouped[key] == nil { order.append(key) }
-            grouped[key, default: []].append(t)
-        }
-        return order.map { key in
-            let members = grouped[key] ?? []
+        bySpace(terminals).map { space, members in
             let folder = mostCommon(members.compactMap(\.cwd))
             let chats = members.map { t in
                 ConnectionReport.Chat(
@@ -268,8 +260,17 @@ public struct Connections {
                     account: t.cwd.map(account), movable: t.isClaude && t.isIdle && t.cwd != nil)
             }
             return ConnectionReport.Space(
-                id: key.isEmpty ? "-" : key, name: key.isEmpty ? "Other" : key, folder: folder, account: folder.map(account), chats: chats)
+                id: space ?? "-", name: space ?? "Other", folder: folder, account: folder.map(account), chats: chats)
         }
+    }
+
+    /// Live terminals by space, in the order Herdr lists them; nil: the ones in no space.
+    static func bySpace(_ terminals: [Herdr.TerminalInfo]) -> [(space: String?, terminals: [Herdr.TerminalInfo])] {
+        var out: [(space: String?, terminals: [Herdr.TerminalInfo])] = []
+        for t in terminals where t.state != "finished" {
+            if let i = out.firstIndex(where: { $0.space == t.space }) { out[i].terminals.append(t) } else { out.append((t.space, [t])) }
+        }
+        return out
     }
 
     /// Orca's workspaces by folder, each with the agents open in it; workspaces with no agent
