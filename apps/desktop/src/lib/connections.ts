@@ -13,7 +13,7 @@ export const CONNECTION_FIELDS: Record<ConnectionTool, { key: string; label: str
   orca: [
     { key: "data", label: "Data folder", placeholder: "Found by itself" },
     { key: "profile", label: "Profile", placeholder: "The one Orca opens" },
-    { key: "cli", label: "orca-ide command", placeholder: "Found by itself" },
+    { key: "cli", label: "Orca command", placeholder: "Found by itself" },
   ],
 };
 

@@ -35,7 +35,7 @@ private struct ConnectionToolRow: View {
     private var fields: [Field] {
         tool == .herdr
             ? [Field(key: "hc", label: "hc command"), Field(key: "socket", label: "Core socket")]
-            : [Field(key: "data", label: "Data folder"), Field(key: "profile", label: "Profile"), Field(key: "cli", label: "orca-ide command")]
+            : [Field(key: "data", label: "Data folder"), Field(key: "profile", label: "Profile"), Field(key: "cli", label: "Orca command")]
     }
 
     var body: some View {

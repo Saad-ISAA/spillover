@@ -130,6 +130,34 @@ final class ConnectionsTests: XCTestCase {
         return out
     }
 
+    #if os(macOS)
+    /// Orca.app names its command `orca`, and does not put it on the PATH.
+    func testFindsTheCommandInsideTheMacApp() throws {
+        let box = try Sandbox()
+        boxes.append(box)
+        var env = box.env
+        env.processEnv = ["PATH": box.home.appendingPathComponent("tools").path]
+        // Another program named orca on the PATH is never taken, and this run has its own home
+        // folder, so an Orca.app in /Applications is not its Orca.
+        try box.write("tools/orca", "#!/bin/sh\n", mode: 0o755)
+        XCTAssertNil(Orca(env: env).executable())
+        let app = "Applications/Orca.app/Contents/Resources/bin/orca"
+        try box.write(app, "#!/bin/sh\n", mode: 0o755)
+        XCTAssertEqual(Orca(env: env).executable(), box.home.appendingPathComponent(app).path)
+        // orca-ide on the PATH still goes first.
+        try box.write("tools/orca-ide", "#!/bin/sh\n", mode: 0o755)
+        XCTAssertEqual(Orca(env: env).executable(), box.home.appendingPathComponent("tools/orca-ide").path)
+    }
+
+    func testTheSharedApplicationsFolderIsOnlyForTheAccountsOwnHome() {
+        let home = URL(fileURLWithPath: "/Users/someone")
+        let shared = "/Applications/Orca.app/Contents/Resources/bin/orca"
+        XCTAssertEqual(Orca.appCommands(home: home, accountHome: "/Users/someone").first, shared)
+        XCTAssertFalse(Orca.appCommands(home: home, accountHome: "/Users/other").contains(shared))
+        XCTAssertFalse(Orca.appCommands(home: home, accountHome: nil).contains(shared))
+    }
+    #endif
+
     private func terminalJSON(_ w: World, _ address: String, status: String) -> String {
         """
         {"address":"\(address)","state":"running","name":"app-docs","keep":true,"cwd":"\(w.folder)","screen":"private screen",

@@ -142,7 +142,7 @@ public struct Orca: Sendable {
     private var settings: ConnectionSettings.OrcaChoice { ConnectionSettingsStore(env: env).load().orca }
 
     /// `orca-ide` on the PATH, else in Orca's own `cli/bin` folder, else where the Orca server
-    /// package puts it.
+    /// package puts it. On macOS also the app's own command, which is named `orca`.
     public func executable() -> String? {
         let fm = FileManager.default
         if let chosen = settings.cli { return fm.isExecutableFile(atPath: chosen) ? chosen : nil }
@@ -153,8 +153,28 @@ public struct Orca: Sendable {
             let path = (dir as NSString).appendingPathComponent("orca-ide")
             if fm.isExecutableFile(atPath: path) { return path }
         }
+        #if os(macOS)
+        return Self.appCommands(home: env.home, accountHome: Self.accountHome).first { fm.isExecutableFile(atPath: $0) }
+        #else
         return nil
+        #endif
     }
+
+    #if os(macOS)
+    /// Orca.app's command in the two places apps are installed. Only inside the app: `orca` on the
+    /// PATH can be another program. A run with another home folder (a test, a demo) must not reach
+    /// this account's Orca, so it looks in its own Applications folder only.
+    static func appCommands(home: URL, accountHome: String?) -> [String] {
+        let own = home.appendingPathComponent("Applications").path
+        let shared = accountHome == home.standardizedFileURL.path ? ["/Applications"] : []
+        return (shared + [own]).map { $0 + "/Orca.app/Contents/Resources/bin/orca" }
+    }
+
+    /// The account's real home folder, whatever HOME says.
+    private static var accountHome: String? {
+        getpwuid(getuid()).flatMap { $0.pointee.pw_dir }.map { URL(fileURLWithPath: String(cString: $0)).standardizedFileURL.path }
+    }
+    #endif
 
     public var isFound: Bool { executable() != nil }
 
