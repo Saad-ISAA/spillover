@@ -37,6 +37,12 @@
   this home's only when its command line names this home's delegate folder, checked again before
   every signal. Anything else on the port is left running, gets no chat or task, and is named in the
   error, in `gateway status` and in the log.
+- Spillover has its own MCP server (`spillover mcp-server install` gives it to every account's chats),
+  so a chat can ask which account a folder uses and why, what is left on each account and when it
+  runs out, usage per account and Orca bot, the moves made, and what delegating used. It only
+  reads, and never shows chat text, keys or full email addresses. One Orca bot you name
+  (`spillover mcp-server ops-bot <name>`) can also act: move a chat, set a folder's account, pause
+  delegates and switch an MCP server on or off, each with how to undo it.
 - A folder can have its own model (`spillover folder model`, or Model on the Folders page): Claude
   as usual, a Claude model, or a delegate tier, which sends the folder's chats to other providers
   and is asked about first. It covers the folders below it, shows in `spillover status` and
@@ -54,22 +60,8 @@
   exists. On a Mac this failed for folders under `/tmp`, `/var` and `/etc`. Two choices that turn
   out to be for one folder become one, and a server either of them turned off stays off. A moved
   chat in such a folder is no longer asked again whether the folder is trusted.
-- Connections in Setup (and `spillover connect herdr|orca [--check] [--json]`): Spillover finds
-  Herdr's hc and Orca's data folder, profile and orca-ide by itself, and keeps what you choose
-  instead in `connections.json` (owner-only). A read-only check shows each tool's version, whether
-  it answers and why not, and what it holds: Herdr's spaces and the chats in their tabs, Orca's
-  workspaces, chats and bots, each folder with the account it routes to and a way to change it.
-- Move a Herdr chat into Orca (`spillover connect move <terminal> [--force]`, or Move to Orca in
-  Setup): at its turn boundary, with no background task running, the chat is ended in Herdr and
-  resumed with the same conversation in an Orca terminal in its folder's workspace, on the
-  folder's account, the same way any other move readies it. Offers to install a plugin or change
-  defaults are declined; a question Spillover should not answer (folder trust, which account)
-  puts the chat back. Once it runs in Orca the move stands and the Herdr tab is removed (a tab hc
-  leaves behind is reported). A busy chat moves only with `--force` (exit 3 otherwise). Before
-  that point any failure puts the chat back in its Herdr terminal with its name, tabs and claude
-  options. One move of a chat runs at a time, shared with Auto's moves. Every move is recorded
-  (`spillover connect moves`) so it can be moved back; one cut off by a quit is marked failed when
-  Spillover starts again.
+- Fixed: an Orca bot with tools of its own lost the MCP servers shared through Spillover in its
+  terminal chats. It now gets both; only `--strict-mcp-config` keeps the shared ones out.
 - Spillover versions running side by side (an app and a command line, say) no longer drop each
   other's MCP servers: what a newer version adds to the list is kept and reaches chats. 0.1.28 and
   older still drop it. A server you remove, and its token, now also leaves the files of folders
