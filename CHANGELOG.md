@@ -32,6 +32,10 @@
   options. One move of a chat runs at a time, shared with Auto's moves. Every move is recorded
   (`spillover connect moves`) so it can be moved back; one cut off by a quit is marked failed when
   Spillover starts again.
+- Spillover versions running side by side (an app and a command line, say) no longer drop each
+  other's MCP servers: what a newer version adds to the list is kept and reaches chats. 0.1.28 and
+  older still drop it. A server you remove, and its token, now also leaves the files of folders
+  with their own choice of servers.
 
 ## 0.1.28 (2026-12-15)
 

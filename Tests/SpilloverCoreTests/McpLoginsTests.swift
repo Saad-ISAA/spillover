@@ -321,4 +321,200 @@ final class McpLoginsTests: XCTestCase {
         guard case .exec(let plan, _) = LaunchPlanner(env: env).plan(LaunchRequest(mode: .shellShim, cwd: other, args: [], environment: env.processEnv)) else { return XCTFail() }
         XCTAssertFalse(plan.extraArgs.contains { $0.contains("/mcp/") })
     }
+
+    // MARK: Versions side by side
+
+    private func object(_ file: URL) throws -> [String: Any] {
+        try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], file.lastPathComponent)
+    }
+
+    private func entries(_ file: URL) throws -> [String: [String: Any]] {
+        try XCTUnwrap(try object(file)["mcpServers"] as? [String: [String: Any]], file.lastPathComponent)
+    }
+
+    /// Every file of the server list: servers.json, config.json and the folders' files.
+    private func listFiles(_ logins: McpLogins) -> [URL] {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: logins.folderConfigs, includingPropertiesForKeys: nil)) ?? []
+        return ([logins.folder.appendingPathComponent("servers.json"), logins.configFile] + folders)
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// What 0.1.28 leaves after a sync: the list's servers, without the entries it doesn't know.
+    private func writeWithoutEntries(_ names: [String], to file: URL) throws {
+        let kept = try entries(file).filter { !names.contains($0.key) }
+        try JSONSerialization.data(withJSONObject: ["mcpServers": kept], options: [.prettyPrinted, .sortedKeys]).write(to: file)
+    }
+
+    func testWhatANewerVersionAddedSurvivesThisVersionsSavesAndSyncs() throws {
+        let (box, env, runner) = try setup()
+        let site = try box.mkdir("site").path
+        let later: [String: Any] = ["type": "sse", "url": "https://later.example/sse", "retries": 3, "ratio": 0.5, "eager": true, "extra": ["a": [1, NSNull(), "x"]]]
+        let newer: [String: Any] = [
+            "servers": [["name": "team-a", "url": "https://a.example/mcp", "port": 34110, "headers": ["Authorization": "Bearer t1"], "label": ["en": "Team"]]],
+            "folders": [site: ["on": [], "off": ["team-a"], "note": "why"]],
+            "entries": ["later": later],
+            "future": ["deep": [1, 2]],
+        ]
+        try box.write(".spillover/mcp/servers.json", String(decoding: try JSONSerialization.data(withJSONObject: newer), as: UTF8.self), mode: 0o600)
+        let logins = McpLogins(env: env, runner: runner)
+
+        try logins.sync()
+        XCTAssertEqual(try entries(logins.configFile).keys.sorted(), ["later", "team-a"])
+        XCTAssertEqual(try entries(logins.configFile)["later"] as NSDictionary?, later as NSDictionary, "written out as it is")
+        let folderFile = try XCTUnwrap(logins.chatConfig(for: site))
+        XCTAssertEqual(try entries(folderFile).keys.sorted(), ["later"])
+
+        // Every kind of save: add, rename, default, folder rule, own server, remove.
+        try logins.add(name: "team-b", url: "https://b.example/mcp", token: "t2")
+        try logins.rename("team-a", to: "team-c")
+        try logins.setEverywhere("team-c", false)
+        try logins.setFolder(site, on: ["team-c"], off: [])
+        try logins.installOwnServer(command: "/opt/sp/bin/spillover")
+        try logins.removeOwnServer()
+        try logins.remove("team-b")
+        let saved = try object(logins.folder.appendingPathComponent("servers.json"))
+        XCTAssertEqual(saved["future"] as? NSDictionary, ["deep": [1, 2]] as NSDictionary)
+        XCTAssertEqual(saved["entries"] as? NSDictionary, ["later": later] as NSDictionary)
+        let server = try XCTUnwrap((saved["servers"] as? [[String: Any]])?.first)
+        XCTAssertEqual(server["name"] as? String, "team-c")
+        XCTAssertEqual(server["label"] as? NSDictionary, ["en": "Team"] as NSDictionary)
+        XCTAssertEqual((saved["folders"] as? [String: [String: Any]])?[site]?["note"] as? String, "why")
+        XCTAssertEqual(try entries(logins.configFile).keys.sorted(), ["later"])
+
+        // Its name is taken, as any other server's is.
+        XCTAssertThrowsError(try logins.add(name: "later", url: "https://l.example/mcp", token: "t"))
+        XCTAssertThrowsError(try logins.rename("team-c", to: "later"))
+    }
+
+    func testAnEntryAnOlderVersionDroppedFromChatsComesBack() throws {
+        let (box, env, runner) = try setup()
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        try logins.installOwnServer(command: "/opt/sp/bin/spillover")
+        let folder = try box.mkdir("p").path
+
+        try writeWithoutEntries(["spillover"], to: logins.configFile)
+        try logins.sync()
+        XCTAssertEqual(try entries(logins.configFile).keys.sorted(), ["spillover", "team-a"])
+
+        // A chat that starts before the next sync gets it too.
+        try writeWithoutEntries(["spillover"], to: logins.configFile)
+        XCTAssertEqual(logins.chatConfig(for: folder), logins.configFile)
+        XCTAssertEqual(try entries(logins.configFile).keys.sorted(), ["spillover", "team-a"])
+    }
+
+    func testARemovedRenamedOrSwitchedOffServerStaysGoneFromEveryFile() throws {
+        let (box, env, runner) = try setup()
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.installOwnServer(command: "/opt/sp/bin/spillover")
+        for (name, token) in [("gone", "gone-token"), ("old-name", "t2"), ("off-here", "t3"), ("only-there", "t4")] {
+            try logins.add(name: name, url: "https://\(name).example/mcp", token: token)
+        }
+        let site = try box.mkdir("site").path
+        try logins.chooseFolder(site, servers: ["gone", "old-name", "off-here"])
+        let before = try XCTUnwrap(logins.chatConfig(for: site))
+        XCTAssertNotEqual(before, logins.configFile)
+        let stale = try Data(contentsOf: logins.configFile), staleFolder = try Data(contentsOf: before)
+
+        try logins.remove("gone")
+        try logins.rename("old-name", to: "new-name")
+        try logins.chooseFolder(site, servers: ["new-name"])
+        func check(_ when: String) throws {
+            for file in listFiles(logins) {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertFalse(text.contains("gone"), "\(when): \(file.lastPathComponent)")
+                XCTAssertFalse(text.contains("old-name\""), "\(when): \(file.lastPathComponent)")
+            }
+            XCTAssertEqual(try entries(logins.configFile).keys.sorted(), ["new-name", "off-here", "only-there", "spillover"], when)
+            XCTAssertEqual(try entries(try XCTUnwrap(logins.chatConfig(for: site))).keys.sorted(), ["new-name", "spillover"], when)
+        }
+        try check("after the change")
+
+        // Another version puts its old files back: they still are not a source.
+        try stale.write(to: logins.configFile)
+        try staleFolder.write(to: before)
+        try logins.sync()
+        try check("after old files came back")
+    }
+
+    func testRemovingSpilloversServerLeavesNoTraceOfIt() throws {
+        let (box, env, runner) = try setup()
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        try logins.add(name: "team-b", url: "https://b.example/mcp", token: "t2")
+        try logins.installOwnServer(command: "/opt/sp/bin/spillover")
+        let none = try box.mkdir("none").path, one = try box.mkdir("one").path
+        try logins.chooseFolder(none, servers: [])
+        try logins.chooseFolder(one, servers: ["team-a"])
+        for f in [none, one] { XCTAssertNotNil(try entries(try XCTUnwrap(logins.chatConfig(for: f)))["spillover"]) }
+
+        XCTAssertTrue(try logins.removeOwnServer())
+        XCTAssertNil(logins.ownServer())
+        for file in listFiles(logins) {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("spillover\""), file.lastPathComponent)
+        }
+        XCTAssertNil(logins.chatConfig(for: none))
+        XCTAssertEqual(try entries(try XCTUnwrap(logins.chatConfig(for: one))).keys.sorted(), ["team-a"])
+    }
+
+    func testAnOwnServerInstalledBeforeEntriesWereKeptStaysInstalled() throws {
+        let (box, env, runner) = try setup()
+        try box.write(".spillover/mcp/servers.json", #"{"servers": [], "spillover": "/opt/sp/bin/spillover"}"#, mode: 0o600)
+        let logins = McpLogins(env: env, runner: runner)
+        XCTAssertEqual(logins.ownServer(), "/opt/sp/bin/spillover")
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        XCTAssertEqual(try entries(logins.configFile)["spillover"]?["args"] as? [String], ["mcp-server"])
+        XCTAssertTrue(try logins.removeOwnServer())
+        XCTAssertNil(logins.ownServer())
+        XCTAssertNil(try entries(logins.configFile)["spillover"])
+    }
+
+    func testASecondSyncChangesNothingAndFilesStayPrivate() throws {
+        let (box, env, runner) = try setup()
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        try logins.add(name: "team-b", url: "https://b.example/mcp", token: "t2")
+        try logins.installOwnServer(command: "/opt/sp/bin/spillover")
+        let site = try box.mkdir("site").path
+        try logins.chooseFolder(site, servers: ["team-a"])
+        _ = logins.chatConfig(for: site)
+        try logins.remove("team-b")
+        try logins.sync()
+        func state() throws -> [String: String] {
+            var out: [String: String] = [:]
+            for file in listFiles(logins) {
+                let a = try FileManager.default.attributesOfItem(atPath: file.path)
+                XCTAssertEqual((a[.posixPermissions] as? NSNumber)?.intValue, 0o600, file.lastPathComponent)
+                // Every write makes a new file, so the same inode means nothing was written.
+                out[file.lastPathComponent] = "\(a[.systemFileNumber] ?? "") \(try String(contentsOf: file, encoding: .utf8))"
+            }
+            return out
+        }
+        let first = try state()
+        XCTAssertEqual(first.count, 3)
+        try logins.sync()
+        _ = logins.chatConfig(for: site)
+        XCTAssertEqual(try state(), first)
+    }
+
+    /// A sync that read the list before a removal must not write it out after.
+    func testASyncWaitsForAChangeInProgress() throws {
+        let (box, env, runner) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let logins = McpLogins(env: env, runner: runner)
+        try logins.add(name: "team-a", url: "https://a.example/mcp", token: "t1")
+        try FileManager.default.removeItem(at: logins.configFile)
+        let done = expectation(description: "synced")
+        try SafeFS.withLock(root: env.paths.root) {
+            DispatchQueue.global().async {
+                try? logins.sync()
+                done.fulfill()
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+            try SafeFS.writeAtomic(Data(#"{"servers": []}"#.utf8), to: logins.folder.appendingPathComponent("servers.json"))
+        }
+        wait(for: [done], timeout: 10)
+        let text = (try? String(contentsOf: logins.configFile, encoding: .utf8)) ?? ""
+        XCTAssertFalse(text.contains("team-a"), "the removed server was written out again")
+    }
 }

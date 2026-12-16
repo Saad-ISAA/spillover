@@ -19,6 +19,11 @@ import Foundation
 ///
 /// Spillover never reads the sign-ins: it only checks that one exists. It looks for servers to
 /// move in across every account's settings, user-wide and per folder.
+///
+/// Versions of Spillover can run side by side (an app and a CLI), so `servers.json` is the only
+/// source: the chats' files are always made from it, and nothing found only in them is kept. A
+/// server that is not in it was removed. What a newer version puts in it stays: keys this version
+/// does not know are saved back, and `entries` go to chats as they are.
 public struct McpLogins {
     /// The bridge version Spillover installs. Raise it on purpose, after reading what changed.
     public static let bridgeVersion = "0.17.4"
@@ -33,6 +38,8 @@ public struct McpLogins {
         var headers: [String: String]? = nil
         /// False: only folders that turn it on get it. Nil means every folder.
         var everywhere: Bool? = nil
+        /// What a newer version keeps here.
+        var others: [String: JSONValue] = [:]
 
         public var usesToken: Bool { headers != nil }
         public var inEveryFolder: Bool { everywhere ?? true }
@@ -42,6 +49,13 @@ public struct McpLogins {
     public struct FolderRule: Codable, Equatable, Sendable {
         public var on: [String] = []
         public var off: [String] = []
+        /// What a newer version keeps here.
+        var others: [String: JSONValue] = [:]
+
+        /// The rule with its server names changed (nil takes a name out).
+        func renaming(_ change: (String) -> String?) -> FolderRule {
+            FolderRule(on: on.compactMap(change), off: off.compactMap(change), others: others)
+        }
     }
 
     /// The servers a folder's chats get, for the apps' Folders page.
@@ -134,13 +148,19 @@ public struct McpLogins {
         var node: String?
         var servers: [Server] = []
         var folders: [String: FolderRule]?
-        /// Spillover's own read-only MCP server (`spillover mcp-server`): the command that starts
-        /// it, when installed. Every folder's chats get it.
-        var spillover: String?
+        /// Entries every folder's chats get as they are, by name: Spillover's own read-only MCP
+        /// server (`spillover mcp-server`) when installed, and any a newer version adds.
+        var entries: [String: JSONValue]?
+        /// What a newer version keeps here.
+        var others: [String: JSONValue] = [:]
     }
 
     /// The name chats know Spillover's own server by.
     public static let ownName = "spillover"
+
+    private static func ownEntry(_ command: String) -> JSONValue {
+        .object(["type": .string("stdio"), "command": .string(command), "args": .array([.string("mcp-server")])])
+    }
 
     private let env: SBEnvironment
     private let runner: CommandRunning
@@ -184,25 +204,47 @@ public struct McpLogins {
     /// With a folder, only the servers that folder gets (its rules, then each server's default).
     public func chatConfig(for folder: String? = nil) -> URL? {
         let store = load()
-        let ready = store.servers.filter { $0.usesToken || (store.node != nil && isSignedIn($0)) }
+        let ready = store.servers.filter { isReady($0, store) }
         let chosen = folder.map { f in ready.filter { Self.gets($0, folder: f, rules: store.folders ?? [:]) } }
             ?? ready.filter(\.inEveryFolder)
-        guard !chosen.isEmpty || store.spillover != nil else { return nil }
-        // The common case, every folder's servers, is the shared file sync writes.
+        guard !chosen.isEmpty || store.entries?.isEmpty == false else { return nil }
+        // The common case, every folder's servers, is the shared file sync writes. It is brought
+        // up to date here too: an older version may have written it without the entries.
         if chosen.map(\.name) == ready.filter(\.inEveryFolder).map(\.name) {
+            try? sync()
             return FileManager.default.fileExists(atPath: configFile.path) ? configFile : nil
         }
+        let names = Set(chosen.map(\.name))
         let key = Self.candidateId(url: chosen.map(\.name).joined(separator: ","), headers: nil)
         let file = folderConfigs.appendingPathComponent("\(key).json")
-        guard let data = try? Self.config(for: chosen, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path, own: store.spillover)
-        else { return nil }
-        if (try? Data(contentsOf: file)) != data {
-            do {
-                try SafeFS.ensureDir(folderConfigs)
-                try SafeFS.writeAtomic(data, to: file)
-            } catch { return nil }
-        }
+        do { try update(file) { try config($0) { names.contains($0.name) } } } catch { return nil }
         return file
+    }
+
+    private func isReady(_ server: Server, _ store: Store) -> Bool {
+        server.usesToken || (store.node != nil && isSignedIn(server))
+    }
+
+    /// A chats' file for the list's signed-in servers that `include` picks, and every entry.
+    private func config(_ store: Store, _ include: (Server) -> Bool) throws -> Data {
+        try Self.config(
+            for: store.servers.filter { isReady($0, store) && include($0) },
+            node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path, entries: store.entries ?? [:])
+    }
+
+    /// Writes what `content` makes of the list to `file`, when it changed (nil: leave it). The
+    /// list is read again under the lock, so a server removed meanwhile is not written out.
+    private func update(_ file: URL, _ content: (Store) throws -> Data?) throws {
+        func change() throws -> Data? {
+            guard let data = try content(load()), (try? Data(contentsOf: file)) != data else { return nil }
+            return data
+        }
+        guard try change() != nil else { return }
+        try SafeFS.withLock(root: env.paths.root) {
+            guard let data = try change() else { return }
+            try SafeFS.ensureDir(file.deletingLastPathComponent())
+            try SafeFS.writeAtomic(data, to: file)
+        }
     }
 
     /// The names of the servers a folder's chats get (signed in or not).
@@ -234,7 +276,8 @@ public struct McpLogins {
             if on.isEmpty && off.isEmpty {
                 rules[k] = nil
             } else {
-                rules[k] = FolderRule(on: Array(Set(on)).sorted(), off: Array(Set(off).subtracting(on)).sorted())
+                rules[k] = FolderRule(
+                    on: Array(Set(on)).sorted(), off: Array(Set(off).subtracting(on)).sorted(), others: rules[k]?.others ?? [:])
             }
             store.folders = rules.isEmpty ? nil : rules
             try save(store)
@@ -366,7 +409,7 @@ public struct McpLogins {
             var store = load()
             guard let server = store.servers.first(where: { $0.name == name }) else { throw McpError.unknown(name) }
             store.servers.removeAll { $0.name == name }
-            store.folders = store.folders?.mapValues { FolderRule(on: $0.on.filter { $0 != name }, off: $0.off.filter { $0 != name }) }
+            store.folders = store.folders?.mapValues { $0.renaming { $0 == name ? nil : $0 } }
                 .filter { !$0.value.on.isEmpty || !$0.value.off.isEmpty }
             if store.folders?.isEmpty == true { store.folders = nil }
             if forget { forgetSignIn(server) }
@@ -383,12 +426,10 @@ public struct McpLogins {
         try SafeFS.withLock(root: env.paths.root) {
             var store = load()
             guard let i = store.servers.firstIndex(where: { $0.name == name }) else { throw McpError.unknown(name) }
-            guard !store.servers.contains(where: { $0.name == newName }), !(store.spillover != nil && newName == Self.ownName) else { throw McpError.exists(newName) }
+            guard !store.servers.contains(where: { $0.name == newName }), store.entries?[newName] == nil else { throw McpError.exists(newName) }
             let old = store.servers[i]
-            store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers, everywhere: old.everywhere)
-            store.folders = store.folders?.mapValues { r in
-                FolderRule(on: r.on.map { $0 == name ? newName : $0 }, off: r.off.map { $0 == name ? newName : $0 })
-            }
+            store.servers[i] = Server(name: newName, url: old.url, port: old.port, headers: old.headers, everywhere: old.everywhere, others: old.others)
+            store.folders = store.folders?.mapValues { $0.renaming { $0 == name ? newName : $0 } }
             let from = signInFolder(name), to = signInFolder(newName)
             if FileManager.default.fileExists(atPath: from.path) {
                 try? FileManager.default.removeItem(at: to)
@@ -420,27 +461,39 @@ public struct McpLogins {
         return code
     }
 
-    /// Writes the chats' configuration from the list and the sign-ins (only when it changed).
+    /// Writes the chats' configuration from the list and the sign-ins (only when it changed), and
+    /// brings the folders' files in line with it.
     public func sync() throws {
-        let store = load()
-        moveSharedSignIns(store.servers)
-        let ready = store.servers.filter { ($0.usesToken || (store.node != nil && isSignedIn($0))) && $0.inEveryFolder }
-        let data = try Self.config(for: ready, node: store.node ?? "", bridge: bridgeScript.path, auth: authFolder.path, own: store.spillover)
-        if (try? Data(contentsOf: configFile)) == data { return }
-        if ready.isEmpty, store.spillover == nil, !FileManager.default.fileExists(atPath: configFile.path) { return }
-        try SafeFS.ensureDir(folder)
-        try SafeFS.writeAtomic(data, to: configFile)
+        moveSharedSignIns(load().servers)
+        try update(configFile) { store in
+            let used = store.entries?.isEmpty == false || store.servers.contains { $0.inEveryFolder && isReady($0, store) }
+            return used || FileManager.default.fileExists(atPath: configFile.path) ? try config(store, \.inEveryFolder) : nil
+        }
+        // A folder's file is written when a chat starts there. Until then it must not keep a
+        // server that was removed, nor its token. It is never deleted: a chat may be about to read it.
+        for file in (try? FileManager.default.contentsOfDirectory(at: folderConfigs, includingPropertiesForKeys: nil)) ?? []
+        where file.pathExtension == "json" {
+            try update(file) { store in
+                guard let data = try? Data(contentsOf: file),
+                    let written = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["mcpServers"] as? [String: Any]
+                else { return nil }
+                return try config(store) { written[$0.name] != nil }
+            }
+        }
     }
 
     /// Installs the pinned bridge when it is missing; returns Node's path.
     @discardableResult
     public func installBridge() throws -> String {
-        var store = load()
-        let node = store.node.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil } ?? findNode()
+        let saved = load().node
+        let node = saved.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil } ?? findNode()
         guard let node else { throw McpError.nodeMissing }
-        if store.node != node {
-            store.node = node
-            try SafeFS.withLock(root: env.paths.root) { try save(store) }
+        if saved != node {
+            try SafeFS.withLock(root: env.paths.root) {
+                var store = load()
+                store.node = node
+                try save(store)
+            }
         }
         if FileManager.default.fileExists(atPath: bridgeScript.path), FileManager.default.fileExists(atPath: loginScript.path) {
             return node
@@ -461,7 +514,10 @@ public struct McpLogins {
     // MARK: Spillover's own server
 
     /// The command chats start Spillover's read-only server with, when it is installed.
-    public func ownServer() -> String? { load().spillover }
+    public func ownServer() -> String? {
+        guard case .object(let entry)? = load().entries?[Self.ownName], case .string(let command)? = entry["command"] else { return nil }
+        return command
+    }
 
     /// Gives every account's chats Spillover's read-only server (`<spillover> mcp-server`).
     /// Returns false when it was already installed with this command.
@@ -471,8 +527,9 @@ public struct McpLogins {
         let changed = try SafeFS.withLock(root: env.paths.root) { () throws -> Bool in
             var store = load()
             if store.servers.contains(where: { $0.name == Self.ownName }) { throw McpError.exists(Self.ownName) }
-            guard store.spillover != command else { return false }
-            store.spillover = command
+            let entry = Self.ownEntry(command)
+            guard store.entries?[Self.ownName] != entry else { return false }
+            store.entries = (store.entries ?? [:]).merging([Self.ownName: entry]) { $1 }
             try save(store)
             return true
         }
@@ -485,8 +542,8 @@ public struct McpLogins {
     public func removeOwnServer() throws -> Bool {
         let changed = try SafeFS.withLock(root: env.paths.root) { () throws -> Bool in
             var store = load()
-            guard store.spillover != nil else { return false }
-            store.spillover = nil
+            guard store.entries?.removeValue(forKey: Self.ownName) != nil else { return false }
+            if store.entries?.isEmpty == true { store.entries = nil }
             try save(store)
             return true
         }
@@ -546,9 +603,8 @@ public struct McpLogins {
         Insecure.MD5.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func config(for servers: [Server], node: String, bridge: String, auth: String, own: String? = nil) throws -> Data {
-        var entries: [String: Any] = [:]
-        if let own { entries[ownName] = ["type": "stdio", "command": own, "args": ["mcp-server"]] }
+    static func config(for servers: [Server], node: String, bridge: String, auth: String, entries kept: [String: JSONValue] = [:]) throws -> Data {
+        var entries = kept.mapValues(\.any)
         for s in servers {
             if let headers = s.headers {
                 entries[s.name] = ["type": "http", "url": s.url, "headers": headers]
@@ -619,7 +675,7 @@ public struct McpLogins {
         if headers == nil { try installBridge() }
         let server = try SafeFS.withLock(root: env.paths.root) { () -> Server in
             var store = load()
-            guard !store.servers.contains(where: { $0.name == name }), !(store.spillover != nil && name == Self.ownName) else { throw McpError.exists(name) }
+            guard !store.servers.contains(where: { $0.name == name }), store.entries?[name] == nil else { throw McpError.exists(name) }
             let s = Server(
                 name: name, url: url, port: Self.nextPort(after: store.servers), headers: headers,
                 everywhere: initialFolders == nil ? nil : false)
@@ -751,5 +807,73 @@ public struct McpLogins {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try SafeFS.writeAtomic(try encoder.encode(store), to: storeFile)
+    }
+}
+
+// Saved with what a newer version keeps beside the keys this one knows.
+
+extension McpLogins.Server {
+    enum CodingKeys: String, CodingKey, CaseIterable { case name, url, port, headers, everywhere }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            name: try c.decode(String.self, forKey: .name), url: try c.decode(String.self, forKey: .url),
+            port: try c.decode(Int.self, forKey: .port), headers: try c.decodeIfPresent([String: String].self, forKey: .headers),
+            everywhere: try c.decodeIfPresent(Bool.self, forKey: .everywhere), others: try JSONValue.others(decoder, besides: CodingKeys.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try others.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(url, forKey: .url)
+        try c.encode(port, forKey: .port)
+        try c.encodeIfPresent(headers, forKey: .headers)
+        try c.encodeIfPresent(everywhere, forKey: .everywhere)
+    }
+}
+
+extension McpLogins.FolderRule {
+    enum CodingKeys: String, CodingKey, CaseIterable { case on, off }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            on: try c.decode([String].self, forKey: .on), off: try c.decode([String].self, forKey: .off),
+            others: try JSONValue.others(decoder, besides: CodingKeys.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try others.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(on, forKey: .on)
+        try c.encode(off, forKey: .off)
+    }
+}
+
+extension McpLogins.Store {
+    /// `spillover`: how builds before `entries` kept Spillover's own server (its command). Only read.
+    enum CodingKeys: String, CodingKey, CaseIterable { case node, servers, folders, entries, spillover }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            node: try c.decodeIfPresent(String.self, forKey: .node), servers: try c.decode([McpLogins.Server].self, forKey: .servers),
+            folders: try c.decodeIfPresent([String: McpLogins.FolderRule].self, forKey: .folders),
+            entries: try c.decodeIfPresent([String: JSONValue].self, forKey: .entries),
+            others: try JSONValue.others(decoder, besides: CodingKeys.self))
+        if let command = try c.decodeIfPresent(String.self, forKey: .spillover), entries?[McpLogins.ownName] == nil {
+            entries = (entries ?? [:]).merging([McpLogins.ownName: McpLogins.ownEntry(command)]) { $1 }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try others.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(node, forKey: .node)
+        try c.encode(servers, forKey: .servers)
+        try c.encodeIfPresent(folders, forKey: .folders)
+        try c.encodeIfPresent(entries, forKey: .entries)
     }
 }
