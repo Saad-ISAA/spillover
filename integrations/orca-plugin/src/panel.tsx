@@ -26,17 +26,22 @@ import {
   type PanelContext
 } from 'orca'
 import type { AccountLimits, Delegates, Gateway, Moves, PanelState, Part, Problem, Reading, Usage, WorkspaceChoice } from './protocol.ts'
-import { clock, duration, gatewayState, moveLine, percent, spendLine, tokens, windowLine, windowName, windowTone } from './view.ts'
+import { clock, duration, gatewayState, moveLine, percent, sourceLine, spendLine, tokens, windowLine, windowName, windowTone } from './view.ts'
 
 const PICKER_PROBLEMS: readonly Problem['code'][] = ['no-workspace', 'workspace-not-found', 'workspace-ambiguous', 'workspace-not-local']
 const MOVES_SHOWN = 8
 
-const panelState = atom<PanelState>({ checking: true, reading: null, problem: null, source: null, lastGoodAt: null })
+const panelState = atom<PanelState>({ rev: 0, checking: true, computer: null, reading: null, problem: null, lastGoodAt: null })
 const choices = atom<WorkspaceChoice[] | null>(null)
+
+/** The newest state seen: an answer to an older request may arrive after it. */
+let latest = 0
 
 const needsPicker = (problem: Problem | null) => problem !== null && PICKER_PROBLEMS.includes(problem.code)
 
 function receive(state: PanelState) {
+  if (state.rev < latest) return
+  latest = state.rev
   set(panelState, state)
   if (needsPicker(state.problem)) {
     plugin.request('workspaces').then(
@@ -47,25 +52,25 @@ function receive(state: PanelState) {
 }
 
 export function setup(ctx: PanelContext) {
+  latest = 0
   ctx.subscriptions.push(plugin.on('state', receive))
-  plugin.request('state').then(receive, () =>
+  plugin.request('state').then(receive, () => {
+    // The plugin has posted since, so it runs.
+    if (latest > 0) return
     set(panelState, {
+      rev: 0,
       checking: false,
+      computer: null,
       reading: null,
       problem: { code: 'unreadable', title: "The plugin isn't running", detail: 'Turn Spillover off and on again in Orca\'s plugin settings.' },
-      source: null,
       lastGoodAt: null
     })
-  )
+  })
 }
 
 const refresh = () => plugin.request('refresh').then(receive, () => undefined)
 
-async function pick(workspace: string) {
-  // The id names one workspace on one host, so an old host setting would only get in its way.
-  await settings.set('host', '')
-  await settings.set('workspace', workspace)
-}
+const pick = (workspace: string) => settings.set('workspace', workspace)
 
 function section<T>(title: string, part: Part<T>, draw: (value: T) => OrcaNode) {
   return (
@@ -239,13 +244,14 @@ function problemView(problem: Problem) {
       <Callout tone={problem.code === 'no-workspace' ? 'neutral' : 'danger'} title={problem.title}>{problem.detail}</Callout>
       {needsPicker(problem) && list !== null && (list.length
         ? <Select label="Workspace" placeholder="Pick a workspace" options={list.map(({ id, label }) => ({ value: id, label }))} onChange={pick} />
-        : <EmptyState title="No workspaces" description="Open a project on that machine in Orca first." icon="folder" />)}
+        : <EmptyState title="No workspaces" description="Open a project on this computer in Orca first." icon="folder" />)}
     </Stack>
   )
 }
 
 export default function Panel() {
-  const { checking, reading, problem, source, lastGoodAt } = read(panelState)
+  const state = read(panelState)
+  const { checking, computer, reading, problem, lastGoodAt } = state
   return (
     <Stack gap="lg">
       <Row justify="between">
@@ -254,7 +260,7 @@ export default function Panel() {
         </Text>
         <Button size="sm" variant="outline" icon="refresh" disabled={checking} onPress={refresh}>{checking ? 'Checking' : 'Refresh'}</Button>
       </Row>
-      {source && <Text size="sm" muted>{`Numbers from ${source}`}</Text>}
+      {(computer || !problem) && <Text size="sm">{sourceLine(state)}</Text>}
       {problem ? problemView(problem) : reading ? readingView(reading) : <Skeleton lines={6} label="Reading Spillover" />}
       <Separator />
       <Text size="sm" muted>This panel only reads. To move a chat, change a folder's account or pause delegates, ask the Spillover ops bot.</Text>

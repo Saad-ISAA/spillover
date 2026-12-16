@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { CheckFailed } from '../src/reading.ts'
-import { pickWorkspace, runCheck, workspaceChoices, type CheckSettings, type Host, type Workspace } from '../src/check.ts'
+import { pickWorkspace, runCheck, workspaceChoices, type Host, type Target } from '../src/check.ts'
+import type { Listed, Workspace } from '../src/follow.ts'
 import { payload, terminal } from './answers.ts'
 
 const WORKSPACES: Workspace[] = [
   { id: 'w1', name: 'garden', path: '/Users/me/garden', hostId: 'local' },
   { id: 'w2', name: 'garden', path: '/srv/garden', project: 'plants', hostId: 'runtime:box' },
-  { id: 'w3', name: 'orchard', path: '/srv/orchard', hostId: 'runtime:box' }
+  { id: 'w3', name: 'orchard', path: '/srv/orchard', hostId: 'runtime:box' },
+  { id: 'w4', name: 'meadow', path: '/Users/me/meadow', hostId: 'local' }
 ]
-const SETTINGS: CheckSettings = { workspace: 'orchard', host: '', spilloverPath: 'spillover', ssh: '' }
+const SETTINGS = { workspace: 'garden', spilloverPath: 'spillover' }
+const LISTED: Listed = { workspaces: WORKSPACES, truncated: false }
+const HERE: Target = { ssh: null, name: 'this computer' }
+const THERE: Target = { ssh: 'user@host', name: 'user@host' }
 const orcaError = (code: string, message = code, retryAfterMs?: number) => Object.assign(new Error(message), { code, retryAfterMs })
 
 /** A host whose terminal answers with `reads`, one per read; the last one repeats. */
@@ -19,7 +24,6 @@ function fakeHost(reads: ((nonce: string, command: string) => string[] | Error)[
   const host = {
     async call(method: string, params: any) {
       calls.push({ method, params })
-      if (method === 'workspace.list') return { workspaces: WORKSPACES, truncated: false }
       if (method === 'terminal.create') {
         if (create) throw create
         command = params.command
@@ -41,7 +45,8 @@ function fakeClock() {
   const slept: number[] = []
   return { slept, now: () => at, sleep: async (ms: number) => void (slept.push(ms), (at += ms)) }
 }
-const run = (host: Host, settings = SETTINGS, clock = fakeClock()) => runCheck(host, settings, clock, new AbortController().signal)
+const run = (host: Host, target = HERE, clock = fakeClock(), settings = SETTINGS, listed = LISTED) =>
+  runCheck(host, settings, target, listed, clock, new AbortController().signal)
 const problemOf = async (promise: Promise<unknown>) => {
   const error = await promise.then(() => assert.fail('expected a failure'), (e) => e)
   assert.ok(error instanceof CheckFailed, String(error))
@@ -53,25 +58,24 @@ const typed = (_: string, command: string) => [`me@box:~$ ${command}`]
 describe('a check', () => {
   test('opens one terminal in the chosen workspace, reads only that one and closes it', async () => {
     const { host, calls, of } = fakeHost([() => [], typed, answered])
-    const { reading, source } = await run(host)
-    assert.deepEqual([reading.version, source], ['0.1.29', 'runtime:box'])
-    assert.deepEqual(calls.map((c) => c.method), ['workspace.list', 'terminal.create', 'terminal.read', 'terminal.read', 'terminal.read', 'terminal.close'])
-    assert.equal(of('terminal.create')[0]!.params.workspaceId, 'w3')
+    assert.equal((await run(host)).version, '0.1.29')
+    assert.deepEqual(calls.map((c) => c.method), ['terminal.create', 'terminal.read', 'terminal.read', 'terminal.read', 'terminal.close'])
+    assert.equal(of('terminal.create')[0]!.params.workspaceId, 'w1')
     assert.ok([...of('terminal.read'), ...of('terminal.close')].every((c) => c.params.terminalId === 'mine'))
   })
 
   test('waits as long as Orca asks when it is called too often', async () => {
     const clock = fakeClock()
     const { host } = fakeHost([() => orcaError('rate_limited', 'slow down', 9000), answered])
-    await run(host, SETTINGS, clock)
+    await run(host, HERE, clock)
     assert.deepEqual(clock.slept, [1000, 9000])
   })
 
-  test('a host that is not connected', async () => {
-    const { host, of } = fakeHost([], orcaError('unavailable', 'the host that owns this is not connected'))
+  test('a terminal that cannot be opened', async () => {
+    const { host, of } = fakeHost([], orcaError('unavailable', 'terminals are not ready'))
     const problem = await problemOf(run(host))
     assert.equal(problem.code, 'unreachable')
-    assert.match(problem.detail, /not connected/)
+    assert.match(problem.detail, /on this computer: terminals are not ready/)
     assert.equal(of('terminal.close').length, 0)
   })
 
@@ -90,21 +94,19 @@ describe('a check', () => {
 
   test('a path that cannot be quoted never reaches a terminal', async () => {
     const { host, calls } = fakeHost([answered])
-    assert.equal((await problemOf(run(host, { ...SETTINGS, spilloverPath: 'x\\y' }))).code, 'bad-path')
+    assert.equal((await problemOf(run(host, HERE, fakeClock(), { ...SETTINGS, spilloverPath: 'x\\y' }))).code, 'bad-path')
     assert.equal(calls.length, 0)
   })
 })
 
 describe('a check over SSH', () => {
-  const SSH: CheckSettings = { ...SETTINGS, workspace: 'garden', ssh: 'user@host' }
   const nonceIn = (command: string) => command.match(/SPILLOVER ([0-9a-f]{16}) /)![1]!
   const ended = (exit: number | string, text: string) => (_: string, command: string) =>
     [`me@mac ~ % ${command}`, `<<SPILLOVER:${nonceIn(command)}:SSH>>`, ...text.split('\n'), `<<SPILLOVER:${nonceIn(command)}:SSH:${exit}>>`]
 
-  test('opens its terminal on this computer and names the far machine', async () => {
+  test('opens its terminal on this computer', async () => {
     const { host, of } = fakeHost([typed, (_, command) => terminal(nonceIn(command), command, payload())])
-    const { reading, source } = await run(host, SSH)
-    assert.deepEqual([reading.version, source], ['0.1.29', 'user@host over SSH'])
+    assert.equal((await run(host, THERE)).version, '0.1.29')
     const { workspaceId, command } = of('terminal.create')[0]!.params
     assert.equal(workspaceId, 'w1')
     assert.match(command, / -- "\$3" "\$4" .*'user@host'/)
@@ -112,17 +114,22 @@ describe('a check over SSH', () => {
   })
 
   test('a destination that cannot be used opens no terminal, and reads no other machine', async () => {
-    for (const ssh of [' ', '-oProxyCommand=x', 'user@host -v', "user@ho'st", 'user@host;id', '$(id)@host', 'user@host\nid']) {
+    for (const ssh of ['', '-oProxyCommand=x', 'user@host -v', "user@ho'st", 'user@host;id', '$(id)@host', 'user@host\nid']) {
       const { host, calls } = fakeHost([answered])
-      assert.equal((await problemOf(run(host, { ...SSH, ssh }))).code, 'bad-destination')
+      assert.equal((await problemOf(run(host, { ssh, name: 'x' }))).code, 'bad-destination')
       assert.equal(calls.length, 0)
     }
   })
 
-  test('a workspace on another host is refused, whatever the host setting says', async () => {
-    const { host, of } = fakeHost([answered])
-    assert.equal((await problemOf(run(host, { ...SSH, workspace: 'orchard', host: 'runtime:box' }))).code, 'workspace-not-local')
-    assert.equal(of('terminal.create').length, 0)
+  test('a failure to open the terminal names the computer that was not read', async () => {
+    const { host } = fakeHost([], orcaError('unavailable'))
+    assert.match((await problemOf(run(host, THERE))).title, /user@host/)
+  })
+
+  test('without a workspace list it opens no terminal and says which computer was not read', async () => {
+    const { host, calls } = fakeHost([answered])
+    const problem = await problemOf(runCheck(host, SETTINGS, THERE, null, fakeClock(), new AbortController().signal))
+    assert.deepEqual([problem.code, problem.title, calls.length], ['unreachable', "Couldn't check user@host", 0])
   })
 
   for (const [name, read, code] of [
@@ -133,37 +140,36 @@ describe('a check over SSH', () => {
     test(`${name} is an error, and the terminal is still closed`, async () => {
       const { host, of } = fakeHost([read])
       const clock = fakeClock()
-      assert.equal((await problemOf(run(host, SSH, clock))).code, code)
+      assert.equal((await problemOf(run(host, THERE, clock))).code, code)
       assert.ok(clock.now() < 95_000)
       assert.equal(of('terminal.close').length, 1)
     })
   }
-
-  test('the picker offers only this computer', () => {
-    assert.deepEqual(workspaceChoices(WORKSPACES, true).map((c) => c.id), ['w1'])
-  })
 })
 
-describe('picking the workspace', () => {
-  const pick = (workspace: string, host = '') => pickWorkspace(WORKSPACES, { ...SETTINGS, workspace, host })
-  const code = (workspace: string, host?: string) => {
+describe('picking the workspace for the terminal', () => {
+  const pick = (workspace: string, rows = WORKSPACES) => {
     try {
-      return pick(workspace, host).id
+      return pickWorkspace(rows, workspace).id
     } catch (error) {
       return (error as CheckFailed).problem.code
     }
   }
-  test('by id, path or name, with the host to tell two apart', () => {
-    assert.equal(code('w1'), 'w1')
-    assert.equal(code('/srv/garden'), 'w2')
-    assert.equal(code(' orchard '), 'w3')
-    assert.equal(code('garden', 'runtime:box'), 'w2')
-    assert.equal(code('garden'), 'workspace-ambiguous')
-    assert.equal(code(''), 'no-workspace')
-    assert.equal(code('orchard', 'local'), 'workspace-not-found')
+
+  test('by id, path or name, only on this computer', () => {
+    assert.deepEqual(['w1', '/Users/me/garden', ' garden ', 'meadow'].map((w) => pick(w)), ['w1', 'w1', 'w1', 'w4'])
+    assert.deepEqual(['w3', 'orchard', '/srv/garden', '', 'gone'].map((w) => pick(w)), ['workspace-not-local', 'workspace-not-local', 'workspace-not-local', 'no-workspace', 'workspace-not-found'])
+    assert.equal(pick('garden', [...WORKSPACES, { id: 'w5', name: 'garden', path: '/Users/me/b', hostId: 'local' }]), 'workspace-ambiguous')
   })
 
-  test('the list puts other machines first', () => {
-    assert.deepEqual(workspaceChoices(WORKSPACES).map((c) => c.label), ['garden, plants, runtime:box', 'orchard, runtime:box', 'garden, this computer'])
+  test('an id that another computer has too, or a row without a host, gets no terminal', () => {
+    const twins = [...WORKSPACES, { id: 'w1', name: 'garden', path: '/srv/twin', hostId: 'runtime:box' }]
+    assert.deepEqual([pick('w1', twins), pick('garden', twins)], ['workspace-ambiguous', 'workspace-ambiguous'])
+    assert.equal(pick('loose', [{ id: 'w6', name: 'loose', path: '/Users/me/loose', hostId: null }]), 'workspace-not-local')
+    assert.deepEqual(workspaceChoices(twins).map((c) => c.id), ['w4'])
+  })
+
+  test('the picker offers only this computer', () => {
+    assert.deepEqual(workspaceChoices(WORKSPACES).map((c) => c.label), ['garden', 'meadow'])
   })
 })

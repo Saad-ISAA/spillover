@@ -111,18 +111,51 @@ export const gatewayState = (gateway: Gateway) => GATEWAY[gateway.state]
 
 export type StatusItem = { text: string; tone: Tone; tooltip: string }
 
-/** The status bar item: the account new chats start on, its tightest limit and the gateway. */
+/** Whose numbers these are, and why that computer. The panel and the commands both say it. */
+export function sourceLine({ computer, reading, problem }: PanelState): string {
+  if (!computer) return 'Working out which computer to show.'
+  const lead = reading ? 'Numbers from' : problem ? 'No numbers from' : 'Reading'
+  return `${lead} ${computer.name}${computer.picked ? ', your pick' : ''}. ${computer.why}`
+}
+
+/** What the refresh command answers. */
+export function summary(state: PanelState, now: number, locale?: string, timeZone?: string): string {
+  const { problem } = state
+  return `${sourceLine(state)} ${problem ? `${problem.title}. ${problem.detail}` : statusItem(state, now, locale, timeZone).text}`
+}
+
+// Orca refuses a longer text or tooltip, and would go on showing the old one.
+const TEXT_MAX = 64
+const TOOLTIP_MAX = 256
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+/** Keeps both ends: hosts often differ only in one of them. */
+const short = (name: string) => (name.length > 24 ? `${name.slice(0, 12)}…${name.slice(-11)}` : name)
+const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1)
+
 export function statusItem(state: PanelState, now: number, locale?: string, timeZone?: string): StatusItem {
-  const { problem, reading, source, lastGoodAt } = state
+  const item = statusParts(state, now, locale, timeZone)
+  const { computer } = state
+  if (!computer) return { ...item, text: `Spillover: ${item.text}` }
+  const name = computer.picked ? short(computer.name) : capital(computer.name)
+  return {
+    tone: item.tone,
+    text: clip(`${name}: ${item.text}`, TEXT_MAX),
+    tooltip: clip(`${sourceLine({ ...state, computer: { ...computer, name: clip(computer.name, 100) } })} ${item.tooltip}`, TOOLTIP_MAX)
+  }
+}
+
+/** The status bar item without its computer: the account new chats start on, its tightest limit and the gateway. */
+function statusParts(state: PanelState, now: number, locale?: string, timeZone?: string): StatusItem {
+  const { problem, reading, lastGoodAt } = state
   if (problem) {
     const last = lastGoodAt === null ? 'Not read since Orca started' : `Last read ${clock(lastGoodAt, now, locale, timeZone)}`
     return {
-      text: problem.code === 'no-workspace' ? 'Spillover: set up' : 'Spillover: no data',
+      text: problem.code === 'no-workspace' ? 'set up Spillover' : 'no data',
       tone: problem.code === 'no-workspace' ? 'neutral' : 'warning',
       tooltip: `${problem.title}. ${last}.`
     }
   }
-  if (!reading) return { text: 'Spillover', tone: 'neutral', tooltip: 'Spillover: checking' }
+  if (!reading) return { text: 'checking', tone: 'neutral', tooltip: lastGoodAt === null ? 'Not read since Orca started.' : `Last read ${clock(lastGoodAt, now, locale, timeZone)}.` }
   const account = reading.limits.ok ? (reading.limits.value.find((a) => a.current) ?? null) : null
   const window = account && tightest(account, now)
   const gateway = reading.gateway.ok ? gatewayState(reading.gateway.value) : null
@@ -137,7 +170,7 @@ export function statusItem(state: PanelState, now: number, locale?: string, time
     tone,
     tooltip: [
       window ? `${windowName(window.kind)} limit: ${windowLine(window, now, locale, timeZone)}` : 'Spillover',
-      lastGoodAt === null ? '' : `Read ${clock(lastGoodAt, now, locale, timeZone)}${source ? ` from ${source}` : ''}`
+      lastGoodAt === null ? '' : `Read ${clock(lastGoodAt, now, locale, timeZone)}`
     ]
       .filter(Boolean)
       .join('. ')

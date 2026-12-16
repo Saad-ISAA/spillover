@@ -90,13 +90,25 @@ export type Problem = {
   detail: string
 }
 
+/** The computer on screen. Set and cleared together with its numbers. */
+export type Computer = {
+  name: string
+  /** The person's pick from the settings, not a computer Orca named. */
+  picked: boolean
+  /** Why this one is shown: a sentence about the focused workspace. */
+  why: string
+}
+
 export type PanelState = {
+  /** Grows with every change, so a late answer never replaces a newer one. */
+  rev: number
   checking: boolean
-  /** Null after a failed check, so old numbers never stay up. */
+  /** Null only while it is being decided; then there are no numbers either. */
+  computer: Computer | null
+  /** This computer's numbers. Null after a failed check, so old numbers never stay up. */
   reading: Reading | null
   problem: Problem | null
-  /** The machine the reading came from, as the panel names it. */
-  source: string | null
+  /** When this computer last answered. */
   lastGoodAt: number | null
 }
 

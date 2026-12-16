@@ -192,7 +192,7 @@ Setting the ops bot also sets its folder to Claude Haiku, on the folder's own ac
 
 #### Spillover in Orca's sidebar
 
-[A plugin for the Orca desktop app](integrations/orca-plugin/README.md) shows the same answers in a panel and the status bar: limits and forecasts, usage per bot and account, moves and resumes, delegate savings and the health of the delegate gateway. Spillover can run on that computer or on another machine Orca is connected to. The panel only reads.
+[A plugin for the Orca desktop app](integrations/orca-plugin/README.md) shows the same answers in a panel and the status bar: limits and forecasts, usage per bot and account, moves and resumes, delegate savings and the health of the delegate gateway. It follows the workspace you have focused: that computer's own Spillover, or the one on another computer you pick. The panel only reads.
 
 ### Delegates
 

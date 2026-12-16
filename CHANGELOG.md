@@ -4,10 +4,11 @@
 
 - A plugin for the Orca desktop app (`integrations/orca-plugin`): a sidebar panel and a status bar
   item with limits and forecasts, usage per bot and account, moves and resumes, delegate savings
-  by day and night, and the delegate gateway's health. It reads Spillover on this computer or on
-  another machine through an Orca terminal that closes after each check, and changes nothing. A
-  machine whose workspaces Orca doesn't show to plugins, such as a Remote Orca Server, is read
-  over SSH (`user@host` in the plugin's settings).
+  by day and night, and the delegate gateway's health. It follows the focused workspace: this
+  computer when the workspace is certain to be on it, otherwise the computer you picked in the
+  plugin's settings (`user@host`), read over SSH, because Orca doesn't tell plugins where a
+  workspace is. It always names the computer its numbers are from, and never shows one in place of
+  the other. It reads through an Orca terminal that closes after each check, and changes nothing.
 - The delegate gateway stays up: it runs as a systemd user service (Linux) or a LaunchAgent (Mac)
   that starts it again whenever it ends, and its launcher restarts it when the port stops
   answering, with growing waits (at most a minute). `spillover delegate gateway install|uninstall`

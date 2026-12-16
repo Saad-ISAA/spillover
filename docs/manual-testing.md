@@ -99,3 +99,107 @@ instead; the existing login must be kept.
 - [ ] A tier folder's new chat runs on the tier's model. After `spillover delegate pause` the next
       one runs on the tier's Claude model, and the page says why.
 - [ ] *Follow the folders above* returns the folder to what the folder above it has.
+
+## 12. The Orca panel follows the focused workspace
+
+You need a Mac with the Orca desktop app and Spillover, and a second computer, `user@host`, that runs
+Spillover and a Remote Orca Server this Orca is paired with. The examples use a workspace `garden` on
+the Mac and a workspace `orchard` on `user@host`. The two computers need different numbers, such as
+different account names.
+
+Set up:
+
+1. Run `ssh user@host true` on the Mac. It must end without asking for anything.
+2. Run `orca plugin install "$PWD/integrations/orca-plugin"`, or `orca plugin update local.spillover`
+   if it is installed. Compare the list with the plugin's README: it has `workspace.changed` under
+   events and no other new access. Run the command Orca prints with `--approve`.
+3. In Settings → Plugins → Spillover set *Workspace* to `garden` and *Reach Spillover over SSH* to
+   `user@host`.
+
+Local workspace:
+
+4. Focus `garden` and open the Spillover panel.
+   - [ ] It says *Numbers from this computer. The focused workspace is on it.*
+   - [ ] The status bar item starts with *This computer:* and has the same account.
+   - [ ] **Spillover: Refresh now** in the command palette names this computer too.
+
+Remote workspace:
+
+5. Focus `orchard`.
+   - [ ] The Mac's numbers disappear at once. No moment shows them under `user@host`.
+   - [ ] The panel then says *Numbers from user@host, your pick.* and why, and the account is the one
+         on `user@host`. The status bar item starts with *user@host:*, and the command agrees.
+
+Nothing focused:
+
+6. Close every workspace tab, so that Orca shows its start screen.
+   - [ ] The panel or the status bar item's tooltip says *user@host, your pick. Orca reports no
+         focused workspace.*
+
+Fast switching:
+
+7. Press Refresh, then switch `garden` → `orchard` → `garden` → `orchard` within two seconds, and wait
+   20 seconds. Do it again ending on `garden`.
+   - [ ] At every moment the account matches the computer that is named. The end matches the focus.
+   - [ ] No "Spillover check" terminal stays open in `garden`.
+
+Remote unreachable:
+
+8. Focus `garden`, turn off the network path to `user@host` (its VPN, or stop SSH there), set
+   *Minutes between checks* to 1 and focus `orchard`.
+   - [ ] Within about 15 seconds: *No numbers from user@host, your pick.* and *Couldn't reach
+         user@host* (or *No machine found for*). The status bar says *user@host: no data*. The Mac's
+         numbers do not appear.
+   - [ ] `garden` still shows the Mac. With the path back, `orchard` works again after Refresh.
+
+No remote picked:
+
+9. Focus `orchard` and clear *Reach Spillover over SSH*.
+   - [ ] The numbers go at once. Then the Mac's numbers, named *this computer*, with *No other
+         computer is picked in the plugin's settings.*
+   - [ ] Set it to `user@host` again: the panel goes back to `user@host`.
+
+The focused id against `workspace.list`, in case a remote workspace has the id of a local one:
+
+10. Make a throwaway plugin that counts the rows with the focused id, and load it:
+
+    ```sh
+    mkdir /tmp/focus-probe && cd /tmp/focus-probe
+    cat > orca-plugin.json <<'EOF'
+    {
+      "manifestVersion": 2,
+      "execution": "trusted-worker",
+      "id": "focus-probe",
+      "name": "Focus probe",
+      "version": "0.0.1",
+      "description": "Prints how many listed workspaces have the focused one's id.",
+      "engines": { "orca": ">=1.4.259" },
+      "pluginApi": 1,
+      "main": "main.mjs",
+      "capabilities": [{ "kind": "workspace:read" }],
+      "contributes": { "commands": [{ "id": "compare", "title": "Focus probe: Compare" }] }
+    }
+    EOF
+    cat > main.mjs <<'EOF'
+    export default (orca) =>
+      orca.commands.register('compare', async () => {
+        const focus = await orca.host.call('workspace.readContext')
+        const { workspaces, truncated } = await orca.host.call('workspace.list')
+        const rows = workspaces.filter((w) => w.id === focus?.workspaceId)
+        const line = `focused: ${focus?.displayName ?? 'none'}; rows with its id: ${rows.length} (${rows.map((w) => `${w.name} on ${w.hostId}`).join(', ')}); cut short: ${truncated}`
+        orca.log(line)
+        return line
+      })
+    EOF
+    orca plugin dev load /tmp/focus-probe   # then the command it prints with --approve
+    ```
+
+11. Focus `garden`, then `orchard`, then a second workspace on `user@host` made from the same
+    repository as one on the Mac. Run **Focus probe: Compare** from the command palette each time, or
+    read the lines with `orca plugin logs local.focus-probe`.
+    - [ ] `garden`: *rows with its id: 1 (garden on local)*.
+    - [ ] Each remote one: *rows with its id: 0*, or a row whose host is not `local`.
+    - [ ] A remote one with *1 (… on local)* is the known gap: the panel would show the Mac for it.
+          Note both workspaces and report it.
+    - [ ] Every line ends with *cut short: false*. With *true* the panel always shows the pick.
+12. Remove it: `orca plugin dev unload /tmp/focus-probe && rm -r /tmp/focus-probe`.

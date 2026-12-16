@@ -17,6 +17,7 @@
     { "kind": "settings:own" }
   ],
   "contributes": {
+    "events": [{ "on": "workspace.changed" }],
     "panels": [
       { "id": "insights", "title": "Spillover", "icon": "gauge", "entry": "src/panel.tsx", "ui": "components" }
     ],
@@ -37,25 +38,16 @@
       {
         "key": "workspace",
         "title": "Workspace",
-        "description": "A workspace on the machine where Spillover runs: its name, path or id. The plugin opens one short-lived terminal there for each check. You can also pick it in the panel.",
+        "description": "A workspace on this computer: its name, path or id. Each check opens one short-lived terminal there, also when it reads another computer. You can pick it in the panel.",
         "type": "string",
         "default": "",
         "maxLength": 1024,
         "placeholder": "my-project"
       },
       {
-        "key": "host",
-        "title": "Host",
-        "description": "Only needed when two hosts have a workspace with the same name: the host id, such as local or runtime:my-server.",
-        "type": "string",
-        "default": "",
-        "maxLength": 256,
-        "placeholder": "Any host"
-      },
-      {
         "key": "ssh",
         "title": "Reach Spillover over SSH",
-        "description": "For a machine whose workspaces the panel does not list, such as a Remote Orca Server: user@host, or a host from your ssh config. The check then runs ssh in a workspace on this computer, so pick one here above. It must connect without asking for anything. Leave empty to read the workspace's own machine.",
+        "description": "The other computer you pick: user@host, or a host from your ssh config. It is shown whenever the focused workspace is not certain to be on this computer, because Orca does not tell plugins where that workspace is. It must connect without asking for anything. Leave empty to see only this computer.",
         "type": "string",
         "default": "",
         "maxLength": 255,
@@ -64,7 +56,7 @@
       {
         "key": "spilloverPath",
         "title": "Spillover command",
-        "description": "The spillover command on the machine where Spillover runs. Give a full path if it is not found there; over SSH fewer folders are searched.",
+        "description": "The spillover command, on this computer and on the one you pick. Give a full path if it is not found; over SSH fewer folders are searched. ~ is the home folder on each.",
         "type": "string",
         "default": "spillover",
         "maxLength": 512

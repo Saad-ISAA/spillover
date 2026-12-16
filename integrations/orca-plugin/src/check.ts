@@ -1,17 +1,20 @@
-// One check: pick the workspace, open a terminal there with the command, wait for the answer and
-// close the terminal. Orca lets a plugin type only into the focused workspace, so a terminal is
+// One check of one computer: open a terminal on this computer with the command, wait for the answer
+// and close the terminal. Orca lets a plugin type only into the focused workspace, so a terminal is
 // opened per check instead of typing into an old one.
 import { randomBytes } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { isHere, type Decision, type Listed, type Workspace } from './follow.ts'
 import type { Reading, WorkspaceChoice } from './protocol.ts'
 import { CheckFailed, readSections, shownText } from './reading.ts'
 import { findSshEnd, sshCheckCommand, sshDestination, sshProblem } from './ssh.ts'
 import { checkCommand, findAnswer, quotePath, unpack } from './terminal-answer.ts'
 
 export type Host = Pick<OrcaWorkerApi['host'], 'call'>
-export type CheckSettings = { workspace: string; host: string; spilloverPath: string; ssh: string }
-export type Workspace = { id: string; name: string; path: string; project?: string | null; hostId: string | null }
-export type Clock = { now(): number; sleep(ms: number): Promise<void> }
+export type CheckSettings = { workspace: string; spilloverPath: string }
+/** The computer to read, from `decide`: over `ssh`, or this one when that is null. */
+export type Target = Pick<Decision, 'ssh' | 'name'>
+/** `sleep` ends early when the signal aborts. */
+export type Clock = { now(): number; sleep(ms: number, signal: AbortSignal): Promise<void> }
 
 const TITLE = 'Spillover check'
 const GIVE_UP_AFTER_MS = 90_000
@@ -21,95 +24,69 @@ const RETRYABLE = new Set(['rate_limited', 'timeout', 'unavailable'])
 const failure = (error: unknown): { code: string; message: string; retryAfterMs?: number } =>
   error as { code: string; message: string; retryAfterMs?: number }
 
-function unreachable(error: unknown): CheckFailed {
+/** The terminal is always on this computer, so this is never the far machine's fault. */
+function unreachable(error: unknown, { ssh, name }: Target): CheckFailed {
   const reason = shownText(String(failure(error)?.message ?? error), 200)
-  return new CheckFailed('unreachable', "Couldn't reach that machine", `Orca could not use a terminal there: ${reason}. Check that the host is connected in Orca, then refresh.`)
-}
-
-const isLocal = (w: Workspace) => (w.hostId ?? 'local') === 'local'
-
-/** Where the check's terminal opens, and which machine it reads. Over SSH the terminal must be on
- *  this computer, whose ssh keys and config the person set up; the host setting plays no part. */
-function target(workspaces: readonly Workspace[], settings: CheckSettings, destination: string | null) {
-  if (destination === null) {
-    const workspace = pickWorkspace(workspaces, settings)
-    return { workspace, source: isLocal(workspace) ? 'this computer' : shownText(workspace.hostId) }
-  }
-  const source = `${destination} over SSH`
-  const anyHost = { ...settings, host: '' }
-  try {
-    return { workspace: pickWorkspace(workspaces.filter(isLocal), anyHost), source }
-  } catch (error) {
-    if (!(error instanceof CheckFailed) || error.problem.code !== 'workspace-not-found') throw error
-    throw new CheckFailed('workspace-not-local', 'Pick a workspace on this computer', `Spillover is read from ${destination} over SSH, so the check's terminal opens on this computer. The workspace in the settings is not one here.`)
-  }
-}
-
-/** The workspace the settings name, by id first, then by path or name. */
-export function pickWorkspace(workspaces: readonly Workspace[], settings: CheckSettings): Workspace {
-  const wanted = settings.workspace.trim()
-  const host = settings.host.trim()
-  if (!wanted) {
-    throw new CheckFailed('no-workspace', 'Pick a workspace', 'Choose any workspace on the machine where Spillover runs. Each check opens a terminal there for a few seconds.')
-  }
-  const onHost = workspaces.filter((w) => !host || (w.hostId ?? 'local') === host)
-  for (const matches of [
-    onHost.filter((w) => w.id === wanted),
-    onHost.filter((w) => w.path === wanted),
-    onHost.filter((w) => w.name === wanted)
-  ]) {
-    if (matches.length === 1) return matches[0]!
-    if (matches.length > 1) {
-      throw new CheckFailed('workspace-ambiguous', 'More than one workspace matches', 'Pick one below, or set the host in the plugin\'s settings.')
-    }
-  }
-  throw new CheckFailed(
-    'workspace-not-found',
-    'Workspace not found',
-    'Orca has no workspace like the one in the settings. Its host may be disconnected, or the workspace was removed. Pick another below.'
+  return new CheckFailed(
+    'unreachable',
+    ssh === null ? "Couldn't use a terminal on this computer" : `Couldn't check ${name}`,
+    `Orca could not use a terminal on this computer: ${reason}. Refresh to try again.`
   )
 }
 
-export async function listWorkspaces(host: Host): Promise<Workspace[]> {
-  try {
-    return (await host.call('workspace.list')).workspaces
-  } catch (error) {
-    throw unreachable(error)
+/** Two rows with one id leave it open on which computer a terminal would start. */
+const hasOwnId = (w: Workspace, all: readonly Workspace[]) => all.filter(({ id }) => id === w.id).length === 1
+
+/** The workspace on this computer that the setting names, by id first, then by path or name. The
+ *  check's terminal opens there, over SSH too: this computer has the person's keys and config. */
+export function pickWorkspace(workspaces: readonly Workspace[], setting: string): Workspace {
+  const wanted = setting.trim()
+  if (!wanted) {
+    throw new CheckFailed('no-workspace', 'Pick a workspace', 'Choose any workspace on this computer. Each check opens a terminal there for a few seconds.')
   }
+  const named = (['id', 'path', 'name'] as const).map((field) => workspaces.filter((w) => w[field] === wanted))
+  for (const matches of named.map((rows) => rows.filter(isHere))) {
+    if (matches.length === 1 && hasOwnId(matches[0]!, workspaces)) return matches[0]!
+    if (matches.length) throw new CheckFailed('workspace-ambiguous', 'More than one workspace matches', 'Pick one below.')
+  }
+  if (named.some((rows) => rows.length)) {
+    throw new CheckFailed('workspace-not-local', 'Pick a workspace on this computer', 'The check\'s terminal opens on this computer, and the workspace in the settings is not one here. To see another computer, set "Reach Spillover over SSH" in the plugin\'s settings.')
+  }
+  throw new CheckFailed('workspace-not-found', 'Workspace not found', 'Orca has no workspace like the one in the settings. It may have been removed. Pick another below.')
 }
 
-/** Workspaces for the panel's picker, other machines first: Spillover's host is usually one. With
- *  an SSH destination only this computer's, where the terminal opens. */
-export function workspaceChoices(workspaces: readonly Workspace[], overSsh = false): WorkspaceChoice[] {
+export async function listWorkspaces(host: Host): Promise<NonNullable<Listed>> {
+  const { workspaces, truncated } = await host.call('workspace.list')
+  return { workspaces, truncated }
+}
+
+/** This computer's workspaces, for the panel's picker. */
+export function workspaceChoices(workspaces: readonly Workspace[]): WorkspaceChoice[] {
   return workspaces
-    .filter((w) => !overSsh || isLocal(w))
-    .sort((a, b) => Number(isLocal(a)) - Number(isLocal(b)) || a.name.localeCompare(b.name))
+    .filter((w) => isHere(w) && hasOwnId(w, workspaces))
+    .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, 500)
-    .map((w) => ({
-      id: w.id,
-      label: [shownText(w.name), w.project && w.project !== w.name ? shownText(w.project) : '', isLocal(w) ? 'this computer' : shownText(w.hostId)]
-        .filter(Boolean)
-        .join(', ')
-    }))
+    .map((w) => ({ id: w.id, label: [shownText(w.name), w.project && w.project !== w.name ? shownText(w.project) : ''].filter(Boolean).join(', ') }))
 }
 
-export type Checked = { reading: Reading; source: string }
-
-export async function runCheck(host: Host, settings: CheckSettings, clock: Clock, signal: AbortSignal): Promise<Checked> {
+/** Reads the target once. It never reads another computer instead: it fails. */
+export async function runCheck(host: Host, settings: CheckSettings, target: Target, listed: Listed, clock: Clock, signal: AbortSignal): Promise<Reading> {
   const path = quotePath(settings.spilloverPath || 'spillover')
   if (path === null) {
     throw new CheckFailed('bad-path', "The Spillover command can't be used", "Give a path without backslashes or a leading dash in the plugin's settings.")
   }
-  const destination = settings.ssh === '' ? null : sshDestination(settings.ssh)
-  if (settings.ssh !== '' && destination === null) {
-    // Reading this computer instead would show the wrong machine's numbers.
+  const destination = target.ssh === null ? null : sshDestination(target.ssh)
+  if (target.ssh !== null && destination === null) {
     throw new CheckFailed(
       'bad-destination',
       "The SSH destination can't be used",
       'Give user@host or a host name from your ssh config, with letters, digits, dots, dashes and underscores only. Put a port or other options in your ssh config.'
     )
   }
-  const { workspace, source } = target(await listWorkspaces(host), settings, destination)
+  if (listed === null) {
+    throw new CheckFailed('unreachable', `Couldn't check ${target.name}`, 'Orca could not list its workspaces, and each check needs one on this computer for its terminal. The next try is in a minute.')
+  }
+  const workspace = pickWorkspace(listed.workspaces, settings.workspace)
   const nonce = randomBytes(8).toString('hex')
   const command = destination === null ? checkCommand(path, nonce) : sshCheckCommand(destination, path, nonce)
   let terminalId: string
@@ -118,11 +95,10 @@ export async function runCheck(host: Host, settings: CheckSettings, clock: Clock
       await host.call('terminal.create', { workspaceId: workspace.id, title: TITLE, command })
     ).terminalId
   } catch (error) {
-    throw unreachable(error)
+    throw unreachable(error, target)
   }
   try {
-    const answer = await waitForAnswer(host, terminalId, nonce, destination, clock, signal)
-    return { reading: readSections(unpackOrFail(answer)), source }
+    return readSections(unpackOrFail(await waitForAnswer(host, terminalId, nonce, target, destination, clock, signal)))
   } finally {
     // If Orca refuses, the terminal ends by itself a minute after it answered.
     await host.call('terminal.close', { terminalId }).catch(() => undefined)
@@ -133,6 +109,7 @@ async function waitForAnswer(
   host: Host,
   terminalId: string,
   nonce: string,
+  target: Target,
   destination: string | null,
   clock: Clock,
   signal: AbortSignal
@@ -140,13 +117,14 @@ async function waitForAnswer(
   const giveUpAt = clock.now() + GIVE_UP_AFTER_MS
   let wait = 1000
   while (clock.now() < giveUpAt && !signal.aborted) {
-    await clock.sleep(wait)
+    await clock.sleep(wait, signal)
+    if (signal.aborted) break
     wait = 1500
     let lines: readonly string[]
     try {
       lines = (await host.call('terminal.read', { terminalId, maxLines: MAX_LINES })).lines
     } catch (error) {
-      if (!RETRYABLE.has(failure(error).code)) throw unreachable(error)
+      if (!RETRYABLE.has(failure(error).code)) throw unreachable(error, target)
       wait = Math.max(wait, failure(error).retryAfterMs ?? 0)
       continue
     }
@@ -159,7 +137,7 @@ async function waitForAnswer(
       throw new CheckFailed(code, title, detail)
     }
   }
-  throw new CheckFailed('timed-out', 'No answer from that machine', 'The terminal opened, but Spillover did not answer within 90 seconds. Refresh to try again.')
+  throw new CheckFailed('timed-out', `No answer from ${target.name}`, 'The terminal opened, but Spillover did not answer within 90 seconds. Refresh to try again.')
 }
 
 const unreadable = () => new CheckFailed('unreadable', "Couldn't read the answer", 'The terminal returned something other than a complete answer. Refresh to try again.')

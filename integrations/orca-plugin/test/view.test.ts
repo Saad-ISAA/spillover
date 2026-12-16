@@ -3,13 +3,15 @@ import { describe, test } from 'node:test'
 import type { PanelState } from '../src/protocol.ts'
 import { readSections } from '../src/reading.ts'
 import { unpack } from '../src/terminal-answer.ts'
-import { clock, duration, moveLine, statusItem, tightest, tokens, windowLine, windowTone } from '../src/view.ts'
+import { clock, duration, moveLine, sourceLine, statusItem, summary, tightest, tokens, windowLine, windowTone } from '../src/view.ts'
 import { payload, type Sections } from './answers.ts'
 
 const NOW = Date.parse('2027-03-01T10:00:00Z')
+const PICKED = { name: 'user@host', picked: true, why: 'Orca reports no focused workspace.' }
+const HERE = { name: 'this computer', picked: false, why: 'The focused workspace is on it.' }
 const read = (changes: Sections = {}) => readSections(unpack(payload(changes)))
 const state = (over: Partial<PanelState> = {}): PanelState => ({
-  checking: false, reading: read(), problem: null, source: 'user@host over SSH', lastGoodAt: NOW - 60_000, ...over
+  rev: 1, checking: false, computer: PICKED, reading: read(), problem: null, lastGoodAt: NOW - 60_000, ...over
 })
 const status = (s: PanelState) => {
   const item = statusItem(s, NOW, 'en-GB', 'UTC')
@@ -61,24 +63,42 @@ test('every kind of move reads as a sentence', () => {
 describe('the status bar item', () => {
   test('current account, its tightest limit and the gateway', () => {
     const [text, tone, tooltip] = status(state())
-    assert.equal(text, 'Default 22% left · gateway up')
+    assert.equal(text, 'user@host: Default 22% left · gateway up')
     assert.equal(tone, 'warning')
-    assert.match(tooltip!, /^Weekly limit: Runs out.*\. Read 9:59 from user@host over SSH$/)
+    assert.match(tooltip!, /^Numbers from user@host, your pick\. Orca reports no focused workspace\. Weekly limit: Runs out.*\. Read 9:59$/)
   })
 
   test('gateway down', () => {
     const down = read({ gateway: { body: '{"answering":false,"installed":true,"running":false,"restarts":0}' } })
-    assert.equal(status(state({ reading: down }))[0], 'Default 22% left · gateway down')
+    assert.equal(status(state({ reading: down }))[0], 'user@host: Default 22% left · gateway down')
   })
 
   test('parts that could not be read', () => {
     const blind = read({ limit_forecast: { exit: 1 }, gateway: { exit: 1 } })
-    assert.equal(status(state({ reading: blind }))[0], 'limits unknown · gateway unknown')
+    assert.equal(status(state({ reading: blind }))[0], 'user@host: limits unknown · gateway unknown')
   })
 
-  test('a failed check shows no old numbers, only when it last worked', () => {
-    const problem = { code: 'unreachable', title: "Couldn't reach that machine", detail: '' } as const
-    assert.deepEqual(status(state({ reading: null, source: null, problem })), ['Spillover: no data', 'warning', "Couldn't reach that machine. Last read 9:59."])
-    assert.match(status(state({ reading: null, source: null, problem, lastGoodAt: null }))[2]!, /Not read since Orca started/)
+  test('a failed check shows no old numbers, only which computer failed and when it last worked', () => {
+    const problem = { code: 'unreachable', title: "Couldn't check user@host", detail: 'Refresh.' } as const
+    const failed = state({ reading: null, problem })
+    assert.deepEqual(status(failed), ['user@host: no data', 'warning', "No numbers from user@host, your pick. Orca reports no focused workspace. Couldn't check user@host. Last read 9:59."])
+    assert.match(status({ ...failed, lastGoodAt: null })[2]!, /Not read since Orca started/)
+    assert.equal(summary(failed, NOW), "No numbers from user@host, your pick. Orca reports no focused workspace. Couldn't check user@host. Refresh.")
+  })
+
+  test('names this computer, and says when it is still deciding', () => {
+    assert.equal(status(state({ computer: HERE }))[0], 'This computer: Default 22% left · gateway up')
+    assert.equal(sourceLine(state({ computer: HERE })), 'Numbers from this computer. The focused workspace is on it.')
+    assert.equal(sourceLine(state({ computer: HERE, reading: null })), 'Reading this computer. The focused workspace is on it.')
+    const deciding = state({ checking: true, computer: null, reading: null, lastGoodAt: null })
+    assert.equal(status(deciding)[0], 'Spillover: checking')
+    assert.equal(sourceLine(deciding), 'Working out which computer to show.')
+  })
+
+  test('stays within the lengths Orca accepts, or it would keep the old text', () => {
+    const name = `user@${'a'.repeat(240)}.example`
+    const [text, , tooltip] = status(state({ computer: { ...PICKED, name, why: 'x'.repeat(200) } }))
+    assert.ok(text!.length <= 64 && tooltip!.length <= 256)
+    assert.match(text!, /^user@aaaaaaa…aaa\.example: Default/)
   })
 })
