@@ -291,7 +291,7 @@ private struct FolderModelMenu: View {
         let name = current == .usual ? "as usual" : current.title.replacingOccurrences(of: "Claude ", with: "")
         Dropdown(title: "Model: \(name)", look: .chip, help: "\(report.summary). Applies to this folder and the folders below it.") {
             let choices = store.choices()
-            func item(_ c: FolderModels.Option) -> DropdownItem {
+            @MainActor func item(_ c: FolderModels.Option) -> DropdownItem {
                 .action(c.warning == nil ? c.title : "\(c.title) (other providers)…", checked: own && c.id == report.setting) {
                     if c.warning == nil { model.setModel(FolderModel(id: c.id), folder: folder) } else { asking = c }
                 }
