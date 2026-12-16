@@ -205,7 +205,7 @@ public struct McpLogins {
     public func chatConfig(for folder: String? = nil) -> URL? {
         let store = load()
         let ready = store.servers.filter { isReady($0, store) }
-        let chosen = folder.map { f in ready.filter { Self.gets($0, folder: f, rules: store.folders ?? [:]) } }
+        let chosen = folder.map { f in ready.filter { gets($0, folder: f, rules: store.folders ?? [:]) } }
             ?? ready.filter(\.inEveryFolder)
         guard !chosen.isEmpty || store.entries?.isEmpty == false else { return nil }
         // The common case, every folder's servers, is the shared file sync writes. It is brought
@@ -250,7 +250,7 @@ public struct McpLogins {
     /// The names of the servers a folder's chats get (signed in or not).
     public func serverNames(for folder: String) -> [String] {
         let store = load()
-        return store.servers.filter { Self.gets($0, folder: folder, rules: store.folders ?? [:]) }.map(\.name)
+        return store.servers.filter { gets($0, folder: folder, rules: store.folders ?? [:]) }.map(\.name)
     }
 
     /// For each folder: the servers its chats get, and whether it has its own rule.
@@ -259,8 +259,8 @@ public struct McpLogins {
         let rules = store.folders ?? [:]
         return folders.map { f in
             FolderServers(
-                folder: f, on: store.servers.filter { Self.gets($0, folder: f, rules: rules) }.map(\.name),
-                custom: rules[Self.key(f)] != nil)
+                folder: f, on: store.servers.filter { gets($0, folder: f, rules: rules) }.map(\.name),
+                custom: rules[stored(f, in: rules)] != nil)
         }
     }
 
@@ -272,7 +272,7 @@ public struct McpLogins {
             let names = Set(store.servers.map(\.name))
             for n in on + off where !names.contains(n) { throw McpError.unknown(n) }
             var rules = store.folders ?? [:]
-            let k = Self.key(folder)
+            let k = stored(folder, in: rules)
             if on.isEmpty && off.isEmpty {
                 rules[k] = nil
             } else {
@@ -289,10 +289,10 @@ public struct McpLogins {
     public func chooseFolder(_ folder: String, servers names: [String]) throws {
         let store = load()
         var rules = store.folders ?? [:]
-        rules[Self.key(folder)] = nil
+        rules[stored(folder, in: rules)] = nil
         var on: [String] = [], off: [String] = []
         for s in store.servers {
-            let inherited = Self.gets(s, folder: folder, rules: rules)
+            let inherited = gets(s, folder: folder, rules: rules)
             let wanted = names.contains(s.name)
             if wanted && !inherited { on.append(s.name) }
             if !wanted && inherited { off.append(s.name) }
@@ -618,16 +618,57 @@ public struct McpLogins {
         return try JSONSerialization.data(withJSONObject: ["mcpServers": entries], options: [.prettyPrinted, .sortedKeys])
     }
 
-    /// A folder as rules store it: absolute, standardized, no trailing slash.
-    static func key(_ folder: String) -> String {
-        let p = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath).standardizedFileURL.path
-        return p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+    /// A folder as `PathNormalizer` writes it, the same whether or not it exists yet: `display` is
+    /// what rules are stored under, `key` what they are compared by. A path that is not absolute is
+    /// taken from the current folder.
+    static func place(_ folder: String, env: SBEnvironment) -> NormalizedPath {
+        let absolute = folder.hasPrefix("/") || folder.hasPrefix("~") ? folder : FileManager.default.currentDirectoryPath + "/" + folder
+        return PathNormalizer.normalize(absolute, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)
+            ?? NormalizedPath(display: folder, key: folder)
     }
+
+    /// The rules under their folders' normal form. Older versions stored a folder as it was given,
+    /// through a link say, so two rules can turn out to be one folder's. They become one: a server
+    /// either of them turns off is off, since giving a folder a server it was denied is the worse
+    /// mistake. For the rest the rule that already has the normal form has the say, then the first
+    /// by name. A folder that is not an absolute path stays as it is.
+    static func normalized(_ rules: [String: FolderRule], env: SBEnvironment) -> [String: FolderRule] {
+        var out: [String: FolderRule] = [:]
+        var stored: [String: String] = [:]
+        let places = rules.map { folder, rule in
+            (folder, rule, PathNormalizer.normalize(folder, caseInsensitive: env.caseInsensitivePaths, home: env.home.path))
+        }
+        for (folder, rule, place) in places.sorted(by: { ($0.0 == $0.2?.display ? 0 : 1, $0.0) < ($1.0 == $1.2?.display ? 0 : 1, $1.0) }) {
+            guard let place else {
+                out[folder] = rule
+                continue
+            }
+            guard let first = stored[place.key], let kept = out[first] else {
+                stored[place.key] = place.display
+                out[place.display] = rule
+                continue
+            }
+            let off = Set(kept.off).union(rule.off)
+            out[first] = FolderRule(
+                on: Set(kept.on).union(rule.on).subtracting(off).sorted(), off: off.sorted(), others: kept.others.merging(rule.others) { mine, _ in mine })
+        }
+        return out
+    }
+
+    /// The stored folder that is `folder`, whatever its spelling.
+    private func stored(_ folder: String, in rules: [String: FolderRule]) -> String {
+        let place = Self.place(folder, env: env)
+        return rules[place.display] != nil ? place.display : rules.keys.first { compared($0) == place.key } ?? place.display
+    }
+
+    /// The compared form of a folder that `normalized` has been over.
+    private func compared(_ folder: String) -> String { env.caseInsensitivePaths ? folder.lowercased() : folder }
 
     /// Whether chats in `folder` get `server`: the most specific folder (itself or a parent) whose
     /// rule names the server decides; otherwise the server's own default.
-    static func gets(_ server: Server, folder: String, rules: [String: FolderRule]) -> Bool {
-        var path = key(folder)
+    private func gets(_ server: Server, folder: String, rules stored: [String: FolderRule]) -> Bool {
+        let rules = Dictionary(stored.map { (compared($0.key), $0.value) }) { first, _ in first }
+        var path = Self.place(folder, env: env).key
         while true {
             if let r = rules[path] {
                 if r.on.contains(server.name) { return true }
@@ -683,10 +724,11 @@ public struct McpLogins {
             if let initialFolders {
                 var rules = store.folders ?? [:]
                 for f in initialFolders {
-                    var r = rules[Self.key(f)] ?? FolderRule()
+                    let k = stored(f, in: rules)
+                    var r = rules[k] ?? FolderRule()
                     r.on = Array(Set(r.on + [name])).sorted()
                     r.off.removeAll { $0 == name }
-                    rules[Self.key(f)] = r
+                    rules[k] = r
                 }
                 store.folders = rules.isEmpty ? nil : rules
             }
@@ -799,7 +841,10 @@ public struct McpLogins {
 
     private func load() -> Store {
         guard SafeFS.trustProblem(storeFile, name: "mcp/servers.json") == nil, let data = try? Data(contentsOf: storeFile) else { return Store() }
-        return (try? JSONDecoder().decode(Store.self, from: data)) ?? Store()
+        var store = (try? JSONDecoder().decode(Store.self, from: data)) ?? Store()
+        // Only in memory: the file changes with the next save.
+        store.folders = store.folders.map { Self.normalized($0, env: env) }
+        return store
     }
 
     private func save(_ store: Store) throws {

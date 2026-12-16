@@ -22,6 +22,10 @@
   and is asked about first. It covers the folders below it, shows in `spillover status` and
   `where_am_i`, and is off until you set it. Naming an ops bot sets its folder to Claude Haiku
   unless that folder has a model of its own.
+- A folder's choice of MCP servers holds however the folder is named: through a link, and before it
+  exists. On a Mac this failed for folders under `/tmp`, `/var` and `/etc`. Two choices that turn
+  out to be for one folder become one, and a server either of them turned off stays off. A moved
+  chat in such a folder is no longer asked again whether the folder is trusted.
 - Connections in Setup (and `spillover connect herdr|orca [--check] [--json]`): Spillover finds
   Herdr's hc and Orca's data folder, profile and orca-ide by itself, and keeps what you choose
   instead in `connections.json` (owner-only). A read-only check shows each tool's version, whether

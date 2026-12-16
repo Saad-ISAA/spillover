@@ -63,6 +63,19 @@ final class MoveDialogsTests: XCTestCase {
         XCTAssertEqual(try state.carryTrust(folder: folder.path, from: work, to: team), .alreadyTrusted)
     }
 
+    /// Claude writes the folder's real path, whichever way the chat's folder is given. On a Mac
+    /// that is /private/tmp for /tmp.
+    func testTrustIsLookedUpUnderTheFoldersRealPath() throws {
+        let box = try Sandbox()
+        let real = try box.mkdir("private/site").path
+        let link = box.home.appendingPathComponent("link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: box.home.appendingPathComponent("private").path)
+        for path in [link + "/site", link + "/site/", real] { XCTAssertEqual(ClaudeAccountState.projectKey(path), real) }
+        XCTAssertEqual(ClaudeAccountState.projectKey(link + "/gone"), box.home.appendingPathComponent("private/gone").path)
+        XCTAssertNil(ClaudeAccountState.projectKey("site"))
+        XCTAssertEqual(ClaudeAccountState.projectKey("/"), "/")
+    }
+
     func testAFolderTheSourceNeverTrustedStaysUntrusted() throws {
         let box = try Sandbox(caseInsensitive: false)
         let (env, work, team, folder) = try accounts(box)

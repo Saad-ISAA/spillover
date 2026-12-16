@@ -119,8 +119,8 @@ public struct McpScopes {
         let named = local().filter { $0.name == name }
         guard !named.isEmpty else { throw ScopeError.unknown(name) }
         if let folder {
-            let k = McpLogins.key(folder)
-            guard let one = named.first(where: { McpLogins.key($0.folder) == k }) else { throw ScopeError.notInFolder(name, folder) }
+            let k = McpLogins.place(folder, env: env).key
+            guard let one = named.first(where: { McpLogins.place($0.folder, env: env).key == k }) else { throw ScopeError.notInFolder(name, folder) }
             return one
         }
         guard named.count == 1 else { throw ScopeError.severalFolders(name, named.map { shown($0.folder) }) }

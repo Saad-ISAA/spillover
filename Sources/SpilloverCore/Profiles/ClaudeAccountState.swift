@@ -115,12 +115,10 @@ public struct ClaudeAccountState {
         return try? JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted])
     }
 
-    /// Claude records a folder by its absolute path without a trailing slash.
+    /// Claude records a folder by its absolute path, links resolved, without a trailing slash.
     static func projectKey(_ folder: String) -> String? {
         guard folder.hasPrefix("/") else { return nil }
-        var path = (folder as NSString).standardizingPath
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path
+        return PathNormalizer.normalize(folder, caseInsensitive: false)?.display
     }
 
     // MARK: Reading

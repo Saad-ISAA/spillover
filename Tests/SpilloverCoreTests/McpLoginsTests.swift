@@ -339,6 +339,93 @@ final class McpLoginsTests: XCTestCase {
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// A list with three servers and the given folder rules, as a file holds them.
+    private func rules(_ folders: [String: Any], caseInsensitive: Bool = false) throws -> (box: Sandbox, logins: McpLogins, file: URL) {
+        var (box, env, runner) = try setup()
+        env.caseInsensitivePaths = caseInsensitive
+        let servers = ["a", "b", "c"].map { ["name": $0, "url": "https://\($0).example/mcp", "port": 34110, "headers": ["Authorization": "t"]] as [String: Any] }
+        let data = try JSONSerialization.data(withJSONObject: ["servers": servers, "folders": folders])
+        let file = try box.write(".spillover/mcp/servers.json", String(decoding: data, as: UTF8.self), mode: 0o600)
+        return (box, McpLogins(env: env, runner: runner), file)
+    }
+
+    private func savedRules(_ file: URL) throws -> [String: [String: Any]] {
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        return try XCTUnwrap(saved["folders"] as? [String: [String: Any]])
+    }
+
+    /// On a Mac /tmp, /var and /etc are links into /private. A link in the home stands in for them.
+    func testAFolderHasOneKeyWhetherOrNotItExistsAndThroughALink() throws {
+        let (box, logins, file) = try rules([:])
+        let real = try box.mkdir("private/tmp").path
+        let link = box.home.appendingPathComponent("tmp").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        for (n, set) in [link, real].enumerated() {
+            let child = "/site\(n)"
+            try logins.setFolder(set + child, on: [], off: ["a"])
+            for exists in [false, true] {
+                if exists { try box.mkdir("private/tmp" + child) }
+                for path in [link + child, real + child, real + child + "/", link + child + "/inner/deeper"] {
+                    XCTAssertEqual(logins.serverNames(for: path), ["b", "c"], "\(path), exists: \(exists)")
+                }
+                XCTAssertEqual(logins.folderServers([link + child, real + child]).map(\.custom), [true, true])
+            }
+            try logins.setFolder((n == 0 ? real : link) + child, on: [], off: [])
+            XCTAssertEqual(logins.serverNames(for: set + child), ["a", "b", "c"], "taken away through the other path")
+        }
+        XCTAssertNil((try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])?["folders"])
+    }
+
+    func testAnOldRuleUnderALinkStillMatchesAndOnlyASaveRewritesIt() throws {
+        let (box, _, _) = try rules([:])
+        let real = try box.mkdir("real").path
+        let link = box.home.appendingPathComponent("link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        let data = Data("""
+            {"servers":[{"name":"a","url":"https://a.example/mcp","port":34110}],"folders":{"\(link)/app":{"on":[],"off":["a"],"note":"why"},"odd":{"on":["a"],"off":[]}}}
+            """.utf8)
+        let file = try box.write(".spillover/mcp/servers.json", String(decoding: data, as: UTF8.self), mode: 0o600)
+        let logins = McpLogins(env: box.env, runner: FakeRunner())
+        XCTAssertEqual(logins.serverNames(for: link + "/app"), [])
+        XCTAssertEqual(logins.serverNames(for: real + "/app/inner"), [])
+        XCTAssertEqual(try Data(contentsOf: file), data, "reading does not rewrite")
+
+        try logins.setFolder(real + "/other", on: ["a"], off: [])
+        let saved = try savedRules(file)
+        XCTAssertEqual(saved.keys.sorted(), [real + "/app", real + "/other", "odd"].sorted())
+        XCTAssertEqual(saved[real + "/app"]?["note"] as? String, "why")
+    }
+
+    /// Two old rules that turn out to be one folder become one; where they disagree, off wins.
+    func testTwoRulesForOneFolderAreMergedAndOffWins() throws {
+        let (box, _, _) = try rules([:])
+        let real = try box.mkdir("real").path
+        let link = box.home.appendingPathComponent("link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        let w = try rules([
+            link: ["on": ["a", "b"], "off": [], "note": "link", "extra": 1], real: ["on": ["c"], "off": ["a"], "note": "real"],
+        ])
+        XCTAssertEqual(w.logins.serverNames(for: real), ["b", "c"])
+        try w.logins.setEverywhere("b", false)
+        let saved = try savedRules(w.file)
+        XCTAssertEqual(saved.keys.sorted(), [real])
+        XCTAssertEqual(saved[real]?["on"] as? [String], ["b", "c"])
+        XCTAssertEqual(saved[real]?["off"] as? [String], ["a"])
+        XCTAssertEqual(saved[real]?["note"] as? String, "real", "the rule under the folder's own path has the say")
+        XCTAssertEqual(saved[real]?["extra"] as? Int, 1)
+        withExtendedLifetime((box, w.box)) {}
+    }
+
+    func testCaseIsIgnoredOnlyWhereTheDiskIgnoresItAndNamesKeepTheirs() throws {
+        let gone = "/nowhere/My Code"
+        for insensitive in [true, false] {
+            let w = try rules([gone: ["on": [], "off": ["a"]]], caseInsensitive: insensitive)
+            XCTAssertEqual(w.logins.serverNames(for: "/nowhere/my code/app"), insensitive ? ["b", "c"] : ["a", "b", "c"])
+            try w.logins.setFolder("/nowhere/MY CODE", on: [], off: ["b"])
+            XCTAssertEqual(try savedRules(w.file).keys.sorted(), insensitive ? [gone] : ["/nowhere/MY CODE", gone])
+        }
+    }
+
     /// What 0.1.28 leaves after a sync: the list's servers, without the entries it doesn't know.
     private func writeWithoutEntries(_ names: [String], to file: URL) throws {
         let kept = try entries(file).filter { !names.contains($0.key) }

@@ -283,8 +283,8 @@ public struct SpilloverMcpTools {
             let account = ids.id(given: given)
             let shown = { (id: String) in ids.shown(id) }
             let store = service.routes
-            let key = McpLogins.key(folder)
-            let before = (try store.routes()).first { McpLogins.key($0.folder) == key }?.profileId
+            let key = McpLogins.place(folder, env: env).key
+            let before = (try store.routes()).first { McpLogins.place($0.folder, env: env).key == key }?.profileId
             if account == "none" {
                 guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.", undo: nil) }
                 try service.unassign(folder: folder)
