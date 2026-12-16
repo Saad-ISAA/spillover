@@ -8,8 +8,9 @@ import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
+import { folderModelArgs } from "./folderModel";
 import type {
-  Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, Section, SharingItem, StateReport, UsageSummary,
+  Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, UsageSummary,
   MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
 } from "./types";
 
@@ -650,6 +651,17 @@ class AppState {
   }
 
   unassign(folder: string) { return this.change(["route", "unset", folder]); }
+
+  /** What a folder's chats run on; `id` undefined follows the folders above again. `accepted`: the
+   *  person said yes to sending them to other providers. */
+  setFolderModel(folder: string, id: string | undefined, accepted = false) {
+    return this.change(folderModelArgs(folder, id, accepted), `${fmt.folderName(folder)}: new chats there and in the folders below it follow this. Open chats keep their model until they restart.`);
+  }
+
+  /** What any folder's chats run on (for a folder the state does not list). */
+  async runsOn(folder: string): Promise<RunsOn | undefined> {
+    try { return await cliJSON<RunsOn>(["folder", "model", folder, "--json"]); } catch { return undefined; }
+  }
 
   setUnassigned(target: string | undefined) {
     return this.change(["policy", "unassigned", target ?? "default"]);

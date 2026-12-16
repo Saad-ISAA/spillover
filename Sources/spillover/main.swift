@@ -35,8 +35,9 @@ let help = """
       spillover mcp-server [--read-only | --act --bot <name>]
                                           Spillover's own MCP server (stdio): accounts, limits, moves
       spillover mcp-server install [--remove] Give every account's chats the read-only server
-      spillover mcp-server ops-bot [<name> [--tier quick|standard|heavy] | --clear]
-                                          The one bot that gets the act tools (prints the Orca line)
+      spillover mcp-server ops-bot [<name> | --clear]
+                                          The one bot that gets the act tools (prints the Orca line);
+                                          its folder runs on Claude Haiku unless you set another model
       spillover mcp-server status [--json]    Whether it is installed, and the ops bot
       spillover mcp local --share <name> [--folder <path>] [--yes]  Give one to every account
       spillover mcp export [<name>...]        Token entries as JSON, into a pipe (never the screen)
@@ -81,6 +82,13 @@ let help = """
       spillover route set <folder> <profile>  Folder (and below) uses that profile
       spillover route unset <folder>
       spillover route which [folder] [--json] What would Claude use here?
+      spillover folder model [<folder>] [--json]  What chats in a folder run on, and where that is set
+      spillover folder model <folder> usual|haiku|sonnet|opus
+                                              Claude as usual, or always this Claude model (and below)
+      spillover folder model <folder> --tier quick|standard|heavy [--yes]
+                                              A delegate tier's models: sends the folder's chats, and
+                                              the folders' below it, to other model providers
+      spillover folder model <folder> --reset Follow the folders above it again
       spillover install [--editor <name>] [--shell] [--statusline] [--all] [--force]
       spillover uninstall                     Undo every change to editors and shells
       spillover uninstall --editor <name> | --shell | --statusline [--profile <id>]
@@ -148,6 +156,8 @@ do {
         try commands.profile(args)
     case "route", "routes":
         try commands.route(args)
+    case "folder", "folders":
+        try commands.folder(args)
     case "install":
         try commands.install(args)
     case "uninstall":
@@ -167,7 +177,7 @@ do {
     case "mcp":
         try commands.mcp(args)
     case "mcp-server":
-        try await commands.mcpServer(args, raw: Array(CommandLine.arguments.dropFirst()))
+        try await commands.mcpServer(args)
     case "delegate":
         try commands.delegate(Array(CommandLine.arguments.dropFirst(2)), args)
     case "doctor":

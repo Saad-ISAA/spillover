@@ -26,14 +26,18 @@ struct Commands {
                 let usage: UsageSnapshot?
                 /// On the Default row: MCP servers it sets for one folder only, which other accounts never get.
                 let localMcpServers: [McpScopes.LocalServer]?
+                /// On the Default row: folders with a model of their own, by path, whatever their account.
+                let folderModels: [String: FolderModels.Report]?
             }
             let local = McpScopes(env: env).local()
+            let models = folderModels()
             try Out.json(
                 profiles.map { p in
                     Row(
                         id: p.id, name: p.displayName, configDir: p.configDir,
                         folders: routes.filter { $0.profileId == p.id }.map(\.folder), usage: snapshots[p.id],
-                        localMcpServers: p.isDefault ? local : nil)
+                        localMcpServers: p.isDefault ? local : nil,
+                        folderModels: p.isDefault ? Dictionary(models, uniquingKeysWith: { a, _ in a }) : nil)
                 })
             return
         }
@@ -73,6 +77,18 @@ struct Commands {
         }
 
         Out.line()
+        Out.line("Folder models")
+        let store = FolderModels(env: env)
+        let pinned = folderModels()
+        if let problem = store.problem {
+            Out.line("  folder-models.json can't be used (\(problem)), so every folder runs Claude as usual")
+        } else if pinned.isEmpty {
+            Out.line("  none — every folder runs Claude as usual")
+        } else {
+            Out.table(pinned.map { ["  \($0.0)", $0.1.summary] })
+        }
+
+        Out.line()
         Out.line("Setup")
         let installer = VSCodeInstaller(env: env)
         for editor in Editor.installed(env: env) {
@@ -93,6 +109,11 @@ struct Commands {
             local.forEach { Out.line("  \($0.hint).") }
             Out.line("  See: spillover mcp local")
         }
+    }
+
+    private func folderModels() -> [(String, FolderModels.Report)] {
+        let store = FolderModels(env: env)
+        return store.all().map { ($0.folder, store.report(for: $0.folder)) }
     }
 
     private func describe(_ status: InstallStatus) -> String {
@@ -261,7 +282,8 @@ struct Commands {
     func delegate(_ raw: [String], _ args: Args) throws {
         let delegates = Delegates(env: env)
         let admin = [
-            "gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "usage", "import", "instructions", "media",
+            "gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "pause", "resume", "usage", "import", "instructions",
+            "media",
         ]
         if let first = raw.first, let kind = Delegates.MediaKind(rawValue: first) {
             try generate(kind, Array(raw.dropFirst()), delegates)
@@ -507,7 +529,7 @@ struct Commands {
         case "media":
             try delegateMedia(args, d)
         default:
-            throw CLIError.usage("spillover delegate image|video|gateway|providers|provider|key|tier|frequency|usage|import|instructions|media")
+            throw CLIError.usage("spillover delegate image|video|gateway|providers|provider|key|tier|frequency|pause|resume|usage|import|instructions|media")
         }
     }
 
@@ -964,7 +986,7 @@ struct Commands {
         }
     }
 
-    private func absolute(_ path: String) -> String {
+    func absolute(_ path: String) -> String {
         if path.hasPrefix("/") || path.hasPrefix("~") { return path }
         return (FileManager.default.currentDirectoryPath as NSString).appendingPathComponent(path)
     }
@@ -976,7 +998,7 @@ struct Commands {
         guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             throw CLIError.failed("cannot locate my own executable")
         }
-        var steps = setup.installBinaries(from: exe.deletingLastPathComponent()) + setup.refreshGateway()
+        var steps = setup.installBinaries(from: exe.deletingLastPathComponent()) + setup.refreshGateway() + setup.updateOpsBot()
 
         let wantsAll = args.flag("all")
         #if os(Linux)

@@ -21,12 +21,30 @@ public struct OpsBot {
         public let setAt: Date
         /// The folder the bot's chats run in (Orca's bots folder, named after the bot).
         public var folder: String?
-        /// The delegate tier whose models the bot's chats run on through the gateway.
-        public var tier: Delegates.Tier?
+        /// The bot's folder was given its model (see `set` and `migrate`), so it is not given again.
+        var modelGiven: Bool?
 
-        /// The tier the bot runs on: Quick unless set.
-        public var gatewayTier: Delegates.Tier { tier ?? .quick }
+        public init(name: String, key: String, setAt: Date, folder: String?) {
+            self.name = name
+            self.key = key
+            self.setAt = setAt
+            self.folder = folder
+        }
     }
+
+    /// What became of the model of the bot's folder (`FolderModels`).
+    public enum ModelOutcome: Equatable, Sendable {
+        /// It had no setting of its own and runs on Claude Haiku now.
+        case set
+        /// It has one, which stays.
+        case kept(FolderModel)
+        case noFolder
+    }
+
+    /// What the bot's chats run on unless the person chose otherwise for its folder.
+    public static let model = Delegates.ClaudeModel.haiku
+    /// Marks the folder setting made here, so only that one is taken back.
+    static let owner = "ops-bot"
 
     struct File: Codable, Equatable {
         var opsBot: Setting?
@@ -44,15 +62,42 @@ public struct OpsBot {
 
     public func current() -> Setting? { load().opsBot }
 
-    /// Names the ops bot, after Orca confirms a bot of that name exists (`key` from Orca).
-    public func set(name: String, key: String, folder: String?, tier: Delegates.Tier? = nil, now: Date = Date()) throws -> Setting {
-        let setting = Setting(name: name, key: key, setAt: now, folder: folder, tier: tier)
+    /// Names the ops bot, after Orca confirms a bot of that name exists (`key` from Orca), and has
+    /// its folder run on Claude Haiku unless the folder has a setting of its own.
+    @discardableResult
+    public func set(name: String, key: String, folder: String?, now: Date = Date()) throws -> (setting: Setting, model: ModelOutcome) {
+        var setting = Setting(name: name, key: key, setAt: now, folder: folder)
+        let model = try giveModel(folder)
+        // Another bot was the ops bot: its folder goes back to what it was.
+        try FolderModels(env: env).giveBack(owner: Self.owner, keeping: folder)
+        setting.modelGiven = true
         try save(File(opsBot: setting))
-        return setting
+        return (setting, model)
     }
 
-    public func clear() throws {
+    /// Forgets the ops bot and takes back the model `set` gave its folder; a setting the person
+    /// made stays. True when there was one to take back.
+    @discardableResult
+    public func clear() throws -> Bool {
         try save(File(opsBot: nil))
+        return try FolderModels(env: env).giveBack(owner: Self.owner)
+    }
+
+    /// An ops bot set before folders had models ran on a delegate tier: its folder gets Claude
+    /// Haiku, once. A setting the person made stays, and so does whatever they change later.
+    /// True when the folder got it now.
+    @discardableResult
+    public func migrate() throws -> Bool {
+        guard var setting = current(), setting.modelGiven != true else { return false }
+        let model = try giveModel(setting.folder)
+        setting.modelGiven = true
+        try save(File(opsBot: setting))
+        return model == .set
+    }
+
+    private func giveModel(_ folder: String?) throws -> ModelOutcome {
+        guard let folder else { return .noFolder }
+        return try FolderModels(env: env).give(folder: folder, Self.model, owner: Self.owner).map(ModelOutcome.kept) ?? .set
     }
 
     /// The exact line the owner runs to give the ops bot the act server.

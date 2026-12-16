@@ -185,6 +185,9 @@ public enum Insights {
         public let via: String?
         public let auto: Bool
         public let message: String?
+        /// What the folder's chats run on: the setting, the folder it is set on, and the model a
+        /// chat started now gets.
+        public let runsOn: FolderModels.Report
         public let limits: AccountLimits?
         /// Claude chats running in this folder or below: pid, folder, account and state only.
         public let chats: [Chat]
@@ -199,7 +202,9 @@ public enum Insights {
         public let orca: Bool
     }
 
-    public static func here(folder: String, resolved r: StateReport.Resolved, report: StateReport, ids: AccountIds, now: Date) -> Here {
+    public static func here(
+        folder: String, resolved r: StateReport.Resolved, runsOn: FolderModels.Report, report: StateReport, ids: AccountIds, now: Date
+    ) -> Here {
         let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
         let limits = accountId.flatMap { id in forecast(report, ids: ids, now: now).accounts.first { $0.account.id == ids.shown(id) } }
         let chats = report.sessions
@@ -207,7 +212,7 @@ public enum Insights {
             .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { ids.shown($0) }, state: $0.state, orca: $0.orca != nil) }
         return Here(
             folder: folder, kind: r.kind, account: accountId.map { ids.ref($0) }, via: r.via, auto: r.auto,
-            message: r.message, limits: limits, chats: chats)
+            message: r.message, runsOn: runsOn, limits: limits, chats: chats)
     }
 
     // MARK: Usage per account and per bot

@@ -37,6 +37,9 @@ final class AppModel: ObservableObject {
     @Published var profiles: [Profile] = []
     @Published var statuses: [String: ProfileStatus] = [:]
     @Published var routes: [Route] = []
+    /// Folders with a model of their own (`FolderModels`), and why they can't be read.
+    @Published var folderModels: [FolderModels.Choice] = []
+    @Published var folderModelsProblem: String?
     @Published var routesProblem: String?
     @Published var snapshots: [String: UsageSnapshot] = [:]
     @Published var history: [String: [UsagePoint]] = [:]
@@ -203,9 +206,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Folders the Folders page lists: the assigned ones, then the recent ones.
-    func mcpFolderPaths() -> [String] {
+    /// Folders with an account or a model of their own.
+    var ownFolders: [String] {
         let assigned = routes.map(\.folder)
+        return assigned + folderModels.map(\.folder).filter { !assigned.contains($0) }
+    }
+
+    /// Folders the Folders page lists: those, then the recent ones.
+    func mcpFolderPaths() -> [String] {
+        let assigned = ownFolders
         return assigned + recentFolders.map(\.path).filter { !assigned.contains($0) }.prefix(15)
     }
 
@@ -483,6 +492,8 @@ final class AppModel: ObservableObject {
             routes = []
             routesProblem = error.localizedDescription
         }
+        folderModels = FolderModels(env: env).all()
+        folderModelsProblem = FolderModels(env: env).problem
         let installer = VSCodeInstaller(env: env)
         var editors: [Editor: InstallStatus] = [:]
         for e in Editor.allCases { editors[e] = installer.status(of: e) }
@@ -815,6 +826,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Sets what a folder's chats run on; nil follows the folders above it again.
+    func setModel(_ choice: FolderModel?, folder: String) {
+        do {
+            if let choice { try FolderModels(env: env).set(folder: folder, to: choice) } else { try FolderModels(env: env).reset(folder: folder) }
+            refreshLocal()
+            show(.success, "\((folder as NSString).lastPathComponent): new chats there and in the folders below it follow this. \(FolderModels.runningChats)")
+        } catch {
+            show(.error, error.localizedDescription)
+        }
+    }
+
     func chooseFolder() -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -851,7 +873,7 @@ final class AppModel: ObservableObject {
     func refreshInstalledHelpersIfOutdated() {
         // The delegate gateway's service too; off the main thread, as it may restart the gateway.
         let env = env
-        Task.detached(priority: .utility) { _ = Setup(env: env).refreshGateway() }
+        Task.detached(priority: .utility) { _ = Setup(env: env).refreshGateway() + Setup(env: env).updateOpsBot() }
         guard let dir = executablesDir, ShellShim(env: env).isLauncherInstalled else { return }
         let bundled = dir.appendingPathComponent("spillover-launch")
         guard let new = try? Data(contentsOf: bundled), let old = try? Data(contentsOf: env.paths.launcher),

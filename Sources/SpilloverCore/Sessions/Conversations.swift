@@ -102,6 +102,15 @@ public struct ConversationStore {
         return scannedTranscript(id: id, in: profile)
     }
 
+    /// The conversation last written in a folder on one account: what `claude --continue` takes up.
+    func newestTranscript(cwd: String, in profile: Profile) -> URL? {
+        let dir = configDir(for: profile).appendingPathComponent("projects/\(Self.projectKey(cwd: cwd))", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "jsonl" && ConversationID.valid($0.deletingPathExtension().lastPathComponent) != nil }
+            .compactMap { holder(profile, $0) }
+            .max { $0.modified < $1.modified }?.file
+    }
+
     /// Every account holding a copy of `id`, newest first. The folder scan only runs when no
     /// account has it at the expected place (keeps the launcher fast).
     public func holders(id: String, cwd: String?, among profiles: [Profile]) -> [Holder] {
@@ -317,6 +326,26 @@ public enum ConversationActivity {
             if size <= window { break }
         }
         return .busy
+    }
+
+    /// The model that gave the conversation's last reply (not a subagent's, nor a line Claude Code
+    /// wrote itself). Only the record's type and model are looked at.
+    static func lastModel(transcript: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: transcript) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        for window: UInt64 in [256 * 1024, 4 * 1024 * 1024] {
+            try? handle.seek(toOffset: size > window ? size - window : 0)
+            for line in ((try? handle.readToEnd()) ?? Data()).split(separator: 0x0A).reversed() {
+                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                    obj["type"] as? String == "assistant", obj["isSidechain"] as? Bool != true,
+                    let model = (obj["message"] as? [String: Any])?["model"] as? String, !model.hasPrefix("<")
+                else { continue }
+                return model
+            }
+            if size <= window { break }
+        }
+        return nil
     }
 
     /// Pure rule (tested). Nil when the tail holds no conversational record at all.

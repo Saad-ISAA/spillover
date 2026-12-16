@@ -27,6 +27,12 @@ public struct Doctor {
         let (profileChecks, profiles) = registryChecks()
         checks += profileChecks
         checks += routeChecks(profiles: profiles)
+        if let problem = FolderModels(env: env).problem {
+            checks.append(
+                HealthCheck(
+                    id: "folder-models", title: "Folder models", status: .failure,
+                    detail: "folder-models.json can't be used (\(problem)). Until it is fixed or removed, every folder runs Claude as usual."))
+        }
         checks += editorChecks()
         checks += shimChecks()
         checks += loginChangeChecks(profiles: profiles)

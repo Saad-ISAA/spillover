@@ -123,6 +123,16 @@ public struct Setup {
         }
     }
 
+    /// After an update: an ops bot set by an earlier version gets its model (`OpsBot.migrate`).
+    public func updateOpsBot() -> [Step] {
+        do {
+            guard try OpsBot(env: env).migrate() else { return [] }
+            return [Step(name: "ops bot", ok: true, detail: "its folder runs on \(OpsBot.model.title) now (spillover folder model <folder> to change it)")]
+        } catch {
+            return [Step(name: "ops bot", ok: false, detail: error.localizedDescription)]
+        }
+    }
+
     /// Undo everything Spillover installed. Profiles, logins and routes are kept.
     public func uninstallAll() -> [Step] {
         var steps: [Step] = []

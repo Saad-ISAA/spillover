@@ -80,6 +80,31 @@ export interface Folder {
   assigned: boolean;
   recent: boolean;
   openIn: string[];
+  /** What its chats run on (older cores leave it out). */
+  runsOn?: RunsOn;
+}
+
+/** A folder's model setting, the folder it comes from, and what a chat started now runs on. */
+export interface RunsOn {
+  /** usual, haiku, sonnet, opus or tier:quick. */
+  setting: string;
+  /** The folder it is set on; missing when nothing is set on the folder or above it. */
+  setOn?: string;
+  /** `setOn` is the main repository of this git worktree. */
+  viaMainRepository: boolean;
+  /** Missing when Claude picks the model as usual. */
+  model?: string;
+  /** Through the gateway, on another provider's model. */
+  gateway: boolean;
+  fallback?: string;
+  summary: string;
+}
+
+/** One thing a folder can be set to; a `warning` is accepted first (`--yes`). */
+export interface FolderModelChoice {
+  id: string;
+  title: string;
+  warning?: string;
 }
 
 export type SessionStateName = "matches" | "stale" | "refusedNow" | "unknownAccount" | "background";
@@ -458,6 +483,9 @@ export interface StateReport {
   mcpServer?: McpServerState;
   delegate?: DelegateState;
   folders: Folder[];
+  /** Why the folders' models can't be read: every folder then runs Claude as usual. */
+  folderModelsProblem?: string;
+  folderModelChoices?: FolderModelChoice[];
   sessions: Session[];
   openWindows: OpenWindow[];
   headroom: { profileId: string; peak?: number }[];

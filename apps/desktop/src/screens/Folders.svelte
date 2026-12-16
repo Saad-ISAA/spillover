@@ -1,7 +1,8 @@
 <script lang="ts">
   import { app } from "../lib/app.svelte";
   import { fmt, windowOf } from "../lib/fmt";
-  import type { Resolution } from "../lib/types";
+  import { listedFolders } from "../lib/folderModel";
+  import type { Resolution, RunsOn } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Monogram from "../components/Monogram.svelte";
   import MeterBar from "../components/MeterBar.svelte";
@@ -10,21 +11,31 @@
   import AppIcon from "../components/AppIcon.svelte";
   import SectionHeader from "../components/SectionHeader.svelte";
   import AccountMenu from "../components/AccountMenu.svelte";
+  import FolderModelMenu from "../components/FolderModelMenu.svelte";
   import McpFolderMenu from "../components/McpFolderMenu.svelte";
   import AssignFolderMenu from "../components/AssignFolderMenu.svelte";
   import Dropdown, { action, divider, type DropdownItem } from "../components/Dropdown.svelte";
 
   let probePath = $state("");
   let probe = $state<Resolution | undefined>(undefined);
+  let probeRunsOn = $state<RunsOn | undefined>(undefined);
+  function readRunsOn(p: string) {
+    void app.runsOn(p).then((r) => { if (probePath.trim() === p) probeRunsOn = r; });
+  }
   $effect(() => {
     const p = probePath.trim();
+    probeRunsOn = undefined;
     if (!p) { probe = undefined; return; }
-    const t = setTimeout(() => void app.which(p).then((r) => { if (probePath.trim() === p) probe = r; }), 200);
+    const t = setTimeout(() => {
+      void app.which(p).then((r) => { if (probePath.trim() === p) probe = r; });
+      readRunsOn(p);
+    }, 200);
     return () => clearTimeout(t);
   });
 
-  const assigned = $derived((app.state?.folders ?? []).filter((f) => f.assigned));
-  const recent = $derived((app.state?.folders ?? []).filter((f) => f.recent && !f.assigned).slice(0, 15));
+  const listed = $derived(listedFolders(app.state?.folders ?? []));
+  const assigned = $derived(listed.set);
+  const recent = $derived(listed.recent.slice(0, 15));
   const unassigned = $derived(app.state?.policy.unassigned);
   const unassignedName = $derived(
     !unassigned ? `Your normal login (${app.defaultName})` : unassigned === "auto" ? "Auto (most room)" : (app.account(unassigned)?.name ?? `Your normal login (${app.defaultName})`),
@@ -36,7 +47,7 @@
   }
 </script>
 
-<Page title="Folders" subtitle="A folder's account also applies to everything inside it.">
+<Page title="Folders" subtitle="A folder's account and model also apply to everything inside it.">
   {#snippet actions()}<AssignFolderMenu bordered />{/snippet}
 
   <div class="row" style="gap:8px">
@@ -58,6 +69,10 @@
     </Notice>
   {/if}
 
+  {#if app.state?.folderModelsProblem}
+    <Notice icon="refused" tone="negative" text="The folders' models cannot be read: {app.state.folderModelsProblem}. Every folder runs Claude as usual until folder-models.json is fixed or removed." />
+  {/if}
+
   <div class="col" style="gap:8px">
     <SectionHeader title="Assigned" large>
       {#snippet trailing()}<span class="t-meta c-faint">{fmt.plural(assigned.length, "folder")}</span>{/snippet}
@@ -68,7 +83,7 @@
     <div class="col">
       {#each assigned as f, i (f.path)}
         {#if i > 0}<div class="rule"></div>{/if}
-        {@render folderRow(f.path, true)}
+        {@render folderRow(f.path, f.assigned)}
       {/each}
     </div>
   </div>
@@ -100,10 +115,16 @@
       {:else}
         <Notice icon="failure" tone="negative" text="Claude would refuse to start: {r.message}" />
       {/if}
+      {#if probeRunsOn}
+        <div class="row" style="gap:8px">
+          <FolderModelMenu folder={probePath.trim()} runsOn={probeRunsOn} onchange={() => readRunsOn(probePath.trim())} />
+          <span class="t-meta c-muted">{probeRunsOn.summary}</span>
+        </div>
+      {/if}
     {/if}
   </div>
 
-  <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open move to it after their current reply. Switching a folder to Auto keeps it on the account it uses now until that account is full.</span>
+  <span class="t-meta c-faint">Switching a folder gives new Claude chats there the new account. Chats already open move to it after their current reply. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: chats already open keep theirs until they restart. A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.</span>
 </Page>
 
 {#snippet folderRow(path: string, isAssigned: boolean)}
@@ -133,7 +154,7 @@
     {:else}
       <div style="width:150px"></div>
     {/if}
-    <div class="mcp"><McpFolderMenu folder={path} /></div>
+    <div class="mcp"><FolderModelMenu folder={path} runsOn={f?.runsOn} /><McpFolderMenu folder={path} /></div>
     <div class="menu"><AccountMenu folder={path} /></div>
     <Dropdown title="More" look="icon" items={() => {
       const items: DropdownItem[] = [
@@ -153,6 +174,6 @@
   .ficon { width: 22px; display: flex; justify-content: center; flex: none; }
   .openin { width: 40px; display: flex; justify-content: flex-end; gap: 3px; flex: none; }
   .usage { width: 150px; display: flex; gap: 10px; flex: none; }
-  .mcp { width: 110px; display: flex; justify-content: flex-end; flex: none; }
+  .mcp { width: 130px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
   .menu { width: 190px; display: flex; justify-content: flex-end; flex: none; }
 </style>

@@ -321,7 +321,7 @@ final class GatewayServiceTests: XCTestCase {
 
     // MARK: The shim
 
-    func testTheShimStartsTheGatewayForAnOpsBotChatAndLogsAFallback() throws {
+    func testTheShimStartsTheGatewayForATierFoldersChatAndLogsAFallback() throws {
         for comesUp in [true, false] {
             let box = try Sandbox()
             for t in ["curl", "lsof", "ps"] { try box.fakeExecutable("tools/\(t)") }
@@ -342,11 +342,11 @@ final class GatewayServiceTests: XCTestCase {
             try d.setTier(.quick, models: ["alpha-1"], claude: .haiku)
             try d.setKey("acme", key: providerKey)
             try markInstalled(d)
-            let bot = try box.mkdir(".orca/bots/ops-bot")
-            _ = try OpsBot(env: env).set(name: "Ops Bot", key: "folder:ops", folder: bot.path)
+            let folder = try box.mkdir("project")
+            try FolderModels(env: env).set(folder: folder.path, to: .tier(.quick))
 
             guard case .exec(let plan, _) = LaunchPlanner(env: env, runner: runner).plan(
-                LaunchRequest(mode: .shellShim, cwd: bot.path, args: [], environment: env.processEnv))
+                LaunchRequest(mode: .shellShim, cwd: folder.path, args: [], environment: env.processEnv))
             else { return XCTFail() }
             let launch = try XCTUnwrap(LaunchLog(env: env).tail(1).first)
             if comesUp {
@@ -358,7 +358,7 @@ final class GatewayServiceTests: XCTestCase {
                 XCTAssertEqual(plan.extraArgs.last, "--model=haiku")
                 XCTAssertTrue(launch.contains("+gateway-down"))
                 let log = box.read(d.logFile)
-                XCTAssertTrue(log.contains("[gateway] fallback: a chat of Ops Bot started on Claude's haiku instead, because"), log)
+                XCTAssertTrue(log.contains("/project started on Claude's haiku instead, because"), log)
                 XCTAssertTrue(log.contains("broken"), log)
                 XCTAssertFalse(log.contains(providerKey))
                 XCTAssertEqual(SafeFS.permissions(of: d.logFile), 0o600)

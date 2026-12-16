@@ -5,7 +5,7 @@ import XCTest
 
 /// `spillover mcp-server`: the protocol, each read tool against made-up homes, each act tool
 /// against the core function its CLI command uses, the act guard, installing the read-only
-/// server, and the ops bot's chats running on the gateway. Nothing outside the test home is read.
+/// server. Nothing outside the test home is read.
 final class McpServerTests: XCTestCase {
     // MARK: Helpers
 
@@ -631,7 +631,7 @@ final class McpServerTests: XCTestCase {
     // MARK: Act guard
 
     func testTheActGuardRefusesEveryoneButTheOpsBotsOwnChat() throws {
-        let setting = OpsBot.Setting(name: "Ops", key: "folder:ops", setAt: Date(), folder: "/b/ops", tier: nil)
+        let setting = OpsBot.Setting(name: "Ops", key: "folder:ops", setAt: Date(), folder: "/b/ops")
         let ops = { () throws -> String in "folder:ops" }
         let named = { (_: String) throws -> String in "folder:ops" }
         struct NoChat: Error, LocalizedError { var errorDescription: String? { "Name the bot with --bot, or run this from the bot's chat." } }
@@ -800,80 +800,5 @@ final class McpServerTests: XCTestCase {
         XCTAssertFalse(try logins.removeOwnServer())
         let after = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: logins.configFile)) as? [String: Any])
         XCTAssertNil((after["mcpServers"] as? [String: Any])?["spillover"])
-    }
-
-    // MARK: The ops bot on the gateway
-
-    private func gatewayBox(answering: Bool) throws -> (Sandbox, FakeRunner, URL) {
-        let box = try Sandbox(processEnv: ["PATH": "/usr/bin:/bin", "SPILLOVER_REAL_CLAUDE": "/usr/bin/true"])
-        let delegates = Delegates(env: box.env)
-        try delegates.addProvider(name: "selfhosted", kind: .openai, baseURL: "http://127.0.0.1:9999/v1", models: ["day-a", "day-b"])
-        try delegates.addProvider(name: "cloud", kind: .openai, baseURL: "https://cloud.example.com/v1", models: ["night-a", "night-b"])
-        try delegates.setTier(.quick, models: ["day-a", "day-b"], night: ["night-a", "night-b"], claude: .haiku)
-        try delegates.setKey("selfhosted", key: "provider-secret")
-        let runner = FakeRunner()
-        runner.handler = { exe, _ in CommandResult(status: exe.hasSuffix("curl") && answering ? 0 : 7) }
-        let bot = try box.mkdir(".orca/bots/ops-bot")
-        _ = try OpsBot(env: box.env).set(name: "Ops Bot", key: "folder:ops", folder: bot.path)
-        return (box, runner, bot)
-    }
-
-    func testTheOpsBotsChatsRunOnTheGatewayAndNoOtherChatDoes() throws {
-        let (box, runner, bot) = try gatewayBox(answering: true)
-        let orcaArgs = ["--output-format", "stream-json", "--model=claude-opus-5-5", "--add-dir=/x"]
-        var environment = box.env.processEnv
-        environment["ANTHROPIC_API_KEY"] = "account-key"
-        environment["ORCA_BOT_TOOLS_TOKEN"] = "tools"
-        let planner = LaunchPlanner(env: box.env, runner: runner)
-        guard case .exec(let plan, _) = planner.plan(LaunchRequest(mode: .shellShim, cwd: bot.path, args: orcaArgs, environment: environment))
-        else { return XCTFail() }
-        let expected = try XCTUnwrap(Delegates(env: box.env, runner: runner).candidates(for: .quick).first)
-        XCTAssertTrue(["day-a", "night-a"].contains(expected))
-        XCTAssertEqual(plan.extraArgs.last, "--model=\(expected)")
-        XCTAssertEqual(plan.args, orcaArgs)
-        XCTAssertEqual(plan.environment["ANTHROPIC_BASE_URL"], "http://127.0.0.1:\(Delegates.port)")
-        XCTAssertEqual(plan.environment["ANTHROPIC_MODEL"], expected)
-        XCTAssertEqual(plan.environment["ANTHROPIC_DEFAULT_OPUS_MODEL"], expected)
-        XCTAssertEqual(plan.environment["ENABLE_TOOL_SEARCH"], "false")
-        XCTAssertNil(plan.environment["ANTHROPIC_API_KEY"])
-        XCTAssertEqual(plan.environment["ORCA_BOT_TOOLS_TOKEN"], "tools")
-        let gatewayKey = try XCTUnwrap(plan.environment["ANTHROPIC_AUTH_TOKEN"])
-        XCTAssertTrue(gatewayKey.hasPrefix("sk-spillover-"))
-        XCTAssertFalse(plan.environment.values.contains("provider-secret"))
-        XCTAssertTrue(LaunchLog(env: box.env).tail(1).first?.contains("+gateway") == true)
-
-        // Below the bot's folder too; commands are left alone.
-        guard case .exec(let sub, _) = planner.plan(
-            LaunchRequest(mode: .shellShim, cwd: try box.mkdir(".orca/bots/ops-bot/work").path, args: [], environment: environment))
-        else { return XCTFail() }
-        XCTAssertNotNil(sub.environment["ANTHROPIC_BASE_URL"])
-        guard case .exec(let command, _) = planner.plan(
-            LaunchRequest(mode: .shellShim, cwd: bot.path, args: ["auth", "status"], environment: environment))
-        else { return XCTFail() }
-        XCTAssertNil(command.environment["ANTHROPIC_BASE_URL"])
-
-        // Another bot, and a chat anywhere else: untouched.
-        for folder in [try box.mkdir(".orca/bots/other-bot").path, try box.mkdir("code").path, try box.mkdir(".orca/bots/ops-bot-two").path] {
-            guard case .exec(let other, _) = planner.plan(LaunchRequest(mode: .shellShim, cwd: folder, args: orcaArgs, environment: environment))
-            else { return XCTFail() }
-            XCTAssertNil(other.environment["ANTHROPIC_BASE_URL"], folder)
-            XCTAssertEqual(other.environment["ANTHROPIC_API_KEY"], "account-key", folder)
-            XCTAssertFalse(other.extraArgs.contains { $0.hasPrefix("--model") }, folder)
-        }
-        // No ops bot set: its folder is an ordinary folder again.
-        try OpsBot(env: box.env).clear()
-        guard case .exec(let cleared, _) = planner.plan(LaunchRequest(mode: .shellShim, cwd: bot.path, args: orcaArgs, environment: environment))
-        else { return XCTFail() }
-        XCTAssertNil(cleared.environment["ANTHROPIC_BASE_URL"])
-    }
-
-    func testTheOpsBotFallsBackToTheTiersClaudeModelOnlyWhenTheGatewayIsDown() throws {
-        let (box, runner, bot) = try gatewayBox(answering: false)
-        guard case .exec(let plan, _) = LaunchPlanner(env: box.env, runner: runner).plan(
-            LaunchRequest(mode: .shellShim, cwd: bot.path, args: ["--model=claude-opus-5-5"], environment: box.env.processEnv))
-        else { return XCTFail() }
-        XCTAssertEqual(plan.extraArgs.last, "--model=haiku")
-        XCTAssertNil(plan.environment["ANTHROPIC_BASE_URL"])
-        XCTAssertTrue(LaunchLog(env: box.env).tail(1).first?.contains("+gateway-down") == true)
     }
 }

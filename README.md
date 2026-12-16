@@ -88,6 +88,27 @@ Never touches a Claude login token. Every change is backed up and undone in one 
 - Existing `CLAUDE_CONFIG_DIR` folders can be adopted as accounts, logins included.
 - Warns when an account suddenly holds another Claude login, or when two accounts share one.
 - Fails closed: if an assignment can't be honoured, Claude refuses to start instead of quietly using another subscription.
+- Give a folder its own **model**: a Claude model, or models on other providers through the delegate gateway ([below](#a-folders-model)).
+
+#### A folder's model
+
+By default Claude picks the model of a chat as usual. A folder can have its own, for every chat started in it or in a folder below it (the nearest folder that has a setting wins, and a Git worktree follows its repository, as with accounts):
+
+```bash
+spillover folder model ~/Code/site                    # what is set, on which folder, and what a chat started now runs on
+spillover folder model ~/Code/site haiku              # or sonnet, opus
+spillover folder model ~/Code/site usual              # Claude as usual here, whatever the folders above say
+spillover folder model ~/Code/site --tier quick       # or standard, heavy: other providers' models
+spillover folder model ~/Code/site --reset            # follow the folders above again
+```
+
+The same choice is on the Folders page, and `spillover status` shows it.
+
+- **A tier sends the folder's chats to other providers.** The chat itself, with the code and files it reads, goes to the models you picked for that tier in Delegates (the night model at night) instead of to Claude. Spillover says so and asks before it sets one. Nothing turns a tier on by itself. While delegating is paused, or when the gateway doesn't answer, the chat starts on the tier's Claude model, on the folder's account, and the launch log says so.
+- A Claude model uses the folder's account as before and has nothing to do with the gateway. The account still comes from the folder's account setting, and its caps still apply, also to a tier folder.
+- It applies to every chat, resumed and moved ones and `claude -p` runs included, but not to commands such as `claude auth`, and not when Spillover is bypassed. It wins over a `--model` given in the command. Inside the chat `/model` still changes the model until the chat is started again.
+- Chats already open keep their model until they restart. A chat that ran on a tier and is resumed after the setting is gone goes back to your usual Claude model; one that ran on a pinned Claude model stays on it until you use `/model`. A conversation picked from `claude --resume` without an id keeps the model it had; use `/model` if that one is not available.
+- The setting is in `~/.spillover/folder-models.json` (owner-only). If that file can't be read or trusted, every folder runs Claude as usual, and Health says so.
 
 ### Auto, caps and resuming
 
@@ -141,7 +162,7 @@ An http server Spillover can sign in once moves into its MCP servers and still g
 
 | Tool | What it answers |
 | --- | --- |
-| `where_am_i` | which account the chat's folder (or a given folder) uses and why, what is left on that account's limits, when they reset, and the chats running there |
+| `where_am_i` | which account the chat's folder (or a given folder) uses and why, which model its chats run on and where that is set, what is left on that account's limits, when they reset, and the chats running there |
 | `usage` | tokens per account and per Orca bot (a bot's chats run in its folder) over 1-90 days |
 | `limit_forecast` | per account and window: used, left, burn rate, when the limit is reached at that rate or what is used at the reset, and how that is computed |
 | `moves_timeline` | moves between accounts, Herdr-to-Orca moves, limit stops, resumes and cap refusals, newest first (`limit`, `since`) |
@@ -163,7 +184,7 @@ spillover mcp-server ops-bot "Ops Bot"  # prints the exact `orca bot tools add â
 
 Before it starts, the server checks three things: the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, which its server checks, not from the folder or anything in a config. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
 
-The ops bot's chats run through the delegate gateway, with the models its tier (Quick unless `--tier` says otherwise) uses by day and at night. They fall back to the tier's Claude model only when the gateway does not answer. No other chat changes.
+Setting the ops bot also sets its folder to Claude Haiku, on the folder's own account, unless that folder already has a [model](#a-folders-model) of its own. Change it like any folder's. `ops-bot --clear` takes back the Haiku setting only if it is still the one the ops bot brought.
 
 #### Spillover in Orca's sidebar
 

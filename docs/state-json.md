@@ -42,7 +42,9 @@ Top level:
 | `home` | The user's home folder. |
 | `accounts` | Every account, Default first, in display order. See below. |
 | `routesProblem` | Present only if the folder assignments cannot be read. Claude refuses to start in every folder until it is fixed, so the UI shows it prominently. |
-| `folders` | Assigned folders, folders with an open Claude chat, and recently opened editor folders (up to 30). |
+| `folders` | Folders with an account or a model set, folders with an open Claude chat, and recently opened editor folders (up to 30). |
+| `folderModelsProblem` | Present only if the folders' models cannot be read. Every folder then runs Claude as usual. |
+| `folderModelChoices` | What a folder's model can be set to: `id`, `title` and, for a tier, the `warning` to accept first. Tiers are listed only when delegate models are set up. |
 | `sessions` | Claude processes running now. |
 | `openWindows` | Sessions grouped by editor folder: `folder` and the `pids` of the chats in it. |
 | `headroom` | Accounts ranked by room left: `profileId` and `peak` (fullest limit, missing if no reading). |
@@ -108,6 +110,7 @@ a window that runs out (the earlier, the higher).
 | `assigned`, `recent` | Whether it is assigned itself, and whether an editor opened it recently. |
 | `resolution` | How Claude started here would be routed (below). |
 | `openIn` | Editors with this folder open now (`code`, `cursor`, ...). |
+| `runsOn` | What a chat started here runs on: `setting` (`usual`, `haiku`, `sonnet`, `opus`, `tier:quick`, `tier:standard`, `tier:heavy`), `setOn` (the folder it is set on, absent when nothing is set), `viaMainRepository`, `model` (what a chat started now gets, absent when Claude picks it), `gateway`, `fallback` (a tier's Claude model) and `summary`, all of it in one line. |
 
 A resolution has `kind`: `unrouted` (the Default account, untouched), `routed` (with
 `profileId`, `via` = the assigned folder that matched, `auto` when the account was chosen by
@@ -221,6 +224,9 @@ made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `genera
 | Link or unlink a shared item | `spillover profile share <id> <item> [--replace]` (`--replace` keeps a backup of a local copy), `spillover profile unshare <id> <item>` |
 | Assign a folder | `spillover route set <folder> <id or auto>` |
 | Remove an assignment | `spillover route unset <folder>` |
+| Set a folder's model | `spillover folder model <folder> usual\|haiku\|sonnet\|opus` |
+| Send a folder's chats to a delegate tier, after the person accepted the `warning` | `spillover folder model <folder> --tier quick\|standard\|heavy --yes` |
+| Follow the folders above again | `spillover folder model <folder> --reset` |
 | Folders without an assignment | `spillover policy unassigned default`, `auto` or an account id |
 | Auto threshold, order | `spillover policy threshold <50-100>`, `spillover policy order <id,id,...>` |
 | Moving and resuming chats | `spillover policy move-chats on/off`, `spillover policy resume-chats on/off`, `spillover policy herdr on/off`, `spillover policy org-moves <profile-id> on/off` (Auto may move chats into that organization account) |

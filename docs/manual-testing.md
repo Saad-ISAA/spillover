@@ -89,3 +89,13 @@ instead; the existing login must be kept.
 - [ ] *Health → Run checks* shows no failures on a working setup.
 - [ ] `chmod 666 ~/.spillover/routes.json` → Health reports it and new chats in any folder are
       refused. `chmod 600 ~/.spillover/routes.json` restores normal behaviour.
+
+## 11. A folder's model
+
+- [ ] *Folders* → a folder's *Model* → Claude Haiku. A new chat there, and in a folder inside it,
+      runs on Haiku; one elsewhere does not.
+- [ ] With models set up in Delegates, choosing a tier first names the providers and asks. Cancel
+      changes nothing.
+- [ ] A tier folder's new chat runs on the tier's model. After `spillover delegate pause` the next
+      one runs on the tier's Claude model, and the page says why.
+- [ ] *Follow the folders above* returns the folder to what the folder above it has.

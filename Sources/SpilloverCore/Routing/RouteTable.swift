@@ -23,16 +23,46 @@ public struct RouteTable: Sendable {
     }
 
     private let entries: [Entry]
+    private let caseInsensitive: Bool
 
     /// Route folders are normalised again here, so a hand-edited or legacy `routes.json` entry
     /// ("/work/", "/a/../work", decomposed Unicode) still matches instead of silently falling back.
     public init(routes: [Route], caseInsensitive: Bool) {
+        self.caseInsensitive = caseInsensitive
         entries = routes.map { r in
             let key =
                 PathNormalizer.normalize(r.folder, caseInsensitive: caseInsensitive)?.key
                 ?? (caseInsensitive ? r.folder.lowercased() : r.folder)
             return Entry(key: key, route: r)
         }
+    }
+
+    /// The route a folder uses, and whether it came through the folder's main repository: a folder
+    /// inside a git worktree with no route of its own (on it or its parents up to the worktree's
+    /// top) uses its main repository's route, if the main repository has one that does not cover
+    /// the worktree too. A route covering both (on `/`, `~` or any shared parent) says nothing
+    /// about the repository: the worktree then keeps its usual match (a nearer route above it,
+    /// say). Accounts (`Resolver`) and models (`FolderModels`) both resolve this way.
+    public func nearest(_ path: NormalizedPath) -> (route: Route, viaMainRepository: Bool)? {
+        if let route = mainRepositoryRoute(path) { return (route, true) }
+        return match(path).map { ($0, false) }
+    }
+
+    private func mainRepositoryRoute(_ path: NormalizedPath) -> Route? {
+        guard let found = WorktreeRule.find(from: path.display),
+            let root = PathNormalizer.normalize(found.worktreeRoot, caseInsensitive: caseInsensitive),
+            // Git's record must name this folder's `.git`. Compare the folders, not the files: a
+            // `.git` symlinked to a real worktree's `.git` resolves to the same file, but sits in
+            // another folder.
+            (found.recordedGitFile as NSString).lastPathComponent.lowercased() == ".git",
+            let recordedFolder = PathNormalizer.normalize(
+                (found.recordedGitFile as NSString).deletingLastPathComponent, caseInsensitive: caseInsensitive),
+            recordedFolder.key == root.key,
+            match(path, within: root) == nil,
+            let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: caseInsensitive),
+            let route = match(main, notCovering: path)
+        else { return nil }
+        return route
     }
 
     public func match(_ path: NormalizedPath) -> Route? {

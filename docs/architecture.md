@@ -26,6 +26,7 @@ second implementation appears.
 | How a profile changes Claude's environment | `Profiles/ProfileEnvironment.swift` | `testOnlyProfileEnvironmentNamesTheConfigVariable` |
 | Canonical paths | `Routing/PathNormalizer.swift` | used by every comparison |
 | Which folder a route covers | `Routing/RouteTable.swift` | `testOnlyRouteTableMatchesFolders` |
+| What a folder's chats run on | `Routing/FolderModels.swift` (`folder-models.json`), applied only by `LaunchPlanner` | `FolderModelsTests` |
 | Which account a folder gets | `Routing/Resolver.swift` | the launcher, CLI and app all call it |
 | Owner-only files and atomic writes | `Security/SafeFS.swift` | permission tests |
 | Scrubbing text before logs | `Security/Redaction.swift` | `RedactionTests` |
@@ -133,7 +134,7 @@ All under `~/.spillover` (override with `SPILLOVER_HOME`), directories `0700`, f
 written atomically:
 
 ```text
-profiles.json  routes.json  install-manifest.json  prices.json (user-provided)
+profiles.json  routes.json  folder-models.json  install-manifest.json  prices.json (user-provided)
 profiles/<id>/        isolated Claude config directories
 bin/                  spillover-launch, spillover
 shims/claude          symlink to the launcher (PATH shim)

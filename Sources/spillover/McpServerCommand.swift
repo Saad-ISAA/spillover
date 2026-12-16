@@ -7,17 +7,17 @@ extension Commands {
     /// - `mcp-server [--read-only]`: serves the read tools on stdin/stdout.
     /// - `mcp-server --act --bot <name>`: also the act tools, only for the ops bot (`ActGuard`).
     /// - `mcp-server install [--remove]`: gives every account's chats the read-only server.
-    /// - `mcp-server ops-bot [<name> [--tier quick|standard|heavy] | --clear]`: sets (or shows)
-    ///   the ops bot and prints the line that gives it the act server.
+    /// - `mcp-server ops-bot [<name> | --clear]`: sets (or shows) the ops bot and prints the line
+    ///   that gives it the act server.
     /// - `mcp-server status [--json]`, `mcp-server call <read tool> [<json arguments>]`.
-    func mcpServer(_ args: Args, raw: [String]) async throws {
+    func mcpServer(_ args: Args) async throws {
         switch args.positional(1) {
         case nil:
             try await serveMcp(args)
         case "install":
             try mcpServerInstall(remove: args.flag("remove"))
         case "ops-bot":
-            try mcpServerOpsBot(args, raw: raw)
+            try mcpServerOpsBot(args)
         case "status":
             try mcpServerStatus(json: args.flag("json"))
         case "call":
@@ -31,7 +31,7 @@ extension Commands {
     static let mcpServerUsage = """
         usage: spillover mcp-server [--read-only | --act --bot <ops bot>]
                spillover mcp-server install [--remove]
-               spillover mcp-server ops-bot [<bot name> [--tier quick|standard|heavy] | --clear]
+               spillover mcp-server ops-bot [<bot name> | --clear]
                spillover mcp-server status [--json]
                spillover mcp-server call <read tool> [<json arguments>]
         """
@@ -40,6 +40,7 @@ extension Commands {
         let act = args.flag("act")
         if act && args.flag("read-only") { throw CLIError.usage("Choose --read-only or --act, not both.") }
         if act {
+            _ = try? OpsBot(env: env).migrate()
             let orca = Orca(env: env)
             if let refusal = ActGuard.check(
                 bot: args.option("bot"), setting: OpsBot(env: env).current(),
@@ -76,29 +77,31 @@ extension Commands {
             : "Already installed.")
     }
 
-    private func mcpServerOpsBot(_ args: Args, raw: [String]) throws {
+    private func mcpServerOpsBot(_ args: Args) throws {
         let ops = OpsBot(env: env)
         if args.flag("clear") {
-            try ops.clear()
+            let folder = ops.current()?.folder
+            let tookBack = try ops.clear()
             Out.line("No ops bot now: spillover mcp-server --act refuses to start. Remove its tool in Orca too: orca bot tools rm spillover-ops --bot <name>")
+            if tookBack {
+                Out.line("Its folder no longer runs on \(OpsBot.model.title) (\(OpsBot.model.title) was set with the ops bot).")
+            } else if let folder, FolderModels(env: env).choice(for: folder) != nil {
+                Out.line("Its folder keeps the model you set: \(FolderModels(env: env).report(for: folder).summary).")
+            }
             return
+        }
+        guard !args.flag("tier"), args.option("tier") == nil else {
+            throw CLIError.usage("The ops bot has no tier of its own. Set what its folder runs on instead: spillover folder model <the bot's folder> haiku|sonnet|opus, or --tier quick|standard|heavy")
         }
         guard let name = args.positional(2) else {
             guard let current = ops.current() else {
                 Out.line("No ops bot is set. Set one: spillover mcp-server ops-bot <bot name>")
                 return
             }
-            Out.line("Ops bot: \(current.name) (tier \(current.gatewayTier.rawValue), folder \(current.folder ?? "unknown"))")
+            Out.line("Ops bot: \(current.name) (folder \(current.folder ?? "unknown"))")
+            if let folder = current.folder { Out.line("It runs on: \(FolderModels(env: env).report(for: folder).summary).") }
             Out.line("Give it the act server with:\n  \(OpsBot.addCommand(spillover: spilloverCommand(), bot: current.name))")
             return
-        }
-        var tier: Delegates.Tier?
-        if let i = raw.firstIndex(of: "--tier") {
-            guard i + 1 < raw.count, let t = Delegates.Tier(rawValue: raw[i + 1]) else { throw CLIError.usage("--tier quick|standard|heavy") }
-            tier = t
-        } else if let t = args.option("tier") {
-            guard let parsed = Delegates.Tier(rawValue: t) else { throw CLIError.usage("--tier quick|standard|heavy") }
-            tier = parsed
         }
         let key: String
         do { key = try Orca(env: env).botKey(named: name) } catch {
@@ -109,8 +112,16 @@ extension Commands {
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
             throw CLIError.failed("The bot's folder \(folder.path) is not there yet. Start one chat with the bot, then run this again.")
         }
-        let setting = try ops.set(name: name, key: key, folder: folder.path, tier: tier)
-        Out.line("Ops bot: \(setting.name). Its chats run on the gateway with the \(setting.gatewayTier.rawValue) tier's models.")
+        let (setting, model) = try ops.set(name: name, key: key, folder: folder.path)
+        Out.line("Ops bot: \(setting.name).")
+        switch model {
+        case .set:
+            Out.line("Its folder had no model set, so its new chats run on \(OpsBot.model.title), on the account the folder uses. " + FolderModels.runningChats)
+        case .kept:
+            Out.line("What its folder runs on was already set and stays: \(FolderModels(env: env).report(for: folder.path).summary).")
+        case .noFolder: break
+        }
+        Out.line("To change it: spillover folder model \(OpsBot.shellQuote(folder.path)) haiku|sonnet|opus|usual")
         Out.line("Give it the act server (only this bot gets it) with:\n  \(OpsBot.addCommand(spillover: spilloverCommand(), bot: setting.name))")
         Out.line("Undo: spillover mcp-server ops-bot --clear, then orca bot tools rm spillover-ops --bot \(OpsBot.shellQuote(setting.name))")
     }
@@ -124,7 +135,7 @@ extension Commands {
         let status = Status(installed: McpLogins(env: env).ownServer() != nil, command: McpLogins(env: env).ownServer(), opsBot: OpsBot(env: env).current())
         if json { return try Out.json(status) }
         Out.line(status.installed ? "Read-only server: installed for every account (\(status.command ?? ""))." : "Read-only server: not installed (spillover mcp-server install).")
-        Out.line(status.opsBot.map { "Ops bot: \($0.name) (tier \($0.gatewayTier.rawValue))." } ?? "Ops bot: none (spillover mcp-server ops-bot <name>).")
+        Out.line(status.opsBot.map { "Ops bot: \($0.name)\($0.folder.map { ", runs on: " + FolderModels(env: env).report(for: $0).summary } ?? "")." } ?? "Ops bot: none (spillover mcp-server ops-bot <name>).")
     }
 
     /// Runs one read tool, exactly as the server would, and prints its answer.

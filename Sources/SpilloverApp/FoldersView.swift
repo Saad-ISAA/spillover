@@ -8,7 +8,7 @@ struct FoldersView: View {
     var body: some View {
         Page(
             title: "Folders",
-            subtitle: "A folder's account also applies to everything inside it."
+            subtitle: "A folder's account and model also apply to everything inside it."
         ) {
             AssignFolderMenu(bordered: true)
         } content: {
@@ -25,11 +25,16 @@ struct FoldersView: View {
                 }
             }
 
+            if let problem = model.folderModelsProblem {
+                Notice(icon: "exclamationmark.octagon.fill", tone: .negative,
+                       text: "The folders' models cannot be read: \(problem). Every folder runs Claude as usual until folder-models.json is fixed or removed.")
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeader(title: "Assigned", font: TypeScale.section) {
-                    Text(Fmt.plural(model.routes.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)
+                    Text(Fmt.plural(model.ownFolders.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)
                 }
-                if model.routes.isEmpty {
+                if model.ownFolders.isEmpty {
                     Text("Nothing assigned yet. Every folder uses the choice above.")
                         .font(TypeScale.body)
                         .foregroundStyle(Ink.muted)
@@ -38,14 +43,14 @@ struct FoldersView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 }
                 VStack(spacing: 0) {
-                    ForEach(Array(model.routes.enumerated()), id: \.element.id) { i, route in
+                    ForEach(Array(model.ownFolders.enumerated()), id: \.element) { i, folder in
                         if i > 0 { Rule() }
-                        FolderRow(path: route.folder, assigned: true)
+                        FolderRow(path: folder, assigned: model.exactRoute(for: folder) != nil)
                     }
                 }
             }
 
-            let recent = model.recentFolders.filter { r in !model.routes.contains { $0.folder == r.path } }
+            let recent = model.recentFolders.filter { !model.ownFolders.contains($0.path) }
             if !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeader(title: "Recently opened in VS Code", font: TypeScale.section)
@@ -67,10 +72,16 @@ struct FoldersView: View {
                 }
                 if !probePath.isEmpty {
                     ResolutionText(resolution: model.resolution(for: probePath))
+                    if probePath.hasPrefix("/") || probePath.hasPrefix("~") {
+                        HStack(spacing: 8) {
+                            FolderModelMenu(folder: probePath)
+                            Text(FolderModels(env: model.env).report(for: probePath).summary).font(TypeScale.meta).foregroundStyle(Ink.muted)
+                        }
+                    }
                 }
             }
 
-            Text("Switching a folder also moves the chats open in it: each waits for its current reply\(model.autoPolicy.resumeChats ? "" : " and background tasks"), then continues on the new account with its history. Switching a folder to Auto keeps it on the account it uses now until that account is full.")
+            Text("Switching a folder also moves the chats open in it: each waits for its current reply\(model.autoPolicy.resumeChats ? "" : " and background tasks"), then continues on the new account with its history. Switching a folder to Auto keeps it on the account it uses now until that account is full. A folder's model applies to chats started from then on: \(FolderModels.runningChats.prefix(1).lowercased() + FolderModels.runningChats.dropFirst()) A tier sends the folder's chats to other model providers, and runs on its Claude model while delegating is paused.")
                 .font(TypeScale.meta)
                 .foregroundStyle(Ink.faint)
         }
@@ -100,7 +111,11 @@ private struct FolderRow: View {
             Spacer()
             OpenIn(folder: path)
             if let p = model.assignedProfile(for: path) { AccountUsage(profile: p) } else { Color.clear.frame(width: 150, height: 1) }
-            McpFolderMenu(folder: path).frame(width: 110, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 4) {
+                FolderModelMenu(folder: path)
+                McpFolderMenu(folder: path)
+            }
+            .frame(width: 130, alignment: .trailing)
             // A fixed column, so the usage meters line up from row to row.
             AccountMenu(folder: path).frame(width: 190, alignment: .trailing)
             Dropdown(title: "More", look: .icon("ellipsis")) {
@@ -257,6 +272,44 @@ private struct McpFolderMenu: View {
                 }
                 return items
             }
+        }
+    }
+}
+
+/// What a folder's chats run on. A tier sends them to other providers, so it is asked about first.
+private struct FolderModelMenu: View {
+    @EnvironmentObject var model: AppModel
+    let folder: String
+    @State private var asking: FolderModels.Option?
+
+    var body: some View {
+        let store = FolderModels(env: model.env)
+        let report = store.report(for: folder)
+        let here = PathNormalizer.normalize(folder, caseInsensitive: model.env.caseInsensitivePaths, home: model.env.home.path)?.display
+        let own = report.setOn != nil && report.setOn == here
+        let current = FolderModel(id: report.setting) ?? .usual
+        let name = current == .usual ? "as usual" : current.title.replacingOccurrences(of: "Claude ", with: "")
+        Dropdown(title: "Model: \(name)", look: .chip, help: "\(report.summary). Applies to this folder and the folders below it.") {
+            let choices = store.choices()
+            func item(_ c: FolderModels.Option) -> DropdownItem {
+                .action(c.warning == nil ? c.title : "\(c.title) (other providers)…", checked: own && c.id == report.setting) {
+                    if c.warning == nil { model.setModel(FolderModel(id: c.id), folder: folder) } else { asking = c }
+                }
+            }
+            var items = choices.filter { $0.warning == nil }.map(item)
+            let tiers = choices.filter { $0.warning != nil }.map(item)
+            if !tiers.isEmpty { items += [.divider] + tiers }
+            if own { items += [.divider, .action("Follow the folders above") { model.setModel(nil, folder: folder) }] }
+            return items
+        }
+        .confirmationDialog(
+            "Run this folder on the \(asking?.title ?? "tier")?",
+            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible, presenting: asking
+        ) { c in
+            Button("Send chats to other providers") { model.setModel(FolderModel(id: c.id), folder: folder) }
+            Button("Cancel", role: .cancel) {}
+        } message: { c in
+            Text("\(folder)\n\n\(c.warning ?? "")")
         }
     }
 }

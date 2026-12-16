@@ -102,7 +102,7 @@ public struct SpilloverMcpTools {
     func where_am_i() -> McpServer.Tool {
         McpServer.Tool(
             name: "where_am_i",
-            description: "Which Spillover account a folder's chats run on (default: the calling chat's folder), why, how much is left on that account's limits and when they reset, and the chats running there.",
+            description: "Which Spillover account a folder's chats run on (default: the calling chat's folder), why, how much is left on that account's limits and when they reset, what model the folder is set to run on, and the chats running there.",
             inputSchema: Self.schema(["folder": ["type": "string", "description": "An absolute folder path. Leave out for the calling chat's folder."]])
         ) { raw in
             let args = McpArguments(raw)
@@ -112,7 +112,9 @@ public struct SpilloverMcpTools {
             let explained = Resolver(env: env).explain(cwd: folder, record: false)
             let routes = (try? service.routes.routes()) ?? []
             let resolved = StateReport.resolved(explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository)
-            return Insights.here(folder: folder, resolved: resolved, report: frontEnd.state(now: now()), ids: try accountIds(), now: now())
+            return Insights.here(
+                folder: folder, resolved: resolved, runsOn: FolderModels(env: env).report(for: folder, at: now()),
+                report: frontEnd.state(now: now()), ids: try accountIds(), now: now())
         }
     }
 

@@ -71,7 +71,7 @@ public struct LaunchPlanner {
     private let resolver: Resolver
     private let locator: RealClaudeLocator
     private let log: LaunchLog
-    /// Runs the gateway's health check for the ops bot's chats (tests give their own).
+    /// Runs the gateway's health check for chats in a tier's folder (tests give their own).
     private let runner: CommandRunning
 
     public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
@@ -117,6 +117,8 @@ public struct LaunchPlanner {
         }
 
         var environment = request.environment
+        // Started from inside a tier's chat: this folder's own setting decides, not that chat's.
+        if !bypass { Delegates.leaveGateway(&environment) }
         var profileID = "-"
         var outcome = bypass ? "bypass" : "unrouted"
         var target = Profile.builtInDefault()
@@ -172,29 +174,32 @@ public struct LaunchPlanner {
             extraArgs.append("--session-id=\(UUID().uuidString.lowercased())")
             outcome += "+herdr"
         }
-        // The ops bot's chats (started in its folder) run on the gateway with its tier's models, as
-        // the delegate policy picks them, not on the account's Claude models; only when the
-        // gateway does not answer, and cannot be started in time, do they fall back to the tier's
-        // Claude model (noted in the gateway's log). No other chat.
-        if !bypass, Self.isChat(claudeArgs, mode: request.mode), let ops = OpsBot(env: env).current(), let folder = ops.folder,
-            ChatMover.isInside(request.cwd, folder: folder, caseInsensitive: env.caseInsensitivePaths)
-        {
-            let delegates = Delegates(env: env, runner: runner)
-            let model: String
-            let down = delegates.ensureGateway()
-            if down == nil, let chat = delegates.gatewayChat(tier: ops.gatewayTier) {
-                // Nothing of the account's own keys goes to the gateway, or past it.
-                for key in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"] { environment[key] = nil }
-                environment.merge(chat.environment) { $1 }
-                model = chat.model
-                outcome += "+gateway"
-            } else {
-                model = (delegates.config().route(ops.gatewayTier).claude ?? .haiku).rawValue
-                outcome += "+gateway-down"
-                delegates.logGateway("fallback: a chat of \(ops.name) started on Claude's \(model) instead, because \(down ?? "the gateway has no model for it")")
+        // The model set for the folder (`FolderModels`). The last --model wins, so it replaces the
+        // one Orca or an editor passes; one typed in a terminal can't be told from those, and is
+        // replaced too (`/model` inside the chat still works).
+        if !bypass, Self.isChat(claudeArgs, mode: request.mode) {
+            var model: String?
+            switch FolderModels(env: env).choice(for: request.cwd)?.model ?? .usual {
+            case .claude(let pinned):
+                model = pinned.rawValue
+                outcome += "+model:\(pinned.rawValue)"
+            case .tier(let tier):
+                switch Delegates(env: env, runner: runner).openChat(tier: tier, folder: request.cwd) {
+                case .gateway(let name, let variables):
+                    // Nothing of the account's own keys goes to the gateway, or past it.
+                    for key in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"] { environment[key] = nil }
+                    environment.merge(variables) { $1 }
+                    model = name
+                    outcome += "+gateway"
+                case .claude(let fallback, _, let note):
+                    model = fallback.rawValue
+                    outcome += "+\(note)"
+                }
+            case .usual:
+                model = modelAfterGateway(args: claudeArgs, conversation: conversation, cwd: request.cwd, account: target, environment: environment)
+                if model != nil { outcome += "+model-reset" }
             }
-            // The last --model wins, so this one replaces the model Orca chose for the bot.
-            extraArgs.append("--model=\(model)")
+            if let model { extraArgs.append("--model=\(model)") }
         }
         log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: outcome)
         return .exec(
@@ -203,6 +208,51 @@ public struct LaunchPlanner {
                 extraArgsIndex: claudeArgs.firstIndex(of: "--") ?? claudeArgs.count,
                 skippedLeadingArgs: editorBinary == nil ? 0 : 1),
             resolution)
+    }
+
+    /// The model for a chat that comes back from a tier to "Claude as usual", or nil when nothing
+    /// is needed. Claude resumes a conversation on the model it last used unless it is given one,
+    /// and a restart in Herdr passes the old `--model` on: either would ask the account for a model
+    /// only the gateway has. The chat then gets the account's own model setting, else Claude's default.
+    private func modelAfterGateway(
+        args: [String], conversation: String?, cwd: String, account: Profile, environment: [String: String]
+    ) -> String? {
+        // Claude's own names can be served by the gateway too; those the account knows.
+        let gateway = Set(Delegates(env: env).config().models.filter { !$0.hasPrefix("claude") })
+        guard !gateway.isEmpty, environment["ANTHROPIC_BASE_URL"] == nil else { return nil }
+        let last: String?
+        if let given = Self.modelArgument(args) {
+            last = given
+        } else {
+            guard environment["ANTHROPIC_MODEL"] == nil else { return nil }
+            let store = ConversationStore(env: env)
+            let continues = args.prefix { $0 != "--" }.contains { $0 == "-c" || $0 == "--continue" }
+            let file = conversation.flatMap { store.transcript(id: $0, cwd: cwd, in: account) }
+                ?? (continues ? store.newestTranscript(cwd: cwd, in: account) : nil)
+            last = file.flatMap(ConversationActivity.lastModel)
+        }
+        guard let last, gateway.contains(last) else { return nil }
+        let file = ConversationStore(env: env).configDir(for: account).appendingPathComponent("settings.json")
+        let settings = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any] ?? [:]
+        guard (settings["env"] as? [String: Any])?["ANTHROPIC_BASE_URL"] == nil else { return nil }
+        let own = (settings["model"] as? String).flatMap { $0.isEmpty || gateway.contains($0) ? nil : $0 }
+        return own ?? "default"
+    }
+
+    /// The model Claude's own arguments name (the last one wins).
+    static func modelArgument(_ args: [String]) -> String? {
+        var model: String?
+        var i = 0
+        while i < args.count, args[i] != "--" {
+            if args[i].hasPrefix("--model=") {
+                model = String(args[i].dropFirst("--model=".count))
+            } else if args[i] == "--model", i + 1 < args.count {
+                i += 1
+                model = args[i]
+            }
+            i += 1
+        }
+        return model
     }
 
     static func cappedMessage(_ profile: Profile, _ window: UsageWindow) -> String {

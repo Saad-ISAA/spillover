@@ -28,6 +28,18 @@ Spillover app ──► claude -p /usage (per account) ──► <account>/.clau
 - The launcher runs on **every** Claude start, so whatever it reads (routes, profiles, its own
   binary) is security-relevant.
 
+## What goes to whom
+
+| A folder set to | Its chats, with the code and files they read, go to |
+| --- | --- |
+| nothing, *Claude as usual* or a Claude model | Anthropic, on the folder's account |
+| a delegate tier | the provider of the tier's day or night model, through the gateway on `127.0.0.1` |
+| a delegate tier while delegating is paused or the gateway is down | Anthropic, on the folder's account |
+
+A conversation keeps its history when its folder's setting changes. Resumed on the other side, all
+of it goes to the new receiver, so a chat that began on Claude is sent in full to the tier's
+provider once its folder is set to a tier.
+
 ## Threats and controls
 
 | Threat | Control | Where |
@@ -43,6 +55,7 @@ Spillover app ──► claude -p /usage (per account) ──► <account>/.clau
 | Credentials shared between accounts by mistake | Sharing uses an allow-list; identity, credential and history files are on a never-share list. | `ProfileSharing` |
 | An extension update changes the wrapper contract | Health checks the installed extension's setting and its scope. | `ExtensionContract` |
 | The Orca plugin leaks or is used to act | It runs only read commands, through `mcp-server call`, so ids and emails are masked before they leave Spillover. The Spillover path is quoted or refused. It reads only terminals it opened. Over SSH the destination is allow-listed, ssh never prompts or forwards anything, and host key checking stays as the user set it. | `integrations/orca-plugin` |
+| A folder's chats go to another provider without anyone meaning to | Only a tier set on a folder does that, and only a person sets one: the CLI and both apps name the providers and ask first, no default, migration or MCP tool sets a tier. `status`, `where_am_i` and the Folders page show the setting and the folder it comes from. A `folder-models.json` that is broken, or that others can write, counts as no setting: Claude as usual. A `claude` started from a tier chat's shell in another folder does not inherit the gateway. | `FolderModels`, `LaunchPlanner` |
 | Supply chain | No third-party dependencies. | `Package.swift` |
 
 ## Out of scope

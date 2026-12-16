@@ -17,7 +17,7 @@ Sources/SpilloverCore/
   Config/         SBEnvironment, SBPaths — the only reader of the environment
   Security/       SafeFS (owner-only atomic writes), Redaction
   Profiles/       Profile registry, Keychain slot names, Claude CLI, sharing, command runner
-  Routing/        PathNormalizer, RouteTable, RouteStore, Resolver
+  Routing/        PathNormalizer, RouteTable, RouteStore, Resolver, FolderModels (a folder's model)
   Launch/         LaunchPlanner, RealClaudeLocator, LaunchLog, shell shim, Terminal launcher
   Integrations/   JSONC editor, VS Code installer, extension contract, recent workspaces
   Usage/          statusline capture/installer, local token scanner, headroom advisor

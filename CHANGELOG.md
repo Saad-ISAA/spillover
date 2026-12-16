@@ -14,8 +14,14 @@
   sets the service up or removes it; start, stop and restart in the command line and both apps
   drive it. A gateway that already runs is handed over on the next start. Keys stay in the
   owner-only file. `gateway.log` is appended and rotated, with a line and a reason for every start,
-  stop and exit; `gateway status` shows uptime and the last restart. An ops bot's chat starts the
-  gateway when it is down, and the log says so when the chat still falls back to a Claude model.
+  stop and exit; `gateway status` shows uptime and the last restart. A chat in a folder set to a
+  tier starts the gateway when it is down, and the log says so when the chat still falls back to a
+  Claude model.
+- A folder can have its own model (`spillover folder model`, or Model on the Folders page): Claude
+  as usual, a Claude model, or a delegate tier, which sends the folder's chats to other providers
+  and is asked about first. It covers the folders below it, shows in `spillover status` and
+  `where_am_i`, and is off until you set it. Naming an ops bot sets its folder to Claude Haiku
+  unless that folder has a model of its own.
 - Connections in Setup (and `spillover connect herdr|orca [--check] [--json]`): Spillover finds
   Herdr's hc and Orca's data folder, profile and orca-ide by itself, and keeps what you choose
   instead in `connections.json` (owner-only). A read-only check shows each tool's version, whether

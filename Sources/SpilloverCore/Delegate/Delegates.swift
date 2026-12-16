@@ -104,6 +104,8 @@ public struct Delegates {
     /// A Claude model Claude can use for an in-chat subagent instead (runs on the Claude plan).
     public enum ClaudeModel: String, Codable, Equatable, Sendable, CaseIterable {
         case haiku, sonnet, opus
+
+        public var title: String { "Claude " + rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
     }
 
     /// One tier's settings: models in the order to try them, by day and at night. A tier with
@@ -1449,7 +1451,7 @@ public struct Delegates {
     }
 
     /// What points a Claude at the gateway: its address and key (never a provider key), and
-    /// `model` for every role. Shared by delegated runs and the ops bot's chats.
+    /// `model` for every role. Shared by delegated runs and chats in a tier's folder.
     static func gatewayVariables(port: Int, gatewayKey: String, model: String, maxContext: Int?) -> [String: String] {
         var e: [String: String] = [
             "ANTHROPIC_BASE_URL": "http://127.0.0.1:\(port)",
@@ -1467,21 +1469,66 @@ public struct Delegates {
         return e
     }
 
-    /// A chat that runs on the gateway with a tier's models, as the delegate policy picks them
-    /// now (by day or at night, failing models last): the model and the environment to add.
-    /// Nil when the gateway is not answering or has no models or key; the caller then falls
-    /// back to the tier's Claude model. `ensureGateway` starts it first.
-    public struct GatewayChat: Equatable, Sendable {
-        public let model: String
-        public let environment: [String: String]
+    /// What a chat in a folder set to a tier (`FolderModels`) runs on.
+    public enum TierChat: Equatable, Sendable {
+        /// A gateway model, and what to add to the chat's environment.
+        case gateway(model: String, environment: [String: String])
+        /// The tier's Claude model instead, and why (`note` is the launch log's word for it).
+        case claude(ClaudeModel, why: String, note: String)
     }
 
-    public func gatewayChat(tier: Tier, at date: Date = Date()) -> GatewayChat? {
-        guard isAnswering(), let model = candidates(for: tier, at: date).first,
-            let key = (try? ensureGatewayKey())?[Self.gatewayKeyName], !key.isEmpty
-        else { return nil }
-        return GatewayChat(
-            model: model, environment: Self.gatewayVariables(port: Self.port, gatewayKey: key, model: model, maxContext: load().maxContextTokens))
+    /// The Claude model a tier's chats fall back to.
+    public func fallbackModel(_ tier: Tier) -> ClaudeModel { load().route(tier).claude ?? .haiku }
+
+    /// What a tier's chat would run on now, as the delegate policy picks it (by day or at night,
+    /// failing models last), without asking the gateway: the model, or why it can't be one.
+    func tierModel(_ tier: Tier, at date: Date = Date()) -> (model: String?, why: String, note: String) {
+        if isPaused { return (nil, "delegating is paused", "gateway-paused") }
+        guard let model = candidates(for: tier, at: date).first else { return (nil, "no model is set for the tier", "gateway-down") }
+        return (model, "", "")
+    }
+
+    /// Readies a chat of `tier` in `folder`: starts the gateway when it does not answer, and when
+    /// it can't be used says which Claude model to start on (and notes it in the gateway's log).
+    public func openChat(tier: Tier, folder: String, at date: Date = Date()) -> TierChat {
+        let claude = fallbackModel(tier)
+        var (model, why, note) = tierModel(tier, at: date)
+        if let model {
+            if let down = ensureGateway() {
+                (why, note) = (down, "gateway-down")
+            } else if let key = (try? ensureGatewayKey())?[Self.gatewayKeyName], !key.isEmpty {
+                var environment = Self.gatewayVariables(port: Self.port, gatewayKey: key, model: model, maxContext: load().maxContextTokens)
+                environment[Self.chatMarker] = "1"
+                return .gateway(model: model, environment: environment)
+            } else {
+                (why, note) = ("the gateway has no key", "gateway-down")
+            }
+        }
+        logGateway("fallback: a chat in \(folder) started on Claude's \(claude.rawValue) instead, because \(why)")
+        return .claude(claude, why: why, note: note)
+    }
+
+    /// Set in a tier chat's environment, so that a Claude started from inside it can tell.
+    static let chatMarker = "SPILLOVER_GATEWAY_CHAT"
+
+    /// Takes out what `openChat` added. A Claude started from a tier chat's own shell inherits it,
+    /// and would take another folder's code to the gateway.
+    static func leaveGateway(_ environment: inout [String: String]) {
+        guard environment[chatMarker] != nil else { return }
+        for key in gatewayVariables(port: port, gatewayKey: "", model: "", maxContext: 0).keys { environment[key] = nil }
+        environment[chatMarker] = nil
+    }
+
+    /// The providers a tier's chats can go to: those of its models by day and at night, and of the
+    /// models the gateway hands a failed request to.
+    public func providerNames(for tier: Tier) -> [String] {
+        let config = load()
+        let own = config.route(tier)
+        let r = own.models.isEmpty ? config.route(.standard) : own
+        var models = r.models + r.nightModels
+        if models.isEmpty { models = Array(config.models.prefix(1)) }
+        models += models.flatMap { config.fallbacks?[$0] ?? [] }
+        return Self.unique(models.compactMap { config.provider(serving: $0)?.0.name })
     }
 
     /// The gateway's configuration. Only providers with a key are listed; keys appear only as

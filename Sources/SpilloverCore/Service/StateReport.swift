@@ -117,6 +117,8 @@ public struct StateReport: Encodable, Sendable {
         public let recent: Bool
         /// Editors whose Claude chats run in this folder or below it now (code, cursor, ...).
         public let openIn: [String]
+        /// What the folder's chats run on: the setting, the folder it comes from, the model now.
+        public let runsOn: FolderModels.Report
     }
 
     public struct Session: Encodable, Sendable {
@@ -263,6 +265,10 @@ public struct StateReport: Encodable, Sendable {
     /// Delegates: providers (never their keys), models, the gateway, the CLAUDE.md switch, usage.
     public let delegate: Delegates.State
     public let folders: [Folder]
+    /// Why the folders' models can't be read (every folder then runs Claude as usual).
+    public var folderModelsProblem: String? = nil
+    /// What a folder can be set to run on; a `warning` is to be accepted first.
+    public var folderModelChoices: [FolderModels.Option] = []
     public let sessions: [Session]
     public let openWindows: [OpenWindow]
     public let headroom: [Headroom]
@@ -317,12 +323,13 @@ extension StateReport {
                 autoMovesAllowed: policy.organizationMoves.contains(p.id))
         }
 
-        // Folders the windows show: assigned ones, recently opened ones, and ones with open chats.
+        // Folders the windows show: assigned ones, ones with a model set, recently opened ones, and ones with open chats.
         let resolver = Resolver(env: env)
         let windows = openWindows(assessed, resolver: resolver)
         let recent = RecentWorkspaces(env: env).folders(limit: 30).map(\.path)
         var paths: [String] = []
-        for p in routes.map(\.folder) + windows.map(\.folder) + recent where !paths.contains(p) { paths.append(p) }
+        let models = FolderModels(env: env)
+        for p in routes.map(\.folder) + models.all().map(\.folder) + windows.map(\.folder) + recent where !paths.contains(p) { paths.append(p) }
         let folders = paths.map { path -> Folder in
             let key = PathNormalizer.normalize(path, caseInsensitive: env.caseInsensitivePaths)?.key
             let exact = routes.first { PathNormalizer.normalize($0.folder, caseInsensitive: env.caseInsensitivePaths)?.key == key }
@@ -330,7 +337,7 @@ extension StateReport {
                 path: path, exact: exact?.profileId,
                 resolution: resolved(resolver.resolve(cwd: path, record: false), routes: routes),
                 assigned: exact != nil, recent: recent.contains(path),
-                openIn: editors(openIn: path, assessed))
+                openIn: editors(openIn: path, assessed), runsOn: models.report(for: path, at: now))
         }
 
         let ranked = HeadroomAdvisor.rank(profiles: profiles, snapshots: snapshots, now: now)
@@ -370,6 +377,8 @@ extension StateReport {
                 order: policy.ordered(profiles).map(\.id), unavailable: policy.unavailable),
             stoppedChats: stoppedChats(env: env, profiles: profiles, snapshots: snapshots, policy: policy, now: now),
             launches: LaunchLog(env: env).tail(50).reversed())
+        report.folderModelsProblem = models.problem
+        report.folderModelChoices = models.choices()
         report.mcpServer = McpServerState(installed: McpLogins(env: env).ownServer() != nil, opsBot: OpsBot(env: env).current()?.name)
         return report
     }

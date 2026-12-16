@@ -78,36 +78,10 @@ public struct Resolver {
         }
 
         let table = RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
-        if let route = mainRepositoryRoute(path, table: table) {
-            return (resolve(route, preferring: preferring, record: record), true)
-        }
-        guard let route = table.match(path) else {
+        guard let found = table.nearest(path) else {
             return (unassigned(cwd, preferring: preferring, record: record), false)
         }
-        return (resolve(route, preferring: preferring, record: record), false)
-    }
-
-    /// A folder inside a git worktree with no route of its own (on it or its parents up to the
-    /// worktree's top) uses its main repository's route, if the main repository has one that does
-    /// not cover the worktree too. A route covering both (on `/`, `~` or any shared parent) says
-    /// nothing about the repository: the worktree then keeps its usual match (a nearer route
-    /// above it, say).
-    private func mainRepositoryRoute(_ path: NormalizedPath, table: RouteTable) -> Route? {
-        let insensitive = env.caseInsensitivePaths
-        guard let found = WorktreeRule.find(from: path.display),
-            let root = PathNormalizer.normalize(found.worktreeRoot, caseInsensitive: insensitive),
-            // Git's record must name this folder's `.git`. Compare the folders, not the files: a
-            // `.git` symlinked to a real worktree's `.git` resolves to the same file, but sits in
-            // another folder.
-            (found.recordedGitFile as NSString).lastPathComponent.lowercased() == ".git",
-            let recordedFolder = PathNormalizer.normalize(
-                (found.recordedGitFile as NSString).deletingLastPathComponent, caseInsensitive: insensitive),
-            recordedFolder.key == root.key,
-            table.match(path, within: root) == nil,
-            let main = PathNormalizer.normalize(found.mainRepository, caseInsensitive: insensitive),
-            let route = table.match(main, notCovering: path)
-        else { return nil }
-        return route
+        return (resolve(found.route, preferring: preferring, record: record), found.viaMainRepository)
     }
 
     /// A folder without an assignment uses what the user chose for such folders
