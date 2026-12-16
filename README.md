@@ -162,13 +162,14 @@ An http server Spillover can sign in once moves into its MCP servers and still g
 
 | Tool | What it answers |
 | --- | --- |
-| `where_am_i` | which account the chat's folder (or a given folder) uses and why, which model its chats run on and where that is set, what is left on that account's limits, when they reset, and the chats running there |
+| `where_am_i` | which computer this is (its name, Linux or macOS, and the version); which account the chat's folder (or a given folder) uses and why, which model its chats run on and where that is set, what is left on that account's limits, when they reset, and the chats running there |
 | `usage` | tokens per account and per Orca bot (a bot's chats run in its folder) over 1-90 days |
 | `limit_forecast` | per account and window: used, left, burn rate, when the limit is reached at that rate or what is used at the reset, and how that is computed |
 | `moves_timeline` | moves between accounts, Herdr-to-Orca moves, limit stops, resumes and cap refusals, newest first (`limit`, `since`) |
+| `delegates_status` | whether delegating is running or paused, whether the gateway is up and answering, and which folders have a model or a delegate tier set, and what each is (it only looks, and starts or stops nothing) |
 | `delegate_spend` | delegated calls and tokens, split into the day and night windows, per model |
 
-No answer carries chat text or titles, a full email address, a token, a key or an MCP server's entry. Account ids show as `acct-` and a keyed hash (the key is made once per install in `~/.spillover/mcp-server.key`), and tools that take an account accept that form.
+No answer carries chat text or titles, a full email address, a token, a key or an MCP server's entry. Accounts go by their name, and tools that take an account accept it. Only where a name does not tell (two accounts share it) a code follows, `acct-` and a keyed hash (the key is made once per install in `~/.spillover/mcp-server.key`). Times are the computer's local time with its zone, such as `2026-12-16 19:33 +03`.
 
 ```bash
 spillover mcp-server install            # every account's chats get the read-only server (--remove takes it out)

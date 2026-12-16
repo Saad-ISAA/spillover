@@ -15,74 +15,117 @@ import Crypto
 public enum Insights {
     // MARK: Accounts
 
-    /// An account as the tools name it: its id and its name with any email masked.
+    /// An account as the tools name it (`AccountIds.shown`).
     public struct AccountRef: Encodable, Equatable, Sendable {
-        public let id: String
         public let name: String
     }
 
-    /// How the tools show account ids. Ids are made from account names, so an account named by its
-    /// email has an id that spells the email out. Every id but the default one is therefore shown
-    /// as `acct-` and 12 hex digits of an HMAC-SHA256 of the id under a random key kept for this
-    /// install (`~/.spillover/mcp-server.key`, mode 600): a reader without that key cannot test
-    /// guesses against it. Tools that take an account accept that form.
+    /// How the tools name accounts: by the account's name, with any email in it masked. Where the
+    /// name alone does not tell (two accounts share it, or it is a word such as `auto` or another
+    /// account's id) a code follows in brackets: `acct-` and 12 hex digits of an HMAC-SHA256 of the
+    /// id under a random key kept for this install (`~/.spillover/mcp-server.key`, mode 600). An id
+    /// itself is never shown: it is made from the first name, so it can spell out an email. Tools
+    /// that take an account accept what is shown, the name, or the code.
     public struct AccountIds: Sendable {
         public let profiles: [Profile]
         /// Ids of accounts that were removed but are still named somewhere, such as in a route.
         let removed: [String]
         let key: Data
+        private let names: [String: String]
 
         public init(profiles: [Profile], removed: [String] = [], key: Data) {
             self.profiles = profiles
             self.removed = removed
             self.key = key
+            let plain = profiles.map { Self.plainName($0) }
+            var names: [String: String] = [:]
+            for (p, name) in zip(profiles, plain) {
+                let word = name.lowercased()
+                let shared = plain.filter { $0.lowercased() == word }.count > 1
+                let taken = word != p.id && (["auto", "none", Profile.defaultID].contains(word) || profiles.contains { $0.id == word })
+                let odd = name.isEmpty || word.contains("acct-")
+                names[p.id] = shared || taken || odd ? (name.isEmpty ? "" : name + " ") + "(\(Self.code(p.id, key: key)))" : name
+            }
+            self.names = names
         }
 
+        /// The account as an answer names it.
         public func shown(_ id: String) -> String {
-            if id == Profile.defaultID || id == Profile.autoID { return id }
+            id == Profile.autoID ? id : names[id] ?? "removed account (\(code(id)))"
+        }
+
+        func code(_ id: String) -> String { Self.code(id, key: key) }
+
+        private static func code(_ id: String, key: Data) -> String {
+            if id == Profile.defaultID { return id }
             let mac = HMAC<SHA256>.authenticationCode(for: Data(id.utf8), using: SymmetricKey(data: key))
             return "acct-" + mac.prefix(6).map { String(format: "%02x", $0) }.joined()
         }
 
-        /// The account id a tool was given: an id as `shown` gives it, or the id itself.
-        public func id(given: String) -> String {
-            profiles.first { shown($0.id) == given }?.id ?? given
+        private static func plainName(_ p: Profile) -> String {
+            maskingEmails(McpServer.printable(p.displayName)).trimmingCharacters(in: .whitespaces)
         }
 
-        public func ref(_ id: String) -> AccountRef {
-            AccountRef(id: shown(id), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? shown(id)))
+        public struct NoSuchAccount: Error, LocalizedError, Equatable { public let errorDescription: String? }
+
+        /// The account id a tool was given, by the account's name (in any case), its code, or both
+        /// as `shown` writes them. An id itself is taken too.
+        public func id(given: String) throws -> String {
+            let given = given.trimmingCharacters(in: .whitespaces)
+            if given == Profile.autoID { return given }
+            if let p = profiles.first(where: { shown($0.id) == given || code($0.id) == given }) { return p.id }
+            for same in [{ $0 == given }, { $0.lowercased() == given.lowercased() }] as [(String) -> Bool] {
+                let found = profiles.filter { same($0.displayName) || same(Self.plainName($0)) }
+                if found.count == 1 { return found[0].id }
+                if found.count > 1 {
+                    throw NoSuchAccount(errorDescription: "More than one account has that name. Use one of: \(found.map { shown($0.id) }.joined(separator: ", ")).")
+                }
+            }
+            if let p = profiles.first(where: { $0.id == given }) { return p.id }
+            throw NoSuchAccount(errorDescription: "No account has that name. The accounts are: \(profiles.map { shown($0.id) }.joined(separator: ", ")).")
         }
 
-        /// A tool's answer with every account id and email still in it hidden. Each answer passes
-        /// here last, so one that a report or a message carries along does not get out.
-        func hiding(_ value: Any) throws -> Any {
-            if let text = value as? String { return hiding(text: text) }
+        public func ref(_ id: String) -> AccountRef { AccountRef(name: shown(id)) }
+
+        /// A tool's answer as it goes out: times local, and every account id and email still in it
+        /// hidden. Each answer passes here last, so one that a report or a message carries along
+        /// does not get out.
+        func hiding(_ value: Any, zone: TimeZone = .current) throws -> Any {
+            if let text = value as? String { return hiding(text: text, zone: zone) }
             guard let value = value as? Encodable else { return value }
-            let json = try JSONDecoder().decode(JSONValue.self, from: Data(McpServer.encodeJSON(value).utf8))
-            let ids = Set(hideable)
+            let json = try JSONDecoder().decode(JSONValue.self, from: Data(McpServer.encodeJSON(value, zone: zone).utf8))
+            let ids = Set(hideable + [Profile.defaultID])
             return json.mapStrings { key, text in
                 let isAccount = key == "account" || key?.lowercased().hasSuffix("profileid") == true
-                return isAccount && ids.contains(text) ? shown(text) : hiding(text: text)
+                return isAccount && ids.contains(text) ? shown(text) : hiding(text: text, zone: zone)
             }
         }
 
         /// Only where a message names an account: 'id', its folder under profiles/, an "account"
         /// in JSON text. An id can be a plain word, which elsewhere is just that word. An email
         /// that is part of a path stays, so the folder can still be used.
-        func hiding(text: String) -> String {
+        func hiding(text: String, zone: TimeZone = .current) -> String {
             var out = text
             for id in hideable {
                 let i = NSRegularExpression.escapedPattern(for: id)
-                for (before, after) in [("'", "'"), (#"/profiles\\?/"#, "(?![A-Za-z0-9-])"), (#""account"\s*:\s*""#, "\"")] {
-                    out = out.replacingOccurrences(of: "(\(before))\(i)(\(after))", with: "$1\(shown(id))$2", options: .regularExpression)
+                let inJSON = String(McpServer.text(JSONValue.string(shown(id))).dropFirst().dropLast())
+                for (before, after, name) in [
+                    ("'", "'", shown(id)), (#"/profiles\\?/"#, "(?![A-Za-z0-9-])", code(id)), (#""account"\s*:\s*""#, "\"", inJSON),
+                ] {
+                    out = out.replacingOccurrences(
+                        of: "(\(before))\(i)(\(after))", with: "$1\(NSRegularExpression.escapedTemplate(for: name))$2", options: .regularExpression)
                 }
             }
-            return out.replacingOccurrences(
+            return LocalTime.localizing(Self.maskingEmails(out), zone: zone)
+        }
+
+        private static func maskingEmails(_ text: String) -> String {
+            text.replacingOccurrences(
                 of: #"(?<![A-Za-z0-9._%+/-])([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9-]+\.[A-Za-z0-9.-]*[A-Za-z0-9])"#,
                 with: "$1***$2", options: .regularExpression)
         }
 
-        private var hideable: [String] { (profiles.map(\.id) + removed).filter { shown($0) != $0 } }
+        private var hideable: [String] { (profiles.map(\.id) + removed).filter { $0 != Profile.defaultID && $0 != Profile.autoID } }
 
         public static func keyFile(home: URL) -> URL {
             home.appendingPathComponent(".spillover/mcp-server.key")
@@ -94,7 +137,7 @@ public enum Insights {
             if let data = try? Data(contentsOf: file), data.count >= 32 { return data }
             var rng = SystemRandomNumberGenerator()
             let data = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try SafeFS.ensureDir(file.deletingLastPathComponent())
             guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -165,18 +208,20 @@ public enum Insights {
     }
 
     public static func forecast(_ report: StateReport, ids: AccountIds, now: Date) -> Forecast {
-        Forecast(
-            method: forecastMethod,
-            accounts: report.accounts.map { a in
-                AccountLimits(
-                    account: ids.ref(a.id), isDefault: a.isDefault, capturedAt: a.usage?.capturedAt,
-                    outOfRoom: a.usage?.outOfRoom ?? false, runningChats: a.running, windows: windows(a.usage, now: now))
-            })
+        Forecast(method: forecastMethod, accounts: report.accounts.map { limits($0, ids: ids, now: now) })
+    }
+
+    private static func limits(_ a: StateReport.Account, ids: AccountIds, now: Date) -> AccountLimits {
+        AccountLimits(
+            account: ids.ref(a.id), isDefault: a.isDefault, capturedAt: a.usage?.capturedAt,
+            outOfRoom: a.usage?.outOfRoom ?? false, runningChats: a.running, windows: windows(a.usage, now: now))
     }
 
     // MARK: Which account am I on
 
     public struct Here: Encodable, Equatable, Sendable {
+        /// The computer this is all on.
+        public let computer: Computer
         public let folder: String
         /// routed, unrouted (the normal login) or refused.
         public let kind: String
@@ -203,15 +248,16 @@ public enum Insights {
     }
 
     public static func here(
-        folder: String, resolved r: StateReport.Resolved, runsOn: FolderModels.Report, report: StateReport, ids: AccountIds, now: Date
+        computer: Computer, folder: String, resolved r: StateReport.Resolved, runsOn: FolderModels.Report, report: StateReport,
+        ids: AccountIds, now: Date
     ) -> Here {
         let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
-        let limits = accountId.flatMap { id in forecast(report, ids: ids, now: now).accounts.first { $0.account.id == ids.shown(id) } }
+        let limits = accountId.flatMap { id in report.accounts.first { $0.id == id } }.map { limits($0, ids: ids, now: now) }
         let chats = report.sessions
             .filter { s in s.cwd.map { ChatMover.isInside($0, folder: folder, caseInsensitive: false) } ?? false }
             .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { ids.shown($0) }, state: $0.state, orca: $0.orca != nil) }
         return Here(
-            folder: folder, kind: r.kind, account: accountId.map { ids.ref($0) }, via: r.via, auto: r.auto,
+            computer: computer, folder: folder, kind: r.kind, account: accountId.map { ids.ref($0) }, via: r.via, auto: r.auto,
             message: r.message, runsOn: runsOn, limits: limits, chats: chats)
     }
 
@@ -382,6 +428,8 @@ public enum Insights {
         /// The night window, local time (from the delegate settings).
         public let nightStart: String
         public let nightEnd: String
+        /// The zone of those times.
+        public let zone: String
         public let day: Window
         public let night: Window
         public let byModel: [ModelSpend]
@@ -443,10 +491,74 @@ public enum Insights {
             models[model] = pair
         }
         return Spend(
-            since: Delegates.day(since, timeZone: timeZone), nightStart: nightStart, nightEnd: nightEnd, day: day, night: night,
+            since: Delegates.day(since, timeZone: timeZone), nightStart: nightStart, nightEnd: nightEnd,
+            zone: LocalTime.zoneText(timeZone, at: since), day: day, night: night,
             byModel: models.map { ModelSpend(model: $0.key, day: $0.value.0, night: $0.value.1) }
                 .sorted { ($0.day.tokensOffClaude + $0.night.tokensOffClaude, $1.model) > ($1.day.tokensOffClaude + $1.night.tokensOffClaude, $0.model) },
             note: "Every delegated call ran on another provider's model through Spillover's gateway, so its tokens are tokens the Claude plan did not spend. The ledger has no prices, so savings are counted in tokens.")
+    }
+
+    // MARK: Delegates now
+
+    /// Whether work can be delegated now, and which folders' chats run on something else than
+    /// Claude as usual.
+    public struct DelegatesNow: Encodable, Equatable, Sendable {
+        /// The rest in a few sentences.
+        public let summary: String
+        /// `running` or `paused` (`spillover delegate pause`).
+        public let delegating: String
+        public let gateway: GatewayNow
+        /// Every folder with a model or tier of its own; it counts for the folders below it too.
+        public let folders: [FolderNow]
+        /// Why the folders' settings can't be used, when they can't.
+        public let problem: String?
+    }
+
+    public struct GatewayNow: Encodable, Equatable, Sendable {
+        public let answering: Bool
+        /// `answering`, `not answering` (it runs), `stopped` or `not installed`.
+        public let state: String
+        public let startedAt: Date?
+        /// `systemd` or `launchd`.
+        public let keptRunningBy: String?
+        public let note: String?
+    }
+
+    public struct FolderNow: Encodable, Equatable, Sendable {
+        public let folder: String
+        /// `Quick tier`, `Claude Haiku`, `Claude as usual`, ...
+        public let runsOn: String
+        /// It is a delegate tier: its chats go to other providers' models.
+        public let delegateTier: Bool
+        /// The model a chat started there now gets; nil when Claude picks it.
+        public let modelNow: String?
+    }
+
+    public static func delegatesNow(
+        paused: Bool, gateway g: Delegates.GatewayStatus, folders: [(choice: FolderModels.Choice, report: FolderModels.Report)], problem: String?
+    ) -> DelegatesNow {
+        let state = g.answering ? "answering" : g.running ? "not answering" : g.installed ? "stopped" : "not installed"
+        let rows = folders.map { f in
+            var isTier = false
+            if case .tier = f.choice.model { isTier = true }
+            return FolderNow(folder: f.choice.folder, runsOn: f.choice.model.title, delegateTier: isTier, modelNow: f.report.model)
+        }
+        let tiers = rows.filter(\.delegateTier), others = rows.filter { !$0.delegateTier }
+        func list(_ rows: [FolderNow]) -> String { rows.map { "\($0.folder) (\($0.runsOn))" }.joined(separator: ", ") }
+        let gateway = ["answering": "The gateway is up and answers.", "not answering": "The gateway runs but does not answer.",
+            "stopped": "The gateway is stopped.", "not installed": "The gateway is not installed."][state]!
+        let summary = [
+            paused ? "Delegating is paused." : "Delegating is not paused.", gateway,
+            tiers.isEmpty ? "No folder is set to run on a delegate tier." : "Folders set to run on a delegate tier: \(list(tiers)).",
+            others.isEmpty ? nil : "Folders with another setting: \(list(others)).",
+            "Every other folder runs Claude as usual.",
+        ].compactMap { $0 }.joined(separator: " ")
+        return DelegatesNow(
+            summary: summary, delegating: paused ? "paused" : "running",
+            gateway: GatewayNow(
+                answering: g.answering, state: state, startedAt: g.startedAt.map { Date(timeIntervalSince1970: $0) },
+                keptRunningBy: g.service, note: g.serviceNote),
+            folders: rows, problem: problem)
     }
 
     static func round2(_ x: Double) -> Double { (x * 100).rounded() / 100 }

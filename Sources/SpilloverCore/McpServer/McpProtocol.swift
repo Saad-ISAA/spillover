@@ -137,10 +137,14 @@ public final class McpServer {
         return String(describing: value)
     }
 
-    static func encodeJSON(_ value: Encodable) throws -> String {
+    /// Times go out in `zone` (`LocalTime`).
+    static func encodeJSON(_ value: Encodable, zone: TimeZone = .current) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var c = encoder.singleValueContainer()
+            try c.encode(LocalTime.text(date, zone: zone))
+        }
         return String(decoding: try encoder.encode(AnyEncodable(value)), as: UTF8.self)
     }
 

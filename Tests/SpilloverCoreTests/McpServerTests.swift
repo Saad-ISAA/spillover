@@ -33,8 +33,14 @@ final class McpServerTests: XCTestCase {
         return ((e["code"] as? NSNumber)?.intValue ?? 0, e["message"] as? String ?? "")
     }
 
-    private func tools(_ box: Sandbox, _ mode: SpilloverMcpTools.Mode = .readOnly, folder: String? = nil, bots: [String] = []) -> McpServer {
-        SpilloverMcpTools(env: box.env, mode: mode, callerFolder: folder ?? box.home.path, botNames: { bots }).server(version: "test")
+    private func tools(
+        _ box: Sandbox, _ mode: SpilloverMcpTools.Mode = .readOnly, folder: String? = nil, bots: [String] = [],
+        now: @escaping () -> Date = Date.init, zone: String = "Asia/Riyadh", runner: CommandRunning = FakeRunner()
+    ) -> McpServer {
+        SpilloverMcpTools(
+            env: box.env, mode: mode, callerFolder: folder ?? box.home.path, now: now, botNames: { bots }, zone: TimeZone(identifier: zone)!,
+            computer: { Computer(name: "desk-pc", system: "Linux", version: "Ubuntu 26.04 LTS") }, runner: runner
+        ).server(version: "test")
     }
 
     private func snapshot(_ id: String, five: Double, seven: Double, now: Date = Date()) -> UsageSnapshot {
@@ -58,7 +64,7 @@ final class McpServerTests: XCTestCase {
         let other = try await call(read, "initialize", ["protocolVersion": "1999-01-01"])
         XCTAssertEqual((other["result"] as? [String: Any])?["protocolVersion"] as? String, McpServer.protocolVersions[0])
 
-        let readTools = ["where_am_i", "usage", "limit_forecast", "moves_timeline", "delegate_spend"]
+        let readTools = ["where_am_i", "usage", "limit_forecast", "moves_timeline", "delegates_status", "delegate_spend"]
         let listed = try await call(read, "tools/list")
         let names = ((listed["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, readTools)
@@ -207,16 +213,16 @@ final class McpServerTests: XCTestCase {
         XCTAssertEqual(try Insights.AccountIds.key(home: box.env.home), key, "the key is kept")
 
         let ids = Insights.AccountIds(profiles: profiles, key: key)
-        // Every id but the default one is hidden, whether or not the account is known or named by email.
-        XCTAssertEqual(ids.shown(Profile.defaultID), Profile.defaultID)
+        XCTAssertEqual(ids.shown(Profile.defaultID), profiles[0].displayName)
+        // An account that is gone has no name left; its id is not shown instead.
         for id in ["work", "jane-doe-example-com", "unknown-account"] {
-            let shown = ids.shown(id)
-            XCTAssertTrue(shown.hasPrefix("acct-") && shown.count == 17, shown)
-            XCTAssertFalse(shown.contains(id))
+            let code = ids.code(id)
+            XCTAssertTrue(code.hasPrefix("acct-") && code.count == 17, code)
+            XCTAssertEqual(ids.shown(id), "removed account (\(code))")
         }
         // Without this install's key the same id gives another value, so guesses can't be checked.
         let other = Insights.AccountIds(profiles: profiles, key: Data(repeating: 7, count: 32))
-        XCTAssertNotEqual(other.shown("jane-doe-example-com"), ids.shown("jane-doe-example-com"))
+        XCTAssertNotEqual(other.code("jane-doe-example-com"), ids.code("jane-doe-example-com"))
     }
 
     func testWhereAmINamesTheAccountMasksItsEmailAndSaysWhatIsLeft() async throws {
@@ -229,18 +235,17 @@ final class McpServerTests: XCTestCase {
 
         let (here, text) = try await tool(tools(box, folder: project.path), "where_am_i")
         XCTAssertEqual(here["kind"] as? String, "routed")
-        // Its id is made from the email, so it is not shown either: an opaque id stands in.
+        // Its id is made from the email, so it is not shown either.
         XCTAssertEqual(work.id, "jane-doe-example-com")
-        let shownId = try XCTUnwrap((here["account"] as? [String: Any])?["id"] as? String)
-        XCTAssertTrue(shownId.hasPrefix("acct-"), shownId)
-        let key = try Insights.AccountIds.key(home: box.env.home)
-        XCTAssertEqual(Insights.AccountIds(profiles: try service.allProfiles(), key: key).id(given: shownId), work.id)
-        XCTAssertEqual((here["account"] as? [String: Any])?["name"] as? String, "j***@example.com")
+        let shownName = "j***@example.com"
+        XCTAssertEqual(here["account"] as? [String: String], ["name": shownName])
+        XCTAssertFalse(text.contains("acct-"))
+        XCTAssertEqual(here["computer"] as? [String: String], ["name": "desk-pc", "system": "Linux", "version": "Ubuntu 26.04 LTS"])
         XCTAssertFalse(text.contains("jane.doe@"))
         XCTAssertFalse(text.contains("jane-doe"))
-        // The act tool takes that id and says what changed in the same form.
+        // The act tool takes that name and says what changed in the same form.
         let elsewhere = try box.mkdir("other").path
-        let (changed, changedText) = try await tool(tools(box, .act), "set_folder_account", ["folder": elsewhere, "account": shownId])
+        let (changed, changedText) = try await tool(tools(box, .act), "set_folder_account", ["folder": elsewhere, "account": shownName])
         XCTAssertEqual(changed["changed"] as? Bool, true)
         XCTAssertFalse(changedText.contains("jane-doe"))
         XCTAssertEqual(try RouteStore(env: box.env).routes().first { $0.folder == elsewhere }?.profileId, work.id)
@@ -252,7 +257,7 @@ final class McpServerTests: XCTestCase {
         // Another folder, given by path: the normal login.
         let (other, _) = try await tool(tools(box), "where_am_i", ["folder": try box.mkdir("elsewhere").path])
         XCTAssertEqual(other["kind"] as? String, "unrouted")
-        XCTAssertEqual((other["account"] as? [String: Any])?["id"] as? String, Profile.defaultID)
+        XCTAssertEqual(other["account"] as? [String: String], ["name": Profile.builtInDefault().displayName])
     }
 
     func testUsageSumsEachBotsFolderPerAccountAndShowsNoChatText() async throws {
@@ -273,17 +278,174 @@ final class McpServerTests: XCTestCase {
         XCTAssertFalse(text.contains("SECRET"))
         XCTAssertEqual(usage["days"] as? Int, 3)
         let account = try XCTUnwrap((usage["accounts"] as? [[String: Any]])?.first)
-        XCTAssertEqual((account["account"] as? [String: Any])?["id"] as? String, Profile.defaultID)
+        XCTAssertEqual(account["account"] as? [String: String], ["name": Profile.builtInDefault().displayName])
         XCTAssertEqual(account["tokens"] as? Int, 1130)
         let rows = try XCTUnwrap(usage["bots"] as? [[String: Any]])
         XCTAssertEqual(rows.map { $0["bot"] as? String }, ["Ops Helper", "Musa'ad AI Bot"])
         XCTAssertEqual(rows[0]["tokens"] as? Int, 130)
         XCTAssertEqual(rows[0]["folder"] as? String, ops.path)
-        XCTAssertEqual((rows[0]["byAccount"] as? [[String: Any]])?.first?["account"] as? String, Profile.defaultID)
+        XCTAssertEqual((rows[0]["byAccount"] as? [[String: Any]])?.first?["account"] as? String, Profile.builtInDefault().displayName)
         XCTAssertEqual(rows[1]["tokens"] as? Int, 0)
         XCTAssertEqual(Insights.botFolders(root: bots, names: []).map(\.name), ["musa-ad-ai-bot", "ops-helper"])
         XCTAssertEqual(Insights.botSlug("Musa'ad AI Bot"), "musa-ad-ai-bot")
         XCTAssertEqual(Insights.botSlug("  Clearidian Platform Bot!"), "clearidian-platform-bot")
+    }
+
+    func testAccountsGoByNameAndByCodeOnlyWhereTheNameDoesNotTell() throws {
+        let p = { (id: String, name: String) in Profile(id: id, displayName: name, configDir: "/x/\(id)") }
+        let ids = Insights.AccountIds(
+            profiles: [
+                Profile.builtInDefault(), p("office", "Work Team"), p("a", "Shared"), p("b", "shared"), p("c", "auto"),
+                p("jane-x", "jane@example.com"), p("john-x", "john@example.com"), p("d", "office"), p("e", "Sam \"S\" $1"),
+            ], key: Data(repeating: 1, count: 32))
+        XCTAssertEqual(ids.shown("office"), "Work Team")
+        for (id, name) in [("a", "Shared"), ("b", "shared"), ("c", "auto"), ("jane-x", "j***@example.com"), ("john-x", "j***@example.com"), ("d", "office")] {
+            XCTAssertEqual(ids.shown(id), "\(name) (\(ids.code(id)))")
+        }
+        // Whatever is shown leads back to the account, and so do its code, its name and its name in another case.
+        for profile in ids.profiles {
+            XCTAssertEqual(try ids.id(given: ids.shown(profile.id)), profile.id)
+            XCTAssertEqual(try ids.id(given: ids.code(profile.id)), profile.id)
+        }
+        XCTAssertEqual(try ids.id(given: "work team"), "office")
+        XCTAssertEqual(try ids.id(given: "john@example.com"), "john-x")
+        XCTAssertEqual(try ids.id(given: "office"), "d", "a name before an id")
+        XCTAssertEqual(try ids.id(given: "auto"), Profile.autoID)
+        XCTAssertThrowsError(try ids.id(given: "SHARED")) {
+            XCTAssertEqual($0.localizedDescription, "More than one account has that name. Use one of: \(ids.shown("a")), \(ids.shown("b")).")
+        }
+        XCTAssertThrowsError(try ids.id(given: "ghost")) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("No account has that name. The accounts are: "), $0.localizedDescription)
+            XCTAssertFalse($0.localizedDescription.contains("jane@"))
+        }
+        // In a message and in JSON text; a path keeps no id and no name.
+        XCTAssertEqual(ids.hiding(text: "Profile 'office' is missing: /h/.spillover/profiles/office/x"),
+            "Profile 'Work Team' is missing: /h/.spillover/profiles/\(ids.code("office"))/x")
+        XCTAssertEqual(ids.hiding(text: #"{"account":"e"}"#), #"{"account":"Sam \"S\" $1"}"#)
+    }
+
+    func testTimesAreLocalWithTheirZone() throws {
+        let at = Date(timeIntervalSince1970: 1_797_438_780)
+        for (zone, text) in [
+            ("Asia/Riyadh", "2026-12-16 19:33 +03"), ("Asia/Kolkata", "2026-12-16 22:03 +0530"), ("America/New_York", "2026-12-16 11:33 -05"),
+            ("UTC", "2026-12-16 16:33 +00"),
+        ] {
+            let z = try XCTUnwrap(TimeZone(identifier: zone))
+            XCTAssertEqual(LocalTime.text(at, zone: z), text)
+            XCTAssertEqual(LocalTime.date(text, zone: TimeZone(identifier: "UTC")!), at)
+            XCTAssertEqual(LocalTime.date(String(text.prefix(16)), zone: z), at, "without a zone it is local")
+            XCTAssertEqual(LocalTime.localizing(#"{"startedAt":"2026-12-16T16:33:00Z","b":"2026-12-16T16:33:07.123Z"}"#, zone: z),
+                #"{"startedAt":"\#(text)","b":"\#(text)"}"#)
+        }
+        // Summer time is the zone's of that day.
+        XCTAssertEqual(LocalTime.text(Date(timeIntervalSince1970: 1_782_000_000), zone: TimeZone(identifier: "America/New_York")!), "2026-06-20 20:00 -04")
+        let riyadh = TimeZone(identifier: "Asia/Riyadh")!
+        XCTAssertEqual(LocalTime.date("2026-12-16", zone: riyadh), ISO8601DateFormatter().date(from: "2026-12-15T21:00:00Z"))
+        XCTAssertEqual(LocalTime.date("2026-12-16T16:33:00Z", zone: riyadh), at)
+        XCTAssertNil(LocalTime.date("yesterday", zone: riyadh))
+        for kept in ["/backups/2026-12-16T16:33:00Z/x", "run-2026-12-16T16:33:00Z", "2026-99-99T99:99:99Z"] {
+            XCTAssertEqual(LocalTime.localizing(kept, zone: riyadh), kept)
+        }
+    }
+
+    /// No time of any read tool is left in UTC.
+    func testEveryReadToolShowsLocalTimes() async throws {
+        let box = try Sandbox()
+        let now = Date(timeIntervalSince1970: 1_797_438_780)
+        try UsageStore(env: box.env).save(snapshot(Profile.defaultID, five: 90, seven: 75, now: now))
+        try box.write(".spillover/logs/launch.log", "2026-12-16T16:00:00Z mode=shellShim profile=default result=refused:capped cwd=/p\n", mode: 0o600)
+        let server = tools(box, now: { now })
+        var texts: [String: String] = [:]
+        for name in server.toolNames { texts[name] = try await tool(server, name).text }
+        for (name, text) in texts {
+            XCTAssertNil(text.range(of: #"\d{4}-\d\d-\d\dT"#, options: .regularExpression), "\(name): \(text)")
+        }
+        XCTAssertTrue(try XCTUnwrap(texts["where_am_i"]).contains(#""resetsAt":"2026-12-16 21:33 +03""#), texts["where_am_i"]!)
+        XCTAssertTrue(try XCTUnwrap(texts["limit_forecast"]).contains(#""capturedAt":"2026-12-16 19:33 +03""#))
+        XCTAssertTrue(try XCTUnwrap(texts["moves_timeline"]).contains(#""at":"2026-12-16 19:00 +03""#))
+        XCTAssertTrue(try XCTUnwrap(texts["delegate_spend"]).contains(#""zone":"+03""#))
+    }
+
+    func testTheComputerHasANameAndASystem() throws {
+        let here = Computer.current()
+        XCTAssertFalse(here.name.isEmpty)
+        #if os(macOS)
+        XCTAssertEqual(here.system, "macOS")
+        XCTAssertNotNil(here.version.range(of: #"^\d+\.\d+"#, options: .regularExpression))
+        #else
+        XCTAssertEqual(here.system, "Linux")
+        #endif
+        XCTAssertEqual(Computer.distribution(osRelease: "NAME=\"Ubuntu\"\nVERSION_ID=\"26.04\"\nPRETTY_NAME=\"Ubuntu 26.04 LTS\"\n"), "Ubuntu 26.04 LTS")
+        XCTAssertEqual(Computer.distribution(osRelease: "NAME=Arch\nVERSION_ID=1\n"), "Arch 1")
+        XCTAssertNil(Computer.distribution(osRelease: "nothing"))
+    }
+
+    // MARK: Delegates now
+
+    func testDelegatesStatusSaysWhatIsOnAndForWhichFoldersAndOnlyLooks() async throws {
+        let box = try Sandbox(processEnv: ["PATH": "/usr/bin:/bin"])
+        let runner = FakeRunner()
+        var up = false
+        runner.handler = { exe, _ in CommandResult(status: exe.hasSuffix("/curl") && up ? 0 : 7) }
+        let server = tools(box, runner: runner)
+        let bare = try await tool(server, "delegates_status").json
+        XCTAssertEqual(bare["delegating"] as? String, "running")
+        XCTAssertEqual((bare["gateway"] as? [String: Any])?["state"] as? String, "not installed")
+        XCTAssertEqual((bare["folders"] as? [Any])?.count, 0)
+        XCTAssertTrue(try XCTUnwrap(bare["summary"] as? String).contains("No folder is set to run on a delegate tier."))
+
+        let delegates = Delegates(env: box.env, runner: runner, supervisor: .none)
+        try delegates.addProvider(name: "acme", kind: .openai, baseURL: "https://api.acme.example/v1", models: ["alpha-1"])
+        try delegates.setTier(.quick, models: ["alpha-1"], claude: .haiku)
+        let bulk = try box.mkdir("bulk").path, plain = try box.mkdir("plain").path
+        try FolderModels(env: box.env).set(folder: bulk, to: .tier(.quick))
+        try FolderModels(env: box.env).set(folder: plain, to: .claude(.sonnet))
+        try box.fakeExecutable(".spillover/delegate/venv/bin/litellm")
+        try Data("\(Delegates.litellmVersion)\n".utf8).write(to: delegates.installStamp)
+        func files() -> [String] { (FileManager.default.enumerator(atPath: box.home.path)?.allObjects as? [String] ?? []).sorted() }
+        let before = files()
+
+        let stopped = try await tool(server, "delegates_status").json
+        XCTAssertEqual((stopped["gateway"] as? [String: Any])?["state"] as? String, "stopped")
+        up = true
+        runner.gateway(in: delegates.folder.path)
+        try delegates.pause()
+        let (now, text) = try await tool(server, "delegates_status")
+        XCTAssertEqual(now["delegating"] as? String, "paused")
+        XCTAssertEqual((now["gateway"] as? [String: Any])?["answering"] as? Bool, true)
+        let folders = try XCTUnwrap(now["folders"] as? [[String: Any]])
+        XCTAssertEqual(folders.map { $0["folder"] as? String }, [bulk, plain])
+        XCTAssertEqual(folders.map { $0["runsOn"] as? String }, ["Quick tier", "Claude Sonnet"])
+        XCTAssertEqual(folders.map { $0["delegateTier"] as? Bool }, [true, false])
+        XCTAssertEqual(folders.map { $0["modelNow"] as? String }, ["haiku", "sonnet"], "paused, the tier's chats start on its Claude model")
+        XCTAssertTrue(text.contains("Delegating is paused. The gateway is up and answers. Folders set to run on a delegate tier: \(bulk) (Quick tier)."), text)
+        try delegates.resume()
+        let resumed = try await tool(server, "delegates_status").json
+        XCTAssertEqual((resumed["folders"] as? [[String: Any]])?.first?["modelNow"] as? String, "alpha-1")
+
+        // Another home's gateway is not this home's, and the answer says so.
+        runner.processes = [:]
+        runner.gateway(in: "/elsewhere/.spillover/delegate")
+        let theirs = try await tool(server, "delegates_status").json["gateway"] as? [String: Any]
+        XCTAssertEqual(theirs?["answering"] as? Bool, false)
+        XCTAssertTrue(try XCTUnwrap(theirs?["note"] as? String).contains("another Spillover home"))
+
+        // It asked, and did nothing: no signal, no program but the health check, no file.
+        XCTAssertEqual(runner.signals, [])
+        XCTAssertEqual(Set(runner.calls.map { ($0.executable as NSString).lastPathComponent }), ["curl"])
+        XCTAssertEqual(files().filter { !$0.hasSuffix("gateway.lock") }, before)
+    }
+
+    /// The words of the two questions a small model has to place.
+    func testDescriptionsNameWhatPeopleAskFor() throws {
+        let box = try Sandbox()
+        let tools = SpilloverMcpTools(env: box.env, mode: .readOnly, callerFolder: "/", botNames: { [] }).tools()
+        func named(_ words: String...) -> [String] {
+            tools.filter { t in words.allSatisfy { t.description.lowercased().contains($0) } }.map(\.name)
+        }
+        XCTAssertEqual(named("delegates", "folders"), ["delegates_status"])
+        XCTAssertEqual(named("which", "system"), ["where_am_i"])
+        XCTAssertEqual(named("linux", "macos"), ["where_am_i"])
     }
 
     func testForecastSaysHowItIsComputedAndWhenTheLimitIsReached() async throws {
@@ -297,7 +459,7 @@ final class McpServerTests: XCTestCase {
             .server(version: "t")
         let (forecast, _) = try await tool(server, "limit_forecast")
         XCTAssertTrue((forecast["method"] as? String ?? "").contains("percent used divided by the time since the window started"))
-        let account = try XCTUnwrap((forecast["accounts"] as? [[String: Any]])?.first { ($0["account"] as? [String: Any])?["id"] as? String == Profile.defaultID })
+        let account = try XCTUnwrap((forecast["accounts"] as? [[String: Any]])?.first)
         let w = try XCTUnwrap((account["windows"] as? [[String: Any]])?.first)
         XCTAssertEqual(w["outlook"] as? String, "runsOut")
         XCTAssertEqual(try XCTUnwrap(w["burnPerHour"] as? Double), 30, accuracy: 0.5)
@@ -331,11 +493,15 @@ final class McpServerTests: XCTestCase {
         XCTAssertEqual(events.map { $0["kind"] as? String }, ["moveToOrca", "capRefused", "move"])
         XCTAssertEqual(events[0]["from"] as? String, "herdr", "an app, not an account")
         XCTAssertEqual(events[0]["to"] as? String, "orca")
-        XCTAssertEqual(events[2]["from"] as? String, "default")
+        XCTAssertEqual(events[2]["from"] as? String, Profile.builtInDefault().displayName)
         let ids = Insights.AccountIds(profiles: [], key: try Insights.AccountIds.key(home: box.env.home))
         XCTAssertEqual(events[2]["to"] as? String, ids.shown("work"))
         XCTAssertEqual(events[2]["folder"] as? String, "/p/one")
         XCTAssertEqual(all["more"] as? Bool, false)
+        // Times are local, and one can be given back as it was shown.
+        XCTAssertEqual(events[1]["at"] as? String, "2027-01-15 11:01 +03")
+        let (again, _) = try await tool(server, "moves_timeline", ["since": "2027-01-15 11:01 +03"])
+        XCTAssertEqual((again["events"] as? [[String: Any]])?.count, 2)
 
         let (limited, _) = try await tool(server, "moves_timeline", ["limit": 1])
         XCTAssertEqual((limited["events"] as? [[String: Any]])?.count, 1)
@@ -417,16 +583,15 @@ final class McpServerTests: XCTestCase {
         let service = AppService(env: box.env)
         let work = try service.profiles.create(displayName: "Work"), play = try service.profiles.create(displayName: "Play")
         let parent = try box.mkdir("code").path, child = try box.mkdir("code/app").path, alone = try box.mkdir("alone").path
-        let ids = Insights.AccountIds(profiles: try service.allProfiles(), key: try Insights.AccountIds.key(home: box.env.home))
         let server = tools(box, .act)
         func set(_ folder: String, _ account: String) async throws -> (summary: String, undo: String?, detail: [String: String]) {
             let (json, text) = try await tool(server, "set_folder_account", ["folder": folder, "account": account])
-            XCTAssertFalse(text.contains(ids.shown("none")) || text.contains("acct-\(ids.shown("auto"))"), text)
+            XCTAssertFalse(text.contains("acct-") && !text.contains("removed account"), text)
             return (json["summary"] as? String ?? "", json["undo"] as? String, json["detail"] as? [String: String] ?? [:])
         }
         /// Runs an undo line as the call it names.
         func run(undo: String?) async throws {
-            let account = try XCTUnwrap(undo?.components(separatedBy: " account=").last)
+            let account = try XCTUnwrap(undo?.components(separatedBy: " account=").last).replacingOccurrences(of: "\"", with: "")
             let folder = try XCTUnwrap(undo?.components(separatedBy: " account=").first?.components(separatedBy: " folder=").last)
             _ = try await tool(server, "set_folder_account", ["folder": folder, "account": account])
         }
@@ -436,8 +601,9 @@ final class McpServerTests: XCTestCase {
         _ = try await set(parent, play.id)
         _ = try await set(child, work.id)
         let cleared = try await set(child, "none")
-        XCTAssertEqual(cleared.summary, "\(child) has no account of its own now (it had \(ids.shown(work.id))). New chats there follow \(parent): \(ids.shown(play.id)).")
-        XCTAssertEqual(cleared.detail, ["before": ids.shown(work.id), "after": "none"])
+        XCTAssertEqual(cleared.summary, "\(child) has no account of its own now (it had Work). New chats there follow \(parent): Play.")
+        XCTAssertEqual(cleared.detail, ["before": "Work", "after": "none"])
+        XCTAssertEqual(cleared.undo, "set_folder_account folder=\(child) account=\"Work\"")
         try await run(undo: cleared.undo)
         XCTAssertEqual(try route(child), work.id)
 
@@ -452,7 +618,7 @@ final class McpServerTests: XCTestCase {
         try await run(undo: gone.undo)
         XCTAssertEqual(try route(alone), Profile.autoID)
         let fixed = try await set(alone, work.id)
-        XCTAssertEqual(fixed.summary, "\(alone): auto → \(ids.shown(work.id)). New chats there start on it.")
+        XCTAssertEqual(fixed.summary, "\(alone): auto → Work. New chats there start on it.")
         try await run(undo: fixed.undo)
         XCTAssertEqual(try route(alone), Profile.autoID)
         let same = try await set(alone, "auto")
@@ -492,11 +658,12 @@ final class McpServerTests: XCTestCase {
         try log.write(toFile: janes + "/projects/p/c.jsonl", atomically: true, encoding: .utf8)
         _ = try McpLogins(env: box.env).add(name: "alpha", url: "https://a.example.com/mcp", token: "t")
         let key = try Insights.AccountIds.key(home: box.env.home)
-        let shownJane = Insights.AccountIds(profiles: [], key: key).shown(jane.id)
+        let shownJane = "j***@example.com"
+        let kim = Insights.AccountIds(profiles: [], key: key).code("kim-roe-example-com")
 
         let calls: [(String, [String: Any])] = [
             ("where_am_i", ["folder": a]), ("where_am_i", ["folder": b]), ("where_am_i", ["folder": c]),
-            ("usage", [:]), ("limit_forecast", [:]), ("moves_timeline", [:]), ("delegate_spend", [:]),
+            ("usage", [:]), ("limit_forecast", [:]), ("moves_timeline", [:]), ("delegate_spend", [:]), ("delegates_status", [:]),
             ("move_chat", ["pid": 999_999]), ("move_chat_to_orca", ["terminal": "t1"]),
             ("set_folder_account", ["folder": b, "account": "none"]), ("set_folder_account", ["folder": c, "account": "kim-roe-example-com"]),
             ("set_folder_account", ["folder": c, "account": shownJane]), ("set_folder_account", ["folder": c, "account": "auto"]),
@@ -514,7 +681,9 @@ final class McpServerTests: XCTestCase {
             all += text
         }
         // The accounts were there to be shown.
-        XCTAssertTrue(all.contains(shownJane) && all.contains("j***@example.com"))
+        XCTAssertTrue(all.contains(shownJane) && all.contains("removed account (\(kim))"))
+        XCTAssertFalse(all.replacingOccurrences(of: "removed account (\(kim))", with: "").replacingOccurrences(of: "'\(kim)'", with: "")
+            .contains("account\":\"acct-"), "an account that has a name goes by it")
         XCTAssertTrue(all.contains("no longer exists") && all.contains("directory is missing"))
     }
 
@@ -551,6 +720,7 @@ final class McpServerTests: XCTestCase {
         let toOrca = McpServer.text(try tools.accountIds().hiding(result))
         XCTAssertFalse(toOrca.contains("jane-doe"), toOrca)
         XCTAssertTrue(toOrca.contains(shown))
+        XCTAssertFalse(toOrca.range(of: #"T\d\d:\d\d:\d\dZ"#, options: .regularExpression) != nil, "its times are local too: \(toOrca)")
     }
 
     func testPauseDelegatesStopsRunsAndResumes() async throws {

@@ -18,16 +18,25 @@ public struct SpilloverMcpTools {
     let now: () -> Date
     /// Bot names, from Orca (`orca-ide bot list`); empty when Orca does not answer.
     let botNames: () -> [String]
+    /// The zone every time is shown in.
+    let zone: TimeZone
+    let computer: () -> Computer
+    /// For asking whether the gateway answers.
+    let runner: CommandRunning
 
     public init(
         env: SBEnvironment, mode: Mode, callerFolder: String? = nil, now: @escaping () -> Date = Date.init,
-        botNames: (() -> [String])? = nil
+        botNames: (() -> [String])? = nil, zone: TimeZone = .current, computer: @escaping () -> Computer = Computer.current,
+        runner: CommandRunning = SystemCommandRunner()
     ) {
         self.env = env
         self.mode = mode
         self.callerFolder = callerFolder ?? Self.workingFolder(pwd: env.processEnv["PWD"])
         self.now = now
         self.botNames = botNames ?? { ((try? Orca(env: env).bots()) ?? []).map(\.name) }
+        self.zone = zone
+        self.computer = computer
+        self.runner = runner
     }
 
     /// This process's working folder. `pwd` only chooses how it is written (through a link, say):
@@ -63,11 +72,12 @@ public struct SpilloverMcpTools {
             // A tool that needs the accounts fails by itself when their list can't be read.
             let ids = try accountIds((try? service.allProfiles()) ?? [])
             do {
-                return try ids.hiding(await tool.call(raw))
+                return try ids.hiding(await tool.call(raw), zone: zone)
             } catch let bad as McpServer.BadInput {
                 throw bad
             } catch {
-                throw ToolFailure(errorDescription: ids.hiding(text: (error as? LocalizedError)?.errorDescription ?? String(describing: error)))
+                throw ToolFailure(errorDescription: ids.hiding(
+                    text: (error as? LocalizedError)?.errorDescription ?? String(describing: error), zone: zone))
             }
         }
     }
@@ -76,9 +86,11 @@ public struct SpilloverMcpTools {
 
     public static let instructions = """
         Spillover runs Claude Code on several accounts and moves chats between them. These tools \
-        report which account a folder uses, what is left on each account's limits and when it runs \
-        out, usage per account and per Orca bot, the moves and resumes Spillover made, and what \
-        delegating to other models saved. They never show chat text, keys or tokens.
+        report which account a folder uses and which computer and system this is, what is left on \
+        each account's limits and when it runs out, usage per account and per Orca bot, the moves \
+        and resumes Spillover made, whether delegating to other models is on and which folders use \
+        it, and what it saved. Accounts go by name and times are this computer's local time. They \
+        never show chat text, keys or tokens.
         """
 
     public func server(version: String) -> McpServer {
@@ -86,7 +98,7 @@ public struct SpilloverMcpTools {
     }
 
     public func tools() -> [McpServer.Tool] {
-        var list = [where_am_i(), usage(), forecast(), timeline(), delegate_spend()]
+        var list = [where_am_i(), usage(), forecast(), timeline(), delegates_status(), delegate_spend()]
         if mode == .act { list += [move_chat(), move_chat_to_orca(), set_folder_account(), pause_delegates(), switch_mcp_server()] }
         return list.map(hidingAccounts)
     }
@@ -102,7 +114,7 @@ public struct SpilloverMcpTools {
     func where_am_i() -> McpServer.Tool {
         McpServer.Tool(
             name: "where_am_i",
-            description: "Which Spillover account a folder's chats run on (default: the calling chat's folder), why, how much is left on that account's limits and when they reset, what model the folder is set to run on, and the chats running there.",
+            description: "Which computer and system this is (its name, Linux or macOS, and the version), and which Spillover account a folder's chats run on (default: the calling chat's folder), why, how much is left on that account's limits and when they reset, what model the folder is set to run on, and the chats running there.",
             inputSchema: Self.schema(["folder": ["type": "string", "description": "An absolute folder path. Leave out for the calling chat's folder."]])
         ) { raw in
             let args = McpArguments(raw)
@@ -113,7 +125,7 @@ public struct SpilloverMcpTools {
             let routes = (try? service.routes.routes()) ?? []
             let resolved = StateReport.resolved(explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository)
             return Insights.here(
-                folder: folder, resolved: resolved, runsOn: FolderModels(env: env).report(for: folder, at: now()),
+                computer: computer(), folder: folder, resolved: resolved, runsOn: FolderModels(env: env).report(for: folder, at: now()),
                 report: frontEnd.state(now: now()), ids: try accountIds(), now: now())
         }
     }
@@ -157,14 +169,16 @@ public struct SpilloverMcpTools {
             description: "Chats Spillover moved between accounts or into Orca, chats stopped at a limit, resumes, and chats refused at a cap: newest first, with folder, accounts and outcome (no chat text).",
             inputSchema: Self.schema([
                 "limit": ["type": "integer", "minimum": 1, "maximum": 500, "description": "Most events to return (default 50)."],
-                "since": ["type": "string", "description": "Only events at or after this ISO 8601 time or date (YYYY-MM-DD)."],
+                "since": ["type": "string", "description": "Only events at or after this time, as the answers write it (2026-12-16 19:33 +03), or this date (2026-12-16)."],
             ])
         ) { raw in
             let args = McpArguments(raw)
             try args.only(["limit", "since"])
             let limit = try args.int("limit", in: 1...500) ?? 50
             let since = try args.string("since").map { text -> Date in
-                guard let d = Self.date(text) else { throw McpServer.BadInput("since must be an ISO 8601 time or a YYYY-MM-DD date") }
+                guard let d = LocalTime.date(text, zone: zone) else {
+                    throw McpServer.BadInput("since must be a time like 2026-12-16 19:33 +03 (or ISO 8601) or a YYYY-MM-DD date")
+                }
                 return d
             }
             let moves = ConnectionMoveStore(env: env)
@@ -174,10 +188,24 @@ public struct SpilloverMcpTools {
         }
     }
 
+    func delegates_status() -> McpServer.Tool {
+        McpServer.Tool(
+            name: "delegates_status",
+            description: "Are delegates on, and for which folders? Says whether delegating to other models is running or paused, whether the delegate gateway is up and answering, and which folders have a model or a delegate tier (quick, standard, heavy) set, and what each is. It only looks: it starts, stops and changes nothing.",
+            inputSchema: Self.schema()
+        ) { raw in
+            try McpArguments(raw).only([])
+            let delegates = Delegates(env: env, runner: runner), models = FolderModels(env: env)
+            return Insights.delegatesNow(
+                paused: delegates.isPaused, gateway: delegates.gatewayStatus(),
+                folders: models.all().map { ($0, models.report(for: $0.folder, at: now())) }, problem: models.problem)
+        }
+    }
+
     func delegate_spend() -> McpServer.Tool {
         McpServer.Tool(
             name: "delegate_spend",
-            description: "Work delegated to other models through Spillover's gateway (tokens the Claude plan did not spend): calls and tokens, split into the day window and the night window, per model.",
+            description: "How much work was delegated to other models through Spillover's gateway (tokens the Claude plan did not spend): calls and tokens, split into the day window and the night window, per model.",
             inputSchema: Self.schema(["days": ["type": "integer", "minimum": 1, "maximum": 90, "description": "How many days back, 1-90 (default 7)."]])
         ) { raw in
             let args = McpArguments(raw)
@@ -185,18 +213,14 @@ public struct SpilloverMcpTools {
             let days = try args.int("days", in: 1...90) ?? 7
             let delegates = Delegates(env: env)
             let config = delegates.config()
-            let since = Calendar.current.startOfDay(for: now()).addingTimeInterval(-Double(days - 1) * 86400)
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let today = calendar.startOfDay(for: now())
+            let since = calendar.date(byAdding: .day, value: 1 - days, to: today) ?? today
             return Insights.spend(
-                ledger: delegates.readLedgerTail(maxBytes: 64 << 20), since: since, nightStart: config.nightStart, nightEnd: config.nightEnd)
+                ledger: delegates.readLedgerTail(maxBytes: 64 << 20), since: since, nightStart: config.nightStart, nightEnd: config.nightEnd,
+                timeZone: zone)
         }
-    }
-
-    static func date(_ text: String) -> Date? {
-        if let d = ISO8601DateFormatter().date(from: text) { return d }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return text.count == 10 ? f.date(from: text) : nil
     }
 
     // MARK: Act tools
@@ -268,10 +292,10 @@ public struct SpilloverMcpTools {
     func set_folder_account() -> McpServer.Tool {
         McpServer.Tool(
             name: "set_folder_account",
-            description: "Choose the account a folder's new chats start on (an account id, auto, or none to follow parent folders and the default). Running chats keep theirs until moved.",
+            description: "Choose the account a folder's new chats start on (an account by its name, auto, or none to follow parent folders and the default). Running chats keep theirs until moved.",
             inputSchema: Self.schema([
                 "folder": ["type": "string", "description": "Absolute folder path."],
-                "account": ["type": "string", "description": "Account id, auto, or none."],
+                "account": ["type": "string", "description": "The account's name, as the other tools show it; or auto, or none."],
             ], required: ["folder", "account"])
         ) { raw in
             let args = McpArguments(raw)
@@ -280,7 +304,7 @@ public struct SpilloverMcpTools {
             guard folder.hasPrefix("/") else { throw McpServer.BadInput("folder must be an absolute path") }
             let ids = try accountIds()
             let given = try args.required("account")
-            let account = ids.id(given: given)
+            let account = given == "none" ? given : try ids.id(given: given)
             let shown = { (id: String) in ids.shown(id) }
             let store = service.routes
             let key = McpLogins.place(folder, env: env).key
@@ -303,7 +327,7 @@ public struct SpilloverMcpTools {
             // An account removed since can't be set again.
             let canUndo = before.map { id in id == Profile.autoID || ids.profiles.contains { $0.id == id } } ?? true
             return Change(
-                changed: true, summary: summary, undo: canUndo ? "set_folder_account folder=\(folder) account=\(was)" : nil,
+                changed: true, summary: summary, undo: canUndo ? "set_folder_account folder=\(folder) account=\(["none", Profile.autoID].contains(was) ? was : "\"\(was)\"")" : nil,
                 detail: ["before": was, "after": now])
         }
     }
