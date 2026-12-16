@@ -24,10 +24,7 @@ public struct RecentWorkspaces {
         var seen = Set<String>()
         var out: [Entry] = []
         for editor in Editor.installed(env: env) {
-            let globalStorage = editor.userDirectory(env: env).appendingPathComponent("globalStorage")
-            var uris = recentFromStateDB(globalStorage.appendingPathComponent("state.vscdb"))
-            uris += recentFromStorageJSON(globalStorage.appendingPathComponent("storage.json"))
-            for uri in uris {
+            for uri in recentURIs(editor) {
                 guard let path = Self.localPath(fromFileURI: uri) else { continue }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue
@@ -37,6 +34,18 @@ public struct RecentWorkspaces {
             }
         }
         return out
+    }
+
+    /// The editor's own recent list, newest first. VS Code moved it to a database shared by its
+    /// windows (`~/.vscode-shared`); older versions and other editors keep it with their state.
+    /// Only an editor with neither gets the folders it has open now.
+    private func recentURIs(_ editor: Editor) -> [String] {
+        let globalStorage = editor.userDirectory(env: env).appendingPathComponent("globalStorage")
+        for db in [editor.sharedStateDatabase(env: env), globalStorage.appendingPathComponent("state.vscdb")] {
+            let uris = recentFromStateDB(db)
+            if !uris.isEmpty { return uris }
+        }
+        return recentFromStorageJSON(globalStorage.appendingPathComponent("storage.json"))
     }
 
     static func localPath(fromFileURI uri: String) -> String? {
@@ -54,22 +63,14 @@ public struct RecentWorkspaces {
         return entries.compactMap { $0["folderUri"] as? String }
     }
 
-    /// Older layouts: storage.json `backupWorkspaces.folders[].folderUri` and
-    /// `profileAssociations.workspaces` keys.
+    /// storage.json `backupWorkspaces.folders[].folderUri`: the folders open now. Its
+    /// `profileAssociations` is not used: it names every folder ever opened, in no order of time.
     static func parseStorageJSON(_ data: Data) -> [String] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        var uris: [String] = []
-        if let backups = root["backupWorkspaces"] as? [String: Any],
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let backups = root["backupWorkspaces"] as? [String: Any],
             let folders = backups["folders"] as? [[String: Any]]
-        {
-            uris += folders.compactMap { $0["folderUri"] as? String }
-        }
-        if let assoc = root["profileAssociations"] as? [String: Any],
-            let workspaces = assoc["workspaces"] as? [String: Any]
-        {
-            uris += workspaces.keys.sorted()
-        }
-        return uris
+        else { return [] }
+        return folders.compactMap { $0["folderUri"] as? String }
     }
 
     private func recentFromStorageJSON(_ url: URL) -> [String] {

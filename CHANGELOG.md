@@ -19,6 +19,8 @@
   bots are gone: accounts are set in Folders & bots. Paths show only when something is not reachable or
   while you change them, and Herdr chats that can move to Orca are in a list you open. The row is
   always there; a tool that is not installed says *not found*, which is no error.
+- Fixed: "Recently opened in VS Code" showed very old folders. VS Code moved its recent list to a
+  new place; Spillover reads it there, newest first.
 - Fixed on macOS: Setup's Connections said Orca was not reachable while Orca was open. Orca.app's
   own command is named `orca`, and only `orca-ide` was looked for.
 - The delegate gateway stays up: it runs as a systemd user service (Linux) or a LaunchAgent (Mac)

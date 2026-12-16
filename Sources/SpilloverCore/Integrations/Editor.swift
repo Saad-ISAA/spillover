@@ -97,6 +97,12 @@ public enum Editor: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// The database an editor shares between its windows, which holds VS Code's recent folders
+    /// since it left the state database. Absent in editors that don't have one.
+    func sharedStateDatabase(env: SBEnvironment) -> URL {
+        env.home.appendingPathComponent("\(extensionsDirectoryName)-shared/sharedStorage/state.vscdb")
+    }
+
     /// The Claude extension's link that reopens a conversation in this editor.
     public func claudeSessionURL(_ conversationId: String) -> URL? {
         guard let id = ConversationID.valid(conversationId) else { return nil }

@@ -1,5 +1,10 @@
 import Foundation
 import XCTest
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 
 @testable import SpilloverCore
 
@@ -177,6 +182,36 @@ final class RecentWorkspacesTests: XCTestCase {
         XCTAssertNil(RecentWorkspaces.localPath(fromFileURI: uris[1]))
 
         let storage = #"{"backupWorkspaces":{"folders":[{"folderUri":"file:///a"}]},"profileAssociations":{"workspaces":{"file:///b":"__default__profile__"}}}"#
-        XCTAssertEqual(RecentWorkspaces.parseStorageJSON(Data(storage.utf8)), ["file:///a", "file:///b"])
+        XCTAssertEqual(RecentWorkspaces.parseStorageJSON(Data(storage.utf8)), ["file:///a"])
+    }
+
+    private func recentDatabase(_ url: URL, _ folders: [String]) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let json = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["entries": folders.map { ["folderUri": URL(fileURLWithPath: $0).absoluteString] }]),
+            as: UTF8.self)
+        let sql = "CREATE TABLE ItemTable (key TEXT, value BLOB); INSERT INTO ItemTable VALUES ('history.recentlyOpenedPathsList', '\(json)');"
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+    }
+
+    func testTheSharedListGoesFirstAndOldFoldersStayOut() throws {
+        let box = try Sandbox()
+        let a = try box.mkdir("a").path, b = try box.mkdir("b").path, old = try box.mkdir("old").path
+        let global = Editor.code.userDirectory(env: box.env).appendingPathComponent("globalStorage")
+        try FileManager.default.createDirectory(at: global, withIntermediateDirectories: true)
+        // Every folder ever opened, as VS Code keeps it, and one that is open now.
+        let storage = ["backupWorkspaces": ["folders": [["folderUri": "file://\(a)"]]],
+                       "profileAssociations": ["workspaces": ["file://\(old)": "p"]]] as [String: Any]
+        try JSONSerialization.data(withJSONObject: storage).write(to: global.appendingPathComponent("storage.json"))
+        let recent = { RecentWorkspaces(env: box.env).folders().map(\.path) }
+        XCTAssertEqual(recent(), [a])
+        // An older VS Code's own list, then the shared one that replaced it.
+        try recentDatabase(global.appendingPathComponent("state.vscdb"), [old])
+        XCTAssertEqual(recent(), [old])
+        try recentDatabase(box.home.appendingPathComponent(".vscode-shared/sharedStorage/state.vscdb"), [b, a])
+        XCTAssertEqual(recent(), [b, a])
     }
 }
