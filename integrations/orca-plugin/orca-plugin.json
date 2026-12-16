@@ -53,9 +53,18 @@
         "placeholder": "Any host"
       },
       {
+        "key": "ssh",
+        "title": "Reach Spillover over SSH",
+        "description": "For a machine whose workspaces the panel does not list, such as a Remote Orca Server: user@host, or a host from your ssh config. The check then runs ssh in a workspace on this computer, so pick one here above. It must connect without asking for anything. Leave empty to read the workspace's own machine.",
+        "type": "string",
+        "default": "",
+        "maxLength": 255,
+        "placeholder": "user@host"
+      },
+      {
         "key": "spilloverPath",
         "title": "Spillover command",
-        "description": "The spillover command on that machine. Give a full path if it is not on the PATH of a new terminal.",
+        "description": "The spillover command on the machine where Spillover runs. Give a full path if it is not found there; over SSH fewer folders are searched.",
         "type": "string",
         "default": "spillover",
         "maxLength": 512

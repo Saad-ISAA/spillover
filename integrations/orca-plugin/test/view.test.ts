@@ -9,7 +9,7 @@ import { payload, type Sections } from './answers.ts'
 const NOW = Date.parse('2027-03-01T10:00:00Z')
 const read = (changes: Sections = {}) => readSections(unpack(payload(changes)))
 const state = (over: Partial<PanelState> = {}): PanelState => ({
-  checking: false, reading: read(), problem: null, lastGoodAt: NOW - 60_000, ...over
+  checking: false, reading: read(), problem: null, source: 'user@host over SSH', lastGoodAt: NOW - 60_000, ...over
 })
 const status = (s: PanelState) => {
   const item = statusItem(s, NOW, 'en-GB', 'UTC')
@@ -63,7 +63,7 @@ describe('the status bar item', () => {
     const [text, tone, tooltip] = status(state())
     assert.equal(text, 'Default 22% left · gateway up')
     assert.equal(tone, 'warning')
-    assert.match(tooltip!, /^Weekly limit: Runs out.*\. Read 9:59$/)
+    assert.match(tooltip!, /^Weekly limit: Runs out.*\. Read 9:59 from user@host over SSH$/)
   })
 
   test('gateway down', () => {
@@ -78,7 +78,7 @@ describe('the status bar item', () => {
 
   test('a failed check shows no old numbers, only when it last worked', () => {
     const problem = { code: 'unreachable', title: "Couldn't reach that machine", detail: '' } as const
-    assert.deepEqual(status(state({ reading: null, problem })), ['Spillover: no data', 'warning', "Couldn't reach that machine. Last read 9:59."])
-    assert.match(status(state({ reading: null, problem, lastGoodAt: null }))[2]!, /Not read since Orca started/)
+    assert.deepEqual(status(state({ reading: null, source: null, problem })), ['Spillover: no data', 'warning', "Couldn't reach that machine. Last read 9:59."])
+    assert.match(status(state({ reading: null, source: null, problem, lastGoodAt: null }))[2]!, /Not read since Orca started/)
   })
 })

@@ -102,11 +102,29 @@ describe('what goes wrong', () => {
     assert.equal(part.limits.ok, true)
   })
 
-  test('an old Spillover', () => {
-    const old = Object.fromEntries(TOOLS.map((tool) => [tool, { exit: 2 }]))
+  test('a Spillover without mcp-server', () => {
+    const old = Object.fromEntries(['server', ...TOOLS].map((name) => [name, { exit: 2 }]))
     const p = problem({ ...old, version: { body: '0.1.28' }, gateway: { body: 'UP :34200' } })
     assert.equal(p.code, 'too-old')
-    assert.match(p.detail, /0\.1\.29 or newer; that machine has 0\.1\.28/)
+    assert.match(p.detail, /no mcp-server command.*it says it is 0\.1\.28.*0\.1\.29 or newer/)
+  })
+
+  test('the version number alone never makes it too old', () => {
+    assert.equal(reading({ version: { body: '0.1.28' } }).usage.ok, true)
+    assert.equal(reading({ version: { body: 'dev build' } }).version, null)
+  })
+
+  test('an mcp-server without the tools the panel reads', () => {
+    const p = problem(Object.fromEntries(TOOLS.map((tool) => [tool, { exit: 2 }])))
+    assert.equal(p.code, 'too-old')
+    assert.match(p.detail, /does not offer/)
+    const one = reading({ moves_timeline: { exit: 2 } })
+    assert.match(one.moves.ok ? '' : one.moves.why, /does not have "spillover mcp-server call moves_timeline"/)
+  })
+
+  test('an mcp-server that only answers with errors is not called old', () => {
+    const p = problem({ ...Object.fromEntries(TOOLS.map((tool) => [tool, { exit: 1 }])), version: { body: '0.1.28' } })
+    assert.equal(p.code, 'server-failed')
   })
 
   test('no Spillover', () => {
@@ -116,7 +134,7 @@ describe('what goes wrong', () => {
 
   test('nothing readable', () => {
     assert.equal(problem({ version: null }).code, 'unreadable')
-    const broken = Object.fromEntries([...TOOLS, 'gateway'].map((name) => [name, { exit: 1 }]))
+    const broken = Object.fromEntries([...TOOLS, 'gateway'].map((name) => [name, { body: '[]' }]))
     assert.equal(problem(broken).code, 'unreadable')
   })
 })

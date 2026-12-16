@@ -9,7 +9,7 @@ const WORKSPACES: Workspace[] = [
   { id: 'w2', name: 'garden', path: '/srv/garden', project: 'plants', hostId: 'runtime:box' },
   { id: 'w3', name: 'orchard', path: '/srv/orchard', hostId: 'runtime:box' }
 ]
-const SETTINGS: CheckSettings = { workspace: 'orchard', host: '', spilloverPath: 'spillover' }
+const SETTINGS: CheckSettings = { workspace: 'orchard', host: '', spilloverPath: 'spillover', ssh: '' }
 const orcaError = (code: string, message = code, retryAfterMs?: number) => Object.assign(new Error(message), { code, retryAfterMs })
 
 /** A host whose terminal answers with `reads`, one per read; the last one repeats. */
@@ -53,7 +53,8 @@ const typed = (_: string, command: string) => [`me@box:~$ ${command}`]
 describe('a check', () => {
   test('opens one terminal in the chosen workspace, reads only that one and closes it', async () => {
     const { host, calls, of } = fakeHost([() => [], typed, answered])
-    assert.equal((await run(host)).version, '0.1.29')
+    const { reading, source } = await run(host)
+    assert.deepEqual([reading.version, source], ['0.1.29', 'runtime:box'])
     assert.deepEqual(calls.map((c) => c.method), ['workspace.list', 'terminal.create', 'terminal.read', 'terminal.read', 'terminal.read', 'terminal.close'])
     assert.equal(of('terminal.create')[0]!.params.workspaceId, 'w3')
     assert.ok([...of('terminal.read'), ...of('terminal.close')].every((c) => c.params.terminalId === 'mine'))
@@ -89,8 +90,57 @@ describe('a check', () => {
 
   test('a path that cannot be quoted never reaches a terminal', async () => {
     const { host, calls } = fakeHost([answered])
-    assert.equal((await problemOf(run(host, { ...SETTINGS, spilloverPath: "x'; rm y" }))).code, 'bad-path')
+    assert.equal((await problemOf(run(host, { ...SETTINGS, spilloverPath: 'x\\y' }))).code, 'bad-path')
     assert.equal(calls.length, 0)
+  })
+})
+
+describe('a check over SSH', () => {
+  const SSH: CheckSettings = { ...SETTINGS, workspace: 'garden', ssh: 'user@host' }
+  const nonceIn = (command: string) => command.match(/SPILLOVER ([0-9a-f]{16}) /)![1]!
+  const ended = (exit: number | string, text: string) => (_: string, command: string) =>
+    [`me@mac ~ % ${command}`, `<<SPILLOVER:${nonceIn(command)}:SSH>>`, ...text.split('\n'), `<<SPILLOVER:${nonceIn(command)}:SSH:${exit}>>`]
+
+  test('opens its terminal on this computer and names the far machine', async () => {
+    const { host, of } = fakeHost([typed, (_, command) => terminal(nonceIn(command), command, payload())])
+    const { reading, source } = await run(host, SSH)
+    assert.deepEqual([reading.version, source], ['0.1.29', 'user@host over SSH'])
+    const { workspaceId, command } = of('terminal.create')[0]!.params
+    assert.equal(workspaceId, 'w1')
+    assert.match(command, / -- "\$3" "\$4" .*'user@host'/)
+    assert.equal(of('terminal.close').length, 1)
+  })
+
+  test('a destination that cannot be used opens no terminal, and reads no other machine', async () => {
+    for (const ssh of [' ', '-oProxyCommand=x', 'user@host -v', "user@ho'st", 'user@host;id', '$(id)@host', 'user@host\nid']) {
+      const { host, calls } = fakeHost([answered])
+      assert.equal((await problemOf(run(host, { ...SSH, ssh }))).code, 'bad-destination')
+      assert.equal(calls.length, 0)
+    }
+  })
+
+  test('a workspace on another host is refused, whatever the host setting says', async () => {
+    const { host, of } = fakeHost([answered])
+    assert.equal((await problemOf(run(host, { ...SSH, workspace: 'orchard', host: 'runtime:box' }))).code, 'workspace-not-local')
+    assert.equal(of('terminal.create').length, 0)
+  })
+
+  for (const [name, read, code] of [
+    ['ssh failing', ended(255, 'Host key verification failed.'), 'ssh-host-key-unknown'],
+    ['ssh ending without an answer', ended(1, 'This account is currently not available.'), 'ssh-failed'],
+    ['ssh never ending', typed, 'timed-out']
+  ] as const) {
+    test(`${name} is an error, and the terminal is still closed`, async () => {
+      const { host, of } = fakeHost([read])
+      const clock = fakeClock()
+      assert.equal((await problemOf(run(host, SSH, clock))).code, code)
+      assert.ok(clock.now() < 95_000)
+      assert.equal(of('terminal.close').length, 1)
+    })
+  }
+
+  test('the picker offers only this computer', () => {
+    assert.deepEqual(workspaceChoices(WORKSPACES, true).map((c) => c.id), ['w1'])
   })
 })
 

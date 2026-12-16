@@ -28,10 +28,10 @@ import {
 import type { AccountLimits, Delegates, Gateway, Moves, PanelState, Part, Problem, Reading, Usage, WorkspaceChoice } from './protocol.ts'
 import { clock, duration, gatewayState, moveLine, percent, spendLine, tokens, windowLine, windowName, windowTone } from './view.ts'
 
-const PICKER_PROBLEMS: readonly Problem['code'][] = ['no-workspace', 'workspace-not-found', 'workspace-ambiguous']
+const PICKER_PROBLEMS: readonly Problem['code'][] = ['no-workspace', 'workspace-not-found', 'workspace-ambiguous', 'workspace-not-local']
 const MOVES_SHOWN = 8
 
-const panelState = atom<PanelState>({ checking: true, reading: null, problem: null, lastGoodAt: null })
+const panelState = atom<PanelState>({ checking: true, reading: null, problem: null, source: null, lastGoodAt: null })
 const choices = atom<WorkspaceChoice[] | null>(null)
 
 const needsPicker = (problem: Problem | null) => problem !== null && PICKER_PROBLEMS.includes(problem.code)
@@ -53,6 +53,7 @@ export function setup(ctx: PanelContext) {
       checking: false,
       reading: null,
       problem: { code: 'unreadable', title: "The plugin isn't running", detail: 'Turn Spillover off and on again in Orca\'s plugin settings.' },
+      source: null,
       lastGoodAt: null
     })
   )
@@ -244,7 +245,7 @@ function problemView(problem: Problem) {
 }
 
 export default function Panel() {
-  const { checking, reading, problem, lastGoodAt } = read(panelState)
+  const { checking, reading, problem, source, lastGoodAt } = read(panelState)
   return (
     <Stack gap="lg">
       <Row justify="between">
@@ -253,6 +254,7 @@ export default function Panel() {
         </Text>
         <Button size="sm" variant="outline" icon="refresh" disabled={checking} onPress={refresh}>{checking ? 'Checking' : 'Refresh'}</Button>
       </Row>
+      {source && <Text size="sm" muted>{`Numbers from ${source}`}</Text>}
       {problem ? problemView(problem) : reading ? readingView(reading) : <Skeleton lines={6} label="Reading Spillover" />}
       <Separator />
       <Text size="sm" muted>This panel only reads. To move a chat, change a folder's account or pause delegates, ask the Spillover ops bot.</Text>

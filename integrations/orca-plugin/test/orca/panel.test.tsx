@@ -8,7 +8,7 @@ import * as worker from '../../src/worker'
 import { payload, terminal } from '../answers'
 
 const capabilities = ['workspace:read', 'terminal:send', 'terminal:read', 'settings:own']
-const good = (): PanelState => ({ checking: false, reading: readSections(unpack(payload())), problem: null, lastGoodAt: Date.now() })
+const good = (): PanelState => ({ checking: false, reading: readSections(unpack(payload())), problem: null, source: 'user@host over SSH', lastGoodAt: Date.now() })
 const show = (state: PanelState) =>
   mount(panel, { host: mockHost({ capabilities, requests: { state: () => state, refresh: () => state, workspaces: () => [{ id: 'w1', label: 'garden, box' }] } }) })
 const words = (p: Awaited<ReturnType<typeof show>>) => JSON.stringify(p.tree())
@@ -16,7 +16,7 @@ const words = (p: Awaited<ReturnType<typeof show>>) => JSON.stringify(p.tree())
 test('draws every section and says it only reads', async () => {
   const p = await show(good())
   const text = words(p)
-  for (const part of ['Delegate gateway', 'Limits', 'Usage', 'Moves and resumes', 'Delegate savings', 'Garden Bot', '22% left', '1.5M tokens', 'This panel only reads']) {
+  for (const part of ['Delegate gateway', 'Limits', 'Usage', 'Moves and resumes', 'Delegate savings', 'Garden Bot', '22% left', '1.5M tokens', 'Numbers from user@host over SSH', 'This panel only reads']) {
     assert.ok(text.includes(part), part)
   }
   assert.deepEqual([p.errors, p.warnings, p.refusals], [[], [], []])
@@ -24,7 +24,7 @@ test('draws every section and says it only reads', async () => {
 
 test('a failed check replaces the numbers', async () => {
   const p = await show(good())
-  await p.post('state', { checking: false, reading: null, problem: { code: 'unreachable', title: "Couldn't reach that machine", detail: 'x' }, lastGoodAt: Date.now() - 600_000 })
+  await p.post('state', { checking: false, reading: null, problem: { code: 'unreachable', title: "Couldn't reach that machine", detail: 'x' }, source: null, lastGoodAt: Date.now() - 600_000 })
   const text = words(p)
   assert.ok(text.includes("Couldn't reach that machine") && text.includes('Last good reading'))
   assert.ok(!text.includes('Garden Bot') && !text.includes('% left'))
@@ -32,7 +32,7 @@ test('a failed check replaces the numbers', async () => {
 })
 
 test('picking a workspace saves it', async () => {
-  const p = await show({ checking: false, reading: null, problem: { code: 'no-workspace', title: 'Pick a workspace', detail: 'x' }, lastGoodAt: null })
+  const p = await show({ checking: false, reading: null, problem: { code: 'no-workspace', title: 'Pick a workspace', detail: 'x' }, source: null, lastGoodAt: null })
   await p.select({ type: 'Select' }, 'w1')
   assert.equal(p.host.data().settings.workspace, 'w1')
 })

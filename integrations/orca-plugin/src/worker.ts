@@ -16,7 +16,7 @@ const OPEN_PANEL = `exec ${IS_MAC ? 'orca' : 'orca-ide'} plugin open local.spill
 let stop: (() => Promise<void>) | undefined
 
 export default function activate(orca: OrcaWorkerApi): void {
-  const state: PanelState = { checking: false, reading: null, problem: null, lastGoodAt: null }
+  const state: PanelState = { checking: false, reading: null, problem: null, source: null, lastGoodAt: null }
   const stopped = new AbortController()
   let running: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -24,12 +24,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const settings = async (): Promise<CheckSettings & { minutes: number }> => {
     const all = await orca.settings.get()
-    const text = (key: string) => (typeof all[key] === 'string' ? all[key] : '')
+    const text = (key: string) => String(all[key] ?? '')
     const minutes = typeof all.refreshMinutes === 'number' ? all.refreshMinutes : 5
     return {
       workspace: text('workspace'),
       host: text('host'),
       spilloverPath: text('spilloverPath'),
+      ssh: text('ssh'),
       minutes: Math.min(120, Math.max(1, minutes))
     }
   }
@@ -52,11 +53,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       const now = await settings()
       minutes = now.minutes
       const clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }
-      state.reading = await runCheck(orca.host, now, clock, stopped.signal)
-      state.problem = null
+      const { reading, source } = await runCheck(orca.host, now, clock, stopped.signal)
+      Object.assign(state, { reading, source, problem: null })
       state.lastGoodAt = Date.now()
     } catch (error) {
       state.reading = null
+      state.source = null
       state.problem =
         error instanceof CheckFailed
           ? error.problem
@@ -78,7 +80,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     void refresh()
     return { ...state }
   })
-  orca.panels.handle('workspaces', async () => workspaceChoices(await listWorkspaces(orca.host)))
+  orca.panels.handle('workspaces', async () => workspaceChoices(await listWorkspaces(orca.host), (await settings()).ssh !== ''))
   orca.commands.register('refresh', async () => {
     await refresh()
     return state.problem ? `${state.problem.title}. ${state.problem.detail}` : statusItem(state, Date.now()).text

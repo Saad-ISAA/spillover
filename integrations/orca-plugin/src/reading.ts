@@ -187,6 +187,9 @@ function parsed(section: Section | undefined): unknown {
 }
 
 function part<T>(section: Section | undefined, command: string, read: (json: unknown) => T): Part<T> {
+  if (section?.exit === USAGE_ERROR) {
+    return { ok: false, why: `The Spillover on that machine does not have "spillover ${command}". Update it.` }
+  }
   if (section && section.exit !== 0) {
     return { ok: false, why: `Spillover could not answer (exit ${section.exit}). Run "spillover ${command}" on that machine to see why.` }
   }
@@ -207,16 +210,19 @@ export function readSections(sections: Map<string, Section>): Reading {
     throw new CheckFailed(
       'missing',
       'Spillover not found on that machine',
-      'Install Spillover there, or set its full path under "Spillover command" in the plugin\'s settings.'
+      'Install Spillover there, or set its full path under "Spillover command" in the plugin\'s settings. A command run over SSH may not find what a terminal there does.'
     )
   }
   const tools = ['usage', 'limit_forecast', 'moves_timeline', 'delegate_spend'].map((name) => sections.get(name))
   const found = /^\d+\.\d+\.\d+[\w.+-]*$/.test(version.body) ? version.body : null
+  // Decided by what it can do: a build between releases has the version of the release before it.
   if (tools.every((tool) => tool?.exit === USAGE_ERROR)) {
     throw new CheckFailed(
       'too-old',
       'Spillover is too old on that machine',
-      `The panel needs Spillover ${NEEDS_VERSION} or newer${found ? `; that machine has ${found}` : ''}.`
+      sections.get('server')?.exit === 0
+        ? `Its mcp-server does not offer what this panel reads${found ? ` (it says it is ${found})` : ''}. Update Spillover there.`
+        : `It has no mcp-server command, which this panel reads from${found ? ` (it says it is ${found})` : ''}. Update it to ${NEEDS_VERSION} or newer.`
     )
   }
   const [usageAnswer, limitsAnswer, movesAnswer, spendAnswer] = tools
@@ -229,12 +235,16 @@ export function readSections(sections: Map<string, Section>): Reading {
     delegates: part(spendAnswer, 'mcp-server call delegate_spend', delegates),
     gateway: part(sections.get('gateway'), 'delegate gateway status --json', gateway)
   }
-  if (![reading.limits, reading.usage, reading.moves, reading.delegates, reading.gateway].some((p) => p.ok)) {
+  const parts = [reading.limits, reading.usage, reading.moves, reading.delegates]
+  if (!parts.some((p) => p.ok) && tools.every((tool) => tool && tool.exit !== 0)) {
     throw new CheckFailed(
-      'unreadable',
-      "Couldn't read Spillover's answer",
-      'None of its answers could be read. Run "spillover mcp-server call usage" on that machine to see why.'
+      'server-failed',
+      'Spillover answers with errors',
+      'Its mcp-server is there, but every question failed. Run "spillover mcp-server call usage" on that machine to see why.'
     )
+  }
+  if (![...parts, reading.gateway].some((p) => p.ok)) {
+    throw new CheckFailed('unreadable', "Couldn't read Spillover's answer", 'None of its answers are ones this panel knows. Update the plugin and Spillover to the same version.')
   }
   return reading
 }

@@ -14,7 +14,7 @@ A sidebar panel and a status bar item for the Orca desktop app. They show what S
 
 - The Orca desktop app, 1.4.259 or newer. Plugins don't run on a headless `orca serve` host or on the phone.
 - Spillover 0.1.29 or newer on the machine you want to see.
-- At least one workspace on that machine, open in Orca.
+- At least one workspace on that machine, open in Orca. If Orca doesn't offer that machine's workspaces to plugins, SSH works instead: see [A Remote Orca Server](#a-remote-orca-server).
 
 ## Install on a Mac
 
@@ -47,14 +47,30 @@ Open the panel and pick a workspace on the machine where Spillover runs. Workspa
 | --- | --- |
 | Workspace | Any workspace on that machine: its name, path or id |
 | Host | Only if two machines have a workspace with the same name: `local`, or the host id the panel's list shows, such as `runtime:…` |
+| Reach Spillover over SSH | Empty, or `user@host`: see below |
 | Spillover command | `spillover`, or its full path if a new terminal there doesn't find it. `~/…` works |
 | Minutes between checks | 5 by default, from 1 to 120 |
+
+### A Remote Orca Server
+
+Orca doesn't show plugins the workspaces of a Remote Orca Server, so the panel's list has only this computer's. Reach such a machine over SSH instead:
+
+1. In a terminal on your Mac, run `ssh user@host`. The first time, compare the key it shows with the machine's own and accept it. After that it must connect **without asking for anything**: the check never asks for a password or passphrase, so use a key that is in your ssh agent or Keychain.
+2. In Settings → Plugins, set **Reach Spillover over SSH** to the same `user@host`, or to a host from your `~/.ssh/config`. Only letters, digits, dots, dashes and underscores are allowed; a port or other options belong in your ssh config.
+3. Pick a workspace on **this computer** in the panel, any one will do. Only the terminal that runs ssh opens there. A workspace on another machine is refused while this setting is on.
+4. If the panel says Spillover was not found, set **Spillover command** to its full path on the far machine. `~/…` is the home folder there. A command over SSH often searches fewer folders than a terminal, so the check also looks in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+
+Under the Refresh button the panel says which machine the numbers come from. If the setting can't be used, you get an error, never this computer's numbers.
+
+Each check makes one SSH connection. It leaves host key checking to your own ssh config, forwards no agent, ports or display, and gives up after 10 seconds if the machine doesn't answer.
+
+If you had a script of your own under **Spillover command** that runs ssh, clear it when you use this setting.
 
 ## How it reads
 
 For each check the plugin opens a background terminal called "Spillover check" in that workspace, runs one command and closes the terminal when the answer is in, after a few seconds. If Orca can't close it, the terminal ends by itself a minute later. It never reads or types into another terminal.
 
-The command runs `spillover version`, `spillover mcp-server call` for `usage`, `limit_forecast`, `moves_timeline` and `delegate_spend`, and `spillover delegate gateway status --json`. The answer is compressed, so the terminal shows no account details. It starts with a space, which keeps it out of the shell's history where the shell skips such lines (bash on most Linux systems; zsh with `setopt HIST_IGNORE_SPACE`).
+The command runs `spillover version`, `spillover mcp-server status`, `spillover mcp-server call` for `usage`, `limit_forecast`, `moves_timeline` and `delegate_spend`, and `spillover delegate gateway status --json`. The answer is compressed, so the terminal shows no account details. It starts with a space, which keeps it out of the shell's history where the shell skips such lines (bash on most Linux systems; zsh with `setopt HIST_IGNORE_SPACE`).
 
 If a check fails, the panel says what went wrong and when it last worked, and takes the old numbers down.
 
@@ -71,6 +87,8 @@ Orca asks you to approve this list. The plugin is also a program of its own on y
 | `terminal:read` | Read that terminal's answer |
 | `settings:own` | Read its settings, and save the workspace you pick in the panel |
 
+Over SSH the check uses your own `ssh` command, with your keys and config.
+
 **Open panel** runs `orca plugin open` on your Mac, because Orca gives plugins no other way to show a panel. If that fails, it tells you where to click.
 
 ## Update or remove
@@ -81,13 +99,22 @@ orca plugin update local.spillover     # copies the folder again; asks for appro
 orca plugin uninstall local.spillover  # removes the plugin and its approval
 ```
 
+An update that adds a setting, a command or access stops with `approval_required` and leaves the old version running. Read the list, then run the command Orca prints with its new `--approve` fingerprint. Changing a setting's value never needs approval.
+
 ## When it doesn't work
 
 | The panel says | Do this |
 | --- | --- |
 | Couldn't reach that machine | Check in Orca that the host is connected, then refresh |
 | Spillover not found on that machine | Install it there, or set its full path |
-| Spillover is too old on that machine | Update it to 0.1.29 or newer |
+| Spillover is too old on that machine | It has no `mcp-server` command, or not the tools the panel reads. Update it to 0.1.29 or newer |
+| Spillover answers with errors | It is new enough, but every question failed. Run `spillover mcp-server call usage` there to see why |
+| This computer doesn't know … yet | Run `ssh user@host` yourself once, check the key and accept it |
+| The host key of … has changed | Stop. Ask whoever runs the machine whether its key really changed before you trust the new one |
+| … refused the sign-in | `ssh user@host` must connect without asking. Add your key to the ssh agent |
+| No machine found for …, Couldn't reach … | Check the name, the network, the VPN, and that SSH runs there |
+| The connection to … dropped | Refresh |
+| SSH to … failed | Run `ssh user@host` in a terminal to see the reason |
 | No answer from that machine | The check took over 90 seconds. Run `spillover mcp-server call usage` there to see if it is slow |
 | Couldn't read the answer | Refresh. If it stays, see `orca plugin logs local.spillover` |
 

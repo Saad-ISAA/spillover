@@ -5,10 +5,11 @@ import { randomBytes } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Reading, WorkspaceChoice } from './protocol.ts'
 import { CheckFailed, readSections, shownText } from './reading.ts'
+import { findSshEnd, sshCheckCommand, sshDestination, sshProblem } from './ssh.ts'
 import { checkCommand, findAnswer, quotePath, unpack } from './terminal-answer.ts'
 
 export type Host = Pick<OrcaWorkerApi['host'], 'call'>
-export type CheckSettings = { workspace: string; host: string; spilloverPath: string }
+export type CheckSettings = { workspace: string; host: string; spilloverPath: string; ssh: string }
 export type Workspace = { id: string; name: string; path: string; project?: string | null; hostId: string | null }
 export type Clock = { now(): number; sleep(ms: number): Promise<void> }
 
@@ -23,6 +24,25 @@ const failure = (error: unknown): { code: string; message: string; retryAfterMs?
 function unreachable(error: unknown): CheckFailed {
   const reason = shownText(String(failure(error)?.message ?? error), 200)
   return new CheckFailed('unreachable', "Couldn't reach that machine", `Orca could not use a terminal there: ${reason}. Check that the host is connected in Orca, then refresh.`)
+}
+
+const isLocal = (w: Workspace) => (w.hostId ?? 'local') === 'local'
+
+/** Where the check's terminal opens, and which machine it reads. Over SSH the terminal must be on
+ *  this computer, whose ssh keys and config the person set up; the host setting plays no part. */
+function target(workspaces: readonly Workspace[], settings: CheckSettings, destination: string | null) {
+  if (destination === null) {
+    const workspace = pickWorkspace(workspaces, settings)
+    return { workspace, source: isLocal(workspace) ? 'this computer' : shownText(workspace.hostId) }
+  }
+  const source = `${destination} over SSH`
+  const anyHost = { ...settings, host: '' }
+  try {
+    return { workspace: pickWorkspace(workspaces.filter(isLocal), anyHost), source }
+  } catch (error) {
+    if (!(error instanceof CheckFailed) || error.problem.code !== 'workspace-not-found') throw error
+    throw new CheckFailed('workspace-not-local', 'Pick a workspace on this computer', `Spillover is read from ${destination} over SSH, so the check's terminal opens on this computer. The workspace in the settings is not one here.`)
+  }
 }
 
 /** The workspace the settings name, by id first, then by path or name. */
@@ -58,10 +78,11 @@ export async function listWorkspaces(host: Host): Promise<Workspace[]> {
   }
 }
 
-/** Workspaces for the panel's picker, other machines first: Spillover's host is usually one. */
-export function workspaceChoices(workspaces: readonly Workspace[]): WorkspaceChoice[] {
-  const isLocal = (w: Workspace) => (w.hostId ?? 'local') === 'local'
-  return [...workspaces]
+/** Workspaces for the panel's picker, other machines first: Spillover's host is usually one. With
+ *  an SSH destination only this computer's, where the terminal opens. */
+export function workspaceChoices(workspaces: readonly Workspace[], overSsh = false): WorkspaceChoice[] {
+  return workspaces
+    .filter((w) => !overSsh || isLocal(w))
     .sort((a, b) => Number(isLocal(a)) - Number(isLocal(b)) || a.name.localeCompare(b.name))
     .slice(0, 500)
     .map((w) => ({
@@ -72,30 +93,50 @@ export function workspaceChoices(workspaces: readonly Workspace[]): WorkspaceCho
     }))
 }
 
-export async function runCheck(host: Host, settings: CheckSettings, clock: Clock, signal: AbortSignal): Promise<Reading> {
+export type Checked = { reading: Reading; source: string }
+
+export async function runCheck(host: Host, settings: CheckSettings, clock: Clock, signal: AbortSignal): Promise<Checked> {
   const path = quotePath(settings.spilloverPath || 'spillover')
   if (path === null) {
-    throw new CheckFailed('bad-path', "The Spillover command can't be used", "Give a path without quotes, backslashes or a leading dash in the plugin's settings.")
+    throw new CheckFailed('bad-path', "The Spillover command can't be used", "Give a path without backslashes or a leading dash in the plugin's settings.")
   }
-  const workspace = pickWorkspace(await listWorkspaces(host), settings)
+  const destination = settings.ssh === '' ? null : sshDestination(settings.ssh)
+  if (settings.ssh !== '' && destination === null) {
+    // Reading this computer instead would show the wrong machine's numbers.
+    throw new CheckFailed(
+      'bad-destination',
+      "The SSH destination can't be used",
+      'Give user@host or a host name from your ssh config, with letters, digits, dots, dashes and underscores only. Put a port or other options in your ssh config.'
+    )
+  }
+  const { workspace, source } = target(await listWorkspaces(host), settings, destination)
   const nonce = randomBytes(8).toString('hex')
+  const command = destination === null ? checkCommand(path, nonce) : sshCheckCommand(destination, path, nonce)
   let terminalId: string
   try {
     terminalId = (
-      await host.call('terminal.create', { workspaceId: workspace.id, title: TITLE, command: checkCommand(path, nonce) })
+      await host.call('terminal.create', { workspaceId: workspace.id, title: TITLE, command })
     ).terminalId
   } catch (error) {
     throw unreachable(error)
   }
   try {
-    return readSections(unpackOrFail(await waitForAnswer(host, terminalId, nonce, clock, signal)))
+    const answer = await waitForAnswer(host, terminalId, nonce, destination, clock, signal)
+    return { reading: readSections(unpackOrFail(answer)), source }
   } finally {
     // If Orca refuses, the terminal ends by itself a minute after it answered.
     await host.call('terminal.close', { terminalId }).catch(() => undefined)
   }
 }
 
-async function waitForAnswer(host: Host, terminalId: string, nonce: string, clock: Clock, signal: AbortSignal): Promise<string> {
+async function waitForAnswer(
+  host: Host,
+  terminalId: string,
+  nonce: string,
+  destination: string | null,
+  clock: Clock,
+  signal: AbortSignal
+): Promise<string> {
   const giveUpAt = clock.now() + GIVE_UP_AFTER_MS
   let wait = 1000
   while (clock.now() < giveUpAt && !signal.aborted) {
@@ -112,6 +153,11 @@ async function waitForAnswer(host: Host, terminalId: string, nonce: string, cloc
     const answer = findAnswer(lines, nonce)
     if (answer.state === 'found') return answer.payload
     if (answer.state === 'cut') throw unreadable()
+    const ended = destination === null ? null : findSshEnd(lines, nonce)
+    if (ended) {
+      const { code, title, detail } = sshProblem(ended, destination!, nonce)
+      throw new CheckFailed(code, title, detail)
+    }
   }
   throw new CheckFailed('timed-out', 'No answer from that machine', 'The terminal opened, but Spillover did not answer within 90 seconds. Refresh to try again.')
 }

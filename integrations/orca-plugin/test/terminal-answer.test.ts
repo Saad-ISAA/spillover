@@ -55,7 +55,7 @@ describe('finding the answer', () => {
 describe('unpacking', () => {
   test('gives every section with its exit code', () => {
     const sections = unpack(payload({ usage: { exit: 2 } }))
-    assert.deepEqual([...sections.keys()], ['version', ...TOOLS, 'gateway'])
+    assert.deepEqual([...sections.keys()], ['version', 'server', ...TOOLS, 'gateway'])
     assert.deepEqual(sections.get('usage'), { exit: 2, body: '' })
     assert.equal(sections.get('version')!.body, '0.1.29')
   })
@@ -74,16 +74,17 @@ describe('the command', () => {
     assert.equal(quotePath(' /opt/my tools/spillover '), "'/opt/my tools/spillover'")
     assert.equal(quotePath('~/bin/spillover'), `"$HOME"'/bin/spillover'`)
     assert.equal(quotePath('$(touch x)'), "'$(touch x)'")
-    for (const bad of ['', '  ', "a'b", 'a\\b', 'a\nb', 'a\u001bb', '-rf']) assert.equal(quotePath(bad), null)
+    assert.equal(quotePath("/Users/me/Sam's tools/spillover"), `'/Users/me/Sam'"'"'s tools/spillover'`)
+    for (const bad of ['', '  ', 'a\\b', 'a\nb', 'a\u001bb', '-rf']) assert.equal(quotePath(bad), null)
   })
 
   test('is one line, and only runs read commands', () => {
     assert.doesNotMatch(COMMAND, /\n/)
-    assert.deepEqual(COMMAND.match(/mcp-server \S+|gateway status|--act/g), ['mcp-server call', 'gateway status'])
+    assert.deepEqual(COMMAND.match(/mcp-server \w+|gateway status|--act/g), ['mcp-server status', 'mcp-server call', 'gateway status'])
   })
 
   test('runs in a real shell against a stand-in Spillover', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'orca plugin '))
+    const dir = mkdtempSync(join(tmpdir(), "orca's plugin "))
     try {
       const stand = join(dir, 'spillover')
       writeFileSync(stand, '#!/bin/sh\necho "args: $*"\necho noise >&2\n[ "$3" != usage ]\n')

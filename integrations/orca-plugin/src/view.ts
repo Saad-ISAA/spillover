@@ -113,7 +113,7 @@ export type StatusItem = { text: string; tone: Tone; tooltip: string }
 
 /** The status bar item: the account new chats start on, its tightest limit and the gateway. */
 export function statusItem(state: PanelState, now: number, locale?: string, timeZone?: string): StatusItem {
-  const { problem, reading, lastGoodAt } = state
+  const { problem, reading, source, lastGoodAt } = state
   if (problem) {
     const last = lastGoodAt === null ? 'Not read since Orca started' : `Last read ${clock(lastGoodAt, now, locale, timeZone)}`
     return {
@@ -137,7 +137,7 @@ export function statusItem(state: PanelState, now: number, locale?: string, time
     tone,
     tooltip: [
       window ? `${windowName(window.kind)} limit: ${windowLine(window, now, locale, timeZone)}` : 'Spillover',
-      lastGoodAt === null ? '' : `Read ${clock(lastGoodAt, now, locale, timeZone)}`
+      lastGoodAt === null ? '' : `Read ${clock(lastGoodAt, now, locale, timeZone)}${source ? ` from ${source}` : ''}`
     ]
       .filter(Boolean)
       .join('. ')

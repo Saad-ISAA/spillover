@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib'
 
 export const TOOLS = ['usage', 'limit_forecast', 'moves_timeline', 'delegate_spend'] as const
 type Section = { exit?: number; body?: string }
-export type Sections = Partial<Record<'version' | 'gateway' | (typeof TOOLS)[number], Section | null>>
+export type Sections = Partial<Record<'version' | 'server' | 'gateway' | (typeof TOOLS)[number], Section | null>>
 
 export const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8')
 
@@ -12,6 +12,7 @@ export const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name
 export function payload(changes: Sections = {}): string {
   const sections: Sections = {
     version: { body: '0.1.29' },
+    server: { body: '{"installed":false}' },
     ...Object.fromEntries(TOOLS.map((tool) => [tool, { body: fixture(tool) }])),
     gateway: { body: fixture('gateway') },
     ...changes

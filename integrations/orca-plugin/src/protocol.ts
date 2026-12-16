@@ -70,12 +70,22 @@ export type Problem = {
     | 'no-workspace'
     | 'workspace-not-found'
     | 'workspace-ambiguous'
+    | 'workspace-not-local'
+    | 'bad-destination'
     | 'bad-path'
     | 'unreachable'
     | 'timed-out'
     | 'missing'
     | 'too-old'
+    | 'server-failed'
     | 'unreadable'
+    | 'ssh-missing'
+    | 'ssh-host-key-unknown'
+    | 'ssh-host-key-changed'
+    | 'ssh-auth'
+    | 'ssh-unreachable'
+    | 'ssh-dropped'
+    | 'ssh-failed'
   title: string
   detail: string
 }
@@ -85,6 +95,8 @@ export type PanelState = {
   /** Null after a failed check, so old numbers never stay up. */
   reading: Reading | null
   problem: Problem | null
+  /** The machine the reading came from, as the panel names it. */
+  source: string | null
   lastGoodAt: number | null
 }
 
