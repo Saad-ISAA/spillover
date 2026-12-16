@@ -13,7 +13,7 @@ open dist/Spillover.app
 
 ## 1. First launch
 
-- [ ] The main window opens by itself with the *Getting started* checklist.
+- [ ] The main window opens by itself on *Overview*; *Accounts* has the *Getting started* checklist.
 - [ ] A Spillover icon is in the menu bar; there is no Dock icon.
 - [ ] *Accounts* shows *Default* with your current login (masked email, plan).
 

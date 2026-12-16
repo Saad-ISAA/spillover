@@ -64,7 +64,7 @@ public struct FolderTab: Codable, Equatable, Sendable {
     /// Herdr's spaces. Herdr gives a space no folder, so it has one only when every terminal with a
     /// folder is in the same one.
     static func groups(_ terminals: [Herdr.TerminalInfo], env: SBEnvironment) -> [Group] {
-        let rows = Connections.bySpace(terminals).map { space, members -> Row in
+        var rows = Connections.bySpace(terminals).map { space, members -> Row in
             guard let space else { return Row(name: "Other", folder: nil, note: "These terminals are in no space.") }
             let paths = members.compactMap(\.cwd).map { PathNormalizer.normalize($0, caseInsensitive: env.caseInsensitivePaths, home: env.home.path) }
             guard let first = paths.first else { return Row(name: space, folder: nil, note: "None of its terminals has a folder.") }
@@ -73,12 +73,15 @@ public struct FolderTab: Codable, Equatable, Sendable {
             }
             return Row(name: space, folder: first.display)
         }
+        if terminals.contains(where: \.unread) {
+            rows.append(Row(name: "Unknown", folder: nil, note: "Herdr did not say which space or folder some terminals are in. Refresh to ask again."))
+        }
         return rows.isEmpty ? [] : [Group(title: nil, note: nil, rows: rows)]
     }
 }
 
 extension Connections {
-    /// What a tab of "Folders & bots" needs, with one command. Off: only whether the tool is set
+    /// What a tab of "Folders & bots" needs, with one command (Herdr's list may take more, see `Herdr.terminals`). Off: only whether the tool is set
     /// up, never a list. On: the list, which is also the check.
     public func tab(_ tool: ConnectionReport.Tool, on: Bool) -> FolderTab {
         do {

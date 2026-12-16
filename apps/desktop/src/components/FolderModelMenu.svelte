@@ -6,7 +6,7 @@
   import Dropdown, { action, divider, type DropdownItem } from "./Dropdown.svelte";
   import Modal from "./Modal.svelte";
 
-  let { folder, runsOn, onchange }: { folder: string; runsOn: RunsOn | undefined; onchange?: () => void } = $props();
+  let { folder, runsOn }: { folder: string; runsOn: RunsOn | undefined } = $props();
 
   const choices = $derived(app.state?.folderModelChoices ?? []);
   let asking = $state<FolderModelChoice | undefined>(undefined);
@@ -14,7 +14,6 @@
   async function set(id: string | undefined, accepted = false) {
     asking = undefined;
     await app.setFolderModel(folder, id, accepted);
-    onchange?.();
   }
 </script>
 

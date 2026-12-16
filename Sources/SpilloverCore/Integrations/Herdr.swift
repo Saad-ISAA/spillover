@@ -25,7 +25,8 @@ public struct HerdrTerminal: Equatable, Sendable, Codable {
 /// terminal's name, labels, keep setting and claude's own options, are read. Nothing on a
 /// terminal's screen is read. For Setup's Connections (read-only): `hc server status --json`
 /// (its version) and `hc ls --json` (each terminal's address, name, folder, labels, status and the
-/// program in front). Moving a chat to Orca removes its tab: `hc kill <terminal>`, then `hc rm`.
+/// program in front). From hc 0.1.23 `ls` leaves out most of that: the same list is then read
+/// with the protocol's `terminal.list` (`hc connect`), or else with one `hc get` per terminal. Moving a chat to Orca removes its tab: `hc kill <terminal>`, then `hc rm`.
 ///
 /// The person can choose the `hc` to use and the core's socket in Setup (`ConnectionSettings`).
 public struct Herdr {
@@ -152,6 +153,8 @@ public struct Herdr {
         /// The program in front: its arguments and pid.
         public let argv: [String]
         public let pid: Int32?
+        /// hc lists it but did not give its details: only the address, name and state are known.
+        public var unread = false
 
         /// A Claude chat: the program in front is a claude.
         public var isClaude: Bool { argv.first.map { ($0 as NSString).lastPathComponent == "claude" } ?? false }
@@ -182,10 +185,38 @@ public struct Herdr {
         return obj["version"] as? String ?? "unknown"
     }
 
-    /// Live terminals (`hc ls --json`).
+    /// Live terminals: `hc ls --json`, and their details when that leaves them out.
     public func terminals() throws -> [TerminalInfo] {
-        guard let list = Self.parseTerminals(try run(["ls", "--json"], socket: nil)) else { throw Failure.failed("hc ls did not answer with a list") }
-        return list
+        guard let rows = Self.rows(try run(["ls", "--json"], socket: nil)) else { throw Failure.failed("hc ls did not answer with a list") }
+        if rows.allSatisfy(Self.isFull) { return rows.compactMap(Self.terminalInfo) }
+        // One call for all of them, when this hc has it.
+        if let answer = try? call(["connect"], socket: nil, stdin: Data(Self.listRequest.utf8), timeout: 10), answer.succeeded,
+            let full = Self.listAnswer(answer.stdout), full.allSatisfy(Self.isFull)
+        {
+            return full.compactMap(Self.terminalInfo)
+        }
+        let deadline = Date().addingTimeInterval(Self.detailsTime)
+        return rows.compactMap { Self.isFull($0) ? Self.terminalInfo($0) : details(of: $0, before: deadline) }
+    }
+
+    /// The longest that reading terminals one by one may take; the ones left are then unread.
+    static let detailsTime: TimeInterval = 10
+
+    /// A short row completed with `hc get`: nil when the terminal has ended since it was listed,
+    /// and unread (with no folder or space) when hc does not say.
+    private func details(of row: [String: Any], before deadline: Date) -> TerminalInfo? {
+        guard let short = Self.terminalInfo(row) else { return nil }
+        let unread = TerminalInfo(
+            address: short.address, name: short.name, cwd: nil, state: short.state, status: nil, space: nil, tab: nil,
+            place: nil, argv: [], pid: nil, unread: true)
+        let left = deadline.timeIntervalSinceNow
+        guard left > 0 else { return unread }
+        guard let result = try? call(["get", "--json", short.address], socket: nil, timeout: left) else { return unread }
+        if !result.succeeded { return Self.errorKind(result.stderr) == "not_found" ? nil : unread }
+        guard let full = (try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8))) as? [String: Any], Self.isFull(full),
+            let info = Self.terminalInfo(full)
+        else { return unread }
+        return info.state == "finished" ? nil : info
     }
 
     /// One terminal (`hc get --json`), or nil when hc does not know it.
@@ -217,10 +248,25 @@ public struct Herdr {
 
     /// Pure rule (tested): `terminals` of `hc ls --json` (or a bare list); nil when it
     /// is neither.
-    static func parseTerminals(_ json: String) -> [TerminalInfo]? {
+    static func parseTerminals(_ json: String) -> [TerminalInfo]? { rows(json)?.compactMap(terminalInfo) }
+
+    private static func rows(_ json: String) -> [[String: Any]]? {
         let any = try? JSONSerialization.jsonObject(with: Data(json.utf8))
-        let list = (any as? [String: Any])?["terminals"] as? [[String: Any]] ?? any as? [[String: Any]]
-        return list?.compactMap(terminalInfo)
+        return (any as? [String: Any])?["terminals"] as? [[String: Any]] ?? any as? [[String: Any]]
+    }
+
+    /// Whether hc gave a terminal's details, not only the short row of `ls` since 0.1.23.
+    private static func isFull(_ t: [String: Any]) -> Bool { t["labels"] != nil || t["argv"] != nil || t["foreground"] != nil }
+
+    /// The protocol's read-only list of live terminals (`hc schema`), one JSON message per line.
+    static let listRequest = #"{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}"# + "\n"
+
+    private static func listAnswer(_ out: String) -> [[String: Any]]? {
+        for line in out.split(separator: "\n") {
+            let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+            if let list = (message?["result"] as? [String: Any])?["terminals"] as? [[String: Any]] { return list }
+        }
+        return nil
     }
 
     static func terminalInfo(_ t: [String: Any]) -> TerminalInfo? {
@@ -414,6 +460,16 @@ public struct Herdr {
 
     @discardableResult
     private func run(_ args: [String], socket: String?) throws -> String {
+        let result = try call(args, socket: socket)
+        guard result.succeeded else {
+            if Self.errorKind(result.stderr) == "blocked" { throw Failure.blocked }
+            let why = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure.failed(result.timedOut ? "timed out" : Redaction.scrub(why.isEmpty ? "exit \(result.status)" : why))
+        }
+        return result.stdout
+    }
+
+    private func call(_ args: [String], socket: String?, stdin: Data? = nil, timeout: TimeInterval = 30) throws -> CommandResult {
         guard let hc = executable() else { throw Failure.notFound }
         var environment = env.processEnv
         // Talk to the core the chat's terminal belongs to, as an outside caller (never as that
@@ -424,12 +480,6 @@ public struct Herdr {
         } else {
             environment.removeValue(forKey: Self.socketKey)
         }
-        let result = runner.run(hc, args, env: environment, timeout: 30)
-        guard result.succeeded else {
-            if Self.errorKind(result.stderr) == "blocked" { throw Failure.blocked }
-            let why = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure.failed(result.timedOut ? "timed out" : Redaction.scrub(why.isEmpty ? "exit \(result.status)" : why))
-        }
-        return result.stdout
+        return runner.run(hc, args, env: environment, timeout: timeout, stdin: stdin, directory: nil)
     }
 }

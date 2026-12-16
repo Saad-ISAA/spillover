@@ -120,7 +120,9 @@ command: `hc send <terminal> <text>` and, when a chat's terminal ended with it (
 path holds a quote, a backslash or a control character, which are never typed into a shell),
 `hc run --bg --cwd <folder> -- <claude> --resume <id>`, plus `hc get --json <terminal>`, of which
 only the program's own status word is read (whether it waits on a question). It never types into a
-program waiting on a question (`hc send` refuses one, and Spillover never forces it). It is used
+program waiting on a question (`hc send` refuses one, and Spillover never forces it). Terminals are
+listed with `hc ls --json`; when its rows lack the details (hc 0.1.23), with one `terminal.list`
+request to `hc connect`, or else one `hc get` per terminal. It is used
 only when `hc` is found and the person turned it on (`policy herdr on`). `Sessions/HerdrChats.swift` builds on it: a chat moved to
 another account, or stopped by a limit on an account that is now full, is ended at a turn
 boundary and started again in its terminal through Spillover's own `claude` (the shim), so the

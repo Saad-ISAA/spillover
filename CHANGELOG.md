@@ -19,6 +19,10 @@
   bots are gone: accounts are set in Folders & bots. Paths show only when something is not reachable or
   while you change them, and Herdr chats that can move to Orca are in a list you open. The row is
   always there; a tool that is not installed says *not found*, which is no error.
+- Fixed: with Herdr's hc 0.1.23, every space was listed as *Other* and no terminal counted as a
+  Claude chat. Terminals whose details Herdr does not give are listed as *Unknown*.
+- Fixed in the Linux app: "Which account will Claude use here?" kept its old answer after delegates
+  were paused or resumed, or the folder's account changed elsewhere.
 - Fixed: "Recently opened in VS Code" showed very old folders. VS Code moved its recent list to a
   new place; Spillover reads it there, newest first.
 - Fixed on macOS: Setup's Connections said Orca was not reachable while Orca was open. Orca.app's

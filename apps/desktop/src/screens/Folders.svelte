@@ -1,8 +1,9 @@
 <script lang="ts">
   import { app } from "../lib/app.svelte";
   import { fmt, windowOf } from "../lib/fmt";
+  import { FolderProbe } from "../lib/folderProbe.svelte";
   import { listedFolders } from "../lib/folderModel";
-  import type { ConnectionTool, Resolution, RunsOn } from "../lib/types";
+  import type { ConnectionTool } from "../lib/types";
   import Page from "../components/Page.svelte";
   import Tabs from "../components/Tabs.svelte";
   import FolderTab from "./FolderTab.svelte";
@@ -21,20 +22,10 @@
   const tab = $derived(app.tab("folders", "folders") as "folders" | ConnectionTool);
 
   let probePath = $state("");
-  let probe = $state<Resolution | undefined>(undefined);
-  let probeRunsOn = $state<RunsOn | undefined>(undefined);
-  function readRunsOn(p: string) {
-    void app.runsOn(p).then((r) => { if (probePath.trim() === p) probeRunsOn = r; });
-  }
+  const probe = new FolderProbe(app);
   $effect(() => {
-    const p = probePath.trim();
-    probeRunsOn = undefined;
-    if (!p) { probe = undefined; return; }
-    const t = setTimeout(() => {
-      void app.which(p).then((r) => { if (probePath.trim() === p) probe = r; });
-      readRunsOn(p);
-    }, 200);
-    return () => clearTimeout(t);
+    void app.state; // replaced on every refresh: the folder's account or model may have changed
+    return probe.follow(probePath.trim());
   });
 
   const listed = $derived(listedFolders(app.state?.folders ?? []));
@@ -119,8 +110,8 @@
         <input class="field" style="flex:1" placeholder="Folder path" bind:value={probePath} />
         <button class="btn-quiet" onclick={async () => { const p = await app.chooseFolder(); if (p) probePath = p; }}>Choose…</button>
       </div>
-      {#if probePath && probe}
-        {@const r = probe.resolution}
+      {#if probePath && probe.resolution}
+        {@const r = probe.resolution.resolution}
         {#if r.kind === "unrouted"}
           <Notice icon="person" tone="neutral" text="No assignment: your normal login ({app.defaultName})." />
         {:else if r.kind === "routed"}
@@ -128,10 +119,10 @@
         {:else}
           <Notice icon="failure" tone="negative" text="Claude would refuse to start: {r.message}" />
         {/if}
-        {#if probeRunsOn}
+        {#if probe.runsOn}
           <div class="row" style="gap:8px">
-            <FolderModelMenu folder={probePath.trim()} runsOn={probeRunsOn} onchange={() => readRunsOn(probePath.trim())} />
-            <span class="t-meta c-muted">{probeRunsOn.summary}</span>
+            <FolderModelMenu folder={probePath.trim()} runsOn={probe.runsOn} />
+            <span class="t-meta c-muted">{probe.runsOn.summary}</span>
           </div>
         {/if}
       {/if}

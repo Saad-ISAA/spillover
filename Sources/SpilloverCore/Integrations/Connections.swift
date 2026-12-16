@@ -255,25 +255,31 @@ public struct Connections {
     }
 
     /// Herdr's spaces in the order Herdr lists them, each with its terminals; a terminal with no
-    /// space label goes under "Other". A space's folder is the one most of its terminals are in.
+    /// space label goes under "Other", and the ones hc gave no details of under "Unknown". A
+    /// space's folder is the one most of its terminals are in.
     static func herdrSpaces(_ terminals: [Herdr.TerminalInfo], account: (String) -> ConnectionReport.Account) -> [ConnectionReport.Space] {
-        bySpace(terminals).map { space, members in
-            let folder = mostCommon(members.compactMap(\.cwd))
-            let chats = members.map { t in
+        func chats(_ members: [Herdr.TerminalInfo]) -> [ConnectionReport.Chat] {
+            members.map { t in
                 ConnectionReport.Chat(
                     id: t.address, title: t.title, tab: t.tab, kind: t.isClaude ? "claude" : (t.argv.first.map { ($0 as NSString).lastPathComponent } ?? "terminal"),
                     state: t.status, conversationId: t.isClaude ? t.conversationId : nil, folder: t.cwd,
                     account: t.cwd.map(account), movable: t.isClaude && t.isIdle && t.cwd != nil)
             }
-            return ConnectionReport.Space(
-                id: space ?? "-", name: space ?? "Other", folder: folder, account: folder.map(account), chats: chats)
         }
+        let spaces = bySpace(terminals).map { space, members in
+            let folder = mostCommon(members.compactMap(\.cwd))
+            return ConnectionReport.Space(
+                id: space ?? "-", name: space ?? "Other", folder: folder, account: folder.map(account), chats: chats(members))
+        }
+        let unread = terminals.filter(\.unread)
+        return spaces + (unread.isEmpty ? [] : [.init(id: "?", name: "Unknown", folder: nil, account: nil, chats: chats(unread))])
     }
 
-    /// Live terminals by space, in the order Herdr lists them; nil: the ones in no space.
+    /// Live terminals by space, in the order Herdr lists them; nil: the ones in no space. The
+    /// unread ones are left out: their space is not known.
     static func bySpace(_ terminals: [Herdr.TerminalInfo]) -> [(space: String?, terminals: [Herdr.TerminalInfo])] {
         var out: [(space: String?, terminals: [Herdr.TerminalInfo])] = []
-        for t in terminals where t.state != "finished" {
+        for t in terminals where t.state != "finished" && !t.unread {
             if let i = out.firstIndex(where: { $0.space == t.space }) { out[i].terminals.append(t) } else { out.append((t.space, [t])) }
         }
         return out
