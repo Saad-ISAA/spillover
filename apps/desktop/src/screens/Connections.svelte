@@ -4,7 +4,7 @@
   // here; folders and their accounts are in Folders & bots.
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
-  import { CONNECTION_FIELDS, movableChats, reportSummary, settingNote } from "../lib/connections";
+  import { CONNECTION_FIELDS, movableChats, reportSummary, reportTone, settingNote } from "../lib/connections";
   import type { ConnectionTool } from "../lib/types";
   import StatusDot from "../components/StatusDot.svelte";
   import Modal from "../components/Modal.svelte";
@@ -39,8 +39,8 @@
     {@const busy = !!app.connectionBusy[tool]}
     <div class="col tool" style="gap:8px">
       <div class="row" style="gap:8px">
-        <StatusDot tone={!report ? "neutral" : report.reachable ? "positive" : "negative"} />
-        <span class="t-body">{report ? reportSummary(report) : busy ? `Checking ${name}…` : name}</span>
+        <StatusDot tone={reportTone(report)} />
+        <span class="t-body" title={report?.notFound ? report.reason : undefined}>{report ? reportSummary(report) : busy ? `Checking ${name}…` : name}</span>
         <span class="spacer"></span>
         <button class="btn-quiet" disabled={busy} onclick={() => void app.checkConnection(tool)}>{busy ? "Checking…" : "Check"}</button>
         <button class="btn-quiet" onclick={() => (editing[tool] = !editing[tool])}>{editing[tool] ? "Close" : "Change…"}</button>
@@ -66,7 +66,7 @@
             <button class="btn-quiet" disabled={busy} onclick={() => void save(tool)}>Save and check</button>
           </div>
         </div>
-      {:else if report && !report.reachable}
+      {:else if report && !report.reachable && !report.notFound}
         {#each report.settings as s (s.key)}
           <span class="t-meta c-faint">{s.label}: {settingNote(s)}</span>
         {/each}

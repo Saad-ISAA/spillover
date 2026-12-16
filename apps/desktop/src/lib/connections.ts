@@ -1,4 +1,4 @@
-import type { ConnectionMoveRecord, ConnectionReport, ConnectionSetting, ConnectionChat, ConnectionTool } from "./types";
+import type { ConnectionMoveRecord, ConnectionReport, ConnectionSetting, ConnectionChat, ConnectionTool, Tone } from "./types";
 
 /** Exit codes of `spillover connect move`. */
 export const MOVE_EXIT_BUSY = 3;
@@ -84,9 +84,15 @@ export function movableChats(r: ConnectionReport): { space: string; chat: Connec
   return r.spaces.flatMap((s) => s.chats.filter((c) => c.kind === "claude" && c.folder).map((chat) => ({ space: s.name, chat })));
 }
 
-/** One line for a report: reachable with what it holds, or why not. */
+/** The dot: a tool that is not on this computer is no error. */
+export function reportTone(r: ConnectionReport | undefined): Tone {
+  return !r || r.notFound ? "neutral" : r.reachable ? "positive" : "negative";
+}
+
+/** One line for a report: reachable with what it holds, not found, or why not. */
 export function reportSummary(r: ConnectionReport): string {
   const name = r.tool === "herdr" ? "Herdr" : "Orca";
+  if (r.notFound) return `${name}: not found`;
   if (!r.reachable) return `${name} is not reachable: ${r.reason ?? "no answer"}.`;
   const chats = r.spaces.reduce((n, s) => n + s.chats.length, 0);
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;

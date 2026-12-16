@@ -628,6 +628,8 @@ export interface ConnectionBot {
 export interface ConnectionReport {
   tool: ConnectionTool;
   reachable: boolean;
+  /** Not on this computer and nobody said where it is: nothing is wrong. */
+  notFound?: boolean;
   reason?: string;
   version?: string;
   settings: ConnectionSetting[];

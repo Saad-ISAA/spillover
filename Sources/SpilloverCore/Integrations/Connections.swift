@@ -67,6 +67,9 @@ public struct ConnectionReport: Codable, Equatable, Sendable {
 
     public let tool: Tool
     public var reachable: Bool
+    /// It is not on this computer, as far as Spillover can tell, and nobody said where it is: nothing
+    /// is wrong. False when it is there but does not answer, or when a chosen path is wrong.
+    public var notFound = false
     /// Why it is not reachable, in a sentence.
     public var reason: String?
     public var version: String?
@@ -76,6 +79,7 @@ public struct ConnectionReport: Codable, Equatable, Sendable {
 
     public var message: String {
         let name = tool == .herdr ? "Herdr" : "Orca"
+        if notFound { return "\(name): not found" }
         guard reachable else { return "\(name) is not reachable: \(reason ?? "no answer")." }
         let chats = spaces.reduce(0) { $0 + $1.chats.count }
         let places = tool == .herdr ? "space" : "workspace"
@@ -148,6 +152,7 @@ public struct Connections {
         ]
         var report = ConnectionReport(tool: .herdr, reachable: false, settings: settings, spaces: [], bots: [])
         guard hc != nil else {
+            report.notFound = chosen == .init()
             report.reason = chosen.hc.map { "\($0) is not an executable file" }
                 ?? "Herdr's hc command was not found on PATH or in ~/.local/bin"
             return report
@@ -182,6 +187,7 @@ public struct Connections {
         ]
         var report = ConnectionReport(tool: .orca, reachable: false, settings: settings, spaces: [], bots: [])
         guard cli != nil else {
+            report.notFound = chosen == .init() && !orca.isInstalled
             report.reason = chosen.cli.map { "\($0) is not an executable file" }
                 ?? Orca.notFoundReason
             return report

@@ -382,6 +382,68 @@ final class ConnectionsTests: XCTestCase {
         XCTAssertEqual(missing.reason, "Herdr's hc command was not found on PATH or in ~/.local/bin")
     }
 
+    private func check(_ w: World, _ tool: ConnectionReport.Tool, withTools: Bool) -> ConnectionReport {
+        var env = w.env
+        if !withTools { env.processEnv["PATH"] = "/usr/bin:/bin" }
+        return Connections(env: env).check(tool)
+    }
+
+    /// Not installed is no error: told by `notFound`, per tool, and without running anything.
+    func testHerdrThatIsNotInstalledIsNotFound() throws {
+        let w = try world()
+        let herdr = check(w, .herdr, withTools: false)
+        XCTAssertTrue(herdr.notFound)
+        XCTAssertFalse(herdr.reachable)
+        XCTAssertEqual(herdr.message, "Herdr: not found")
+        XCTAssertNotNil(herdr.reason)
+        XCTAssertEqual(w.hcCalls, [])
+        // Only Orca is installed.
+        try FileManager.default.removeItem(at: w.box.home.appendingPathComponent("tools/hc"))
+        XCTAssertTrue(check(w, .herdr, withTools: true).notFound)
+        let orca = check(w, .orca, withTools: true)
+        XCTAssertTrue(orca.reachable)
+        XCTAssertFalse(orca.notFound)
+    }
+
+    func testOrcaThatIsNotInstalledIsNotFound() throws {
+        try XCTSkipIf(
+            FileManager.default.isExecutableFile(atPath: "/opt/orca-server/bin/orca-ide"),
+            "The Orca server package is installed here, and is found whatever the home is.")
+        let w = try world()
+        let orca = check(w, .orca, withTools: false)
+        XCTAssertTrue(orca.notFound)
+        XCTAssertFalse(orca.reachable)
+        XCTAssertEqual(orca.message, "Orca: not found")
+        XCTAssertEqual(w.orcaCalls, [])
+        // Only Herdr is installed.
+        try FileManager.default.removeItem(at: w.box.home.appendingPathComponent("tools/orca-ide"))
+        XCTAssertTrue(check(w, .orca, withTools: true).notFound)
+        XCTAssertTrue(check(w, .herdr, withTools: true).reachable)
+        // Its data is here but its command is not: it is installed, so that is worth saying.
+        try orcaProfile(w, "p1", active: true)
+        XCTAssertFalse(check(w, .orca, withTools: false).notFound)
+    }
+
+    func testAnErrorIsNotNotFound() async throws {
+        // Installed but not answering.
+        let w = try world(extra: ["HC_DOWN": "1", "ORCA_DOWN": "1"])
+        for tool in ConnectionReport.Tool.allCases {
+            let report = Connections(env: w.env).check(tool)
+            XCTAssertFalse(report.reachable)
+            XCTAssertFalse(report.notFound)
+            XCTAssertTrue(report.message.contains("is not reachable"), report.message)
+        }
+        let (_, json) = try await run(w, "herdr", check: true, json: true)
+        XCTAssertTrue(json.contains(#""notFound" : false"#), json)
+        // A chosen path that is no executable file, also when the tool is nowhere else.
+        try ConnectionSettingsStore(env: w.env).save(.init(herdr: .init(hc: "/gone/hc"), orca: .init(cli: "/gone/orca-ide")))
+        for tool in ConnectionReport.Tool.allCases {
+            let report = Connections(env: w.env).check(tool)
+            XCTAssertFalse(report.notFound)
+            XCTAssertTrue(report.message.contains("is not an executable file"), report.message)
+        }
+    }
+
     func testOrcaCheckListsWorkspacesChatsAndBotsWithAccounts() async throws {
         let w = try world()
         try orcaProfile(w, "p1", active: true)

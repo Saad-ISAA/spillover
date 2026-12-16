@@ -61,13 +61,11 @@ struct SetupView: View {
                 }
             }
 
-            if Herdr(env: model.env).isFound || Orca(env: model.env).isInstalled {
-                settingRow(
-                    "Connections",
-                    "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots."
-                ) {
-                    ConnectionsSection()
-                }
+            settingRow(
+                "Connections",
+                "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots."
+            ) {
+                ConnectionsSection()
             }
 
             settingRow(

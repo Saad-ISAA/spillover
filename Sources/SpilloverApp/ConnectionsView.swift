@@ -41,9 +41,10 @@ private struct ConnectionToolRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Circle().fill(report.map { $0.reachable ? Color.green : Color.red } ?? Color.secondary).frame(width: 6, height: 6)
+                Circle().fill(report.map { $0.reachable ? Color.green : $0.notFound ? Color.secondary : Color.red } ?? Color.secondary).frame(width: 6, height: 6)
                 Text(report?.message ?? (busy ? "Checking \(name)…" : name)).font(TypeScale.body).foregroundStyle(Ink.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(report?.notFound == true ? report?.reason ?? "" : "")
                 Spacer()
                 Button(busy ? "Checking…" : "Check") { check() }.disabled(busy)
                 Button(editing ? "Close" : "Change…") { editing.toggle() }
@@ -70,7 +71,7 @@ private struct ConnectionToolRow: View {
                     Spacer()
                     Button("Save and check") { save() }.disabled(busy)
                 }
-            } else if let report, !report.reachable {
+            } else if let report, !report.reachable, !report.notFound {
                 ForEach(report.settings, id: \.key) { s in
                     Text("\(s.label): \(s.value ?? (s.key == "socket" ? "default" : "not found")) (\(s.source))")
                         .font(TypeScale.meta).foregroundStyle(Ink.faint)

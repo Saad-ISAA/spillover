@@ -58,9 +58,7 @@
     {@render settingRow("Orca", "Orca starts its chats with its own claude. With this on, it starts them through Spillover's claude instead, so they use the folder's account, can be moved and resumed, and Orca's session search covers every account. Turning it on or off restarts Orca; its settings are backed up first and put back if Orca does not start.", orca)}
   {/if}
 
-  {#if setup?.herdr?.found || setup?.orca?.found}
-    {@render settingRow("Connections", "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots.", connections)}
-  {/if}
+  {@render settingRow("Connections", "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots.", connections)}
 
   {#if setup?.usageTimer !== undefined}
     {@render settingRow("Background refresh", "Keeps every account's limits fresh while this window is closed, the way /usage does. No message is sent.", timer)}

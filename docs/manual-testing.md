@@ -217,6 +217,9 @@ To see the commands that run, keep this open in a Terminal:
 2. With Herdr not installed (or stopped), open *Herdr spaces*.
     - [ ] One quiet line, *Set up Herdr first*, with a button, no switch and no red. Hovering the
           line says why. The button opens Setup.
+    - [ ] *Connections* is there, also with neither tool installed. A tool that is not installed has
+          a grey dot and says *Herdr: not found*; *Change…* still lets you say where it is. A tool
+          that is installed but stopped has a red dot and the reason.
 3. Open *Orca bots*.
     - [ ] One line saying what it shows, and a switch that is off. The Terminal shows `status`,
           never `bot list`.

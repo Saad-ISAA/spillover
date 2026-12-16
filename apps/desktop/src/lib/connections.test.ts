@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectArgs, connectResult, movableChats, moveResult, reportSummary, settingNote } from "./connections";
+import { connectArgs, connectResult, movableChats, moveResult, reportSummary, reportTone, settingNote } from "./connections";
 import type { ConnectionReport, ConnectionMoveRecord } from "./types";
 
 const out = (code: number, stdout: string, stderr = "") => ({ ok: code === 0, code, stdout, stderr });
@@ -84,5 +84,23 @@ describe("listing", () => {
     expect(reportSummary({ ...herdr, tool: "orca", version: undefined, bots: [{ id: "b", name: "B", agent: "claude", paused: false, chats: 1 }] }))
       .toBe("Orca is reachable: 1 workspace, 3 chats, 1 bot.");
     expect(reportSummary({ ...herdr, reachable: false, reason: "hc was not found" })).toBe("Herdr is not reachable: hc was not found.");
+  });
+});
+
+describe("a tool that is not installed", () => {
+  const none = (tool: "herdr" | "orca", more: Partial<ConnectionReport> = {}): ConnectionReport =>
+    ({ tool, reachable: false, reason: "was not found", settings: [], spaces: [], bots: [], ...more });
+  it("is not found and neutral, each tool by itself", () => {
+    expect((["herdr", "orca"] as const).map((t) => reportSummary(none(t, { notFound: true })))).toEqual(["Herdr: not found", "Orca: not found"]);
+    expect(reportTone(none("herdr", { notFound: true }))).toBe("neutral");
+    expect(reportTone(none("orca", { reachable: true, notFound: false }))).toBe("positive");
+    expect(reportTone(undefined)).toBe("neutral");
+  });
+  it("is told by the field, so one that does not answer or a wrong chosen path stays an error", () => {
+    for (const reason of ["herdr-core did not answer", "/gone/hc is not an executable file", "was not found"]) {
+      const r = none("herdr", { notFound: false, reason });
+      expect(reportTone(r)).toBe("negative");
+      expect(reportSummary(r)).toBe(`Herdr is not reachable: ${reason}.`);
+    }
   });
 });
