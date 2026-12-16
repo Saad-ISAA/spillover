@@ -174,7 +174,7 @@ final class McpServerTests: XCTestCase {
             let child = Process()
             // `env` sets PWD last, so nothing on the way can correct it.
             child.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            child.arguments = ["-i", "HOME=\(box.home.path)", "PATH=/usr/bin:/bin", "PWD=\(pwd)", builtSpillover.path, "mcp-server"]
+            child.arguments = ["-i", "HOME=\(box.home.path)", "SPILLOVER_TEST_RUN=1", "PATH=/usr/bin:/bin", "PWD=\(pwd)", builtSpillover.path, "mcp-server"]
             child.currentDirectoryURL = bot
             let input = Pipe(), output = Pipe()
             child.standardInput = input

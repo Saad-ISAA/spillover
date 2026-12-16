@@ -35,7 +35,7 @@ chmod +x "$SB/stub/systemctl"
 
 # A clean environment: only these variables reach the tools.
 E() { env -i HOME="$SB/home" PATH="$SB/home/.spillover/shims:$SB/stub:/usr/bin:/bin" \
-    TMPDIR="$SB" LANG=C.UTF-8 "$@"; }
+    TMPDIR="$SB" SPILLOVER_TEST_RUN=1 LANG=C.UTF-8 "$@"; }
 S() { E timeout 20 "$BIN/spillover" "$@" </dev/null 2>&1; }
 L() { local dir="$1"; shift; (cd "$dir" && E timeout 10 claude "$@" 2>&1); echo "exit=$?"; }
 

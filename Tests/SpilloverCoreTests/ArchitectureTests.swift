@@ -64,6 +64,13 @@ final class ArchitectureTests: XCTestCase {
         XCTAssertEqual(offenders(containing: "kill(", allowed: allowed), [])
     }
 
+    func testOnlyDelegatesStopsAGateway() {
+        // A signal to a gateway goes through `GatewayHost`, after `Delegates` proved whose it is.
+        XCTAssertEqual(
+            offenders(containing: "stopHelper(", allowed: ["SpilloverCore/Sessions/SessionControl.swift", "SpilloverCore/Delegate/GatewayOwner.swift"]), [])
+        XCTAssertEqual(offenders(containing: "host.signal(", allowed: ["SpilloverCore/Delegate/Delegates.swift"]), [])
+    }
+
     func testOnlyTheLauncherExecs() {
         XCTAssertEqual(offenders(containing: "execve(", allowed: ["spillover-launch/main.swift"]), [])
         XCTAssertEqual(offenders(containing: "execv(", allowed: []), [])

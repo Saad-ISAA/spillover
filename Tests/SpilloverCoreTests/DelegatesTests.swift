@@ -19,6 +19,7 @@ final class DelegatesTests: XCTestCase {
             if exe.hasSuffix("/curl") { return CommandResult(status: up ? 0 : 7) }
             return CommandResult(status: 0)
         }
+        runner.gateway(in: Delegates(env: env, runner: runner).folder.path)
         return (box, env, runner, claude.path)
     }
 

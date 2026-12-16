@@ -67,6 +67,7 @@ public struct SystemCommandRunner: CommandRunning {
         _ executable: String, _ args: [String], env: [String: String]?, timeout: TimeInterval,
         stdin: Data?, directory: URL?
     ) -> CommandResult {
+        if let refusal = TestRunGuard.refusal(executable, args) { return CommandResult(status: -1, stderr: refusal) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -147,6 +148,7 @@ public struct SystemCommandRunner: CommandRunning {
     public func runInteractive(
         _ executable: String, _ args: [String], env: [String: String]?
     ) -> Int32 {
+        guard TestRunGuard.refusal(executable, args) == nil else { return -1 }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args

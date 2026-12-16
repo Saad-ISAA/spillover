@@ -11,7 +11,7 @@ enum GatewayLauncher {
     /// Raise it whenever `script` or the service definitions change: a service with an older number
     /// is rewritten and restarted on the next start; a newer one is left alone, so two versions of
     /// Spillover on one machine do not take turns restarting it.
-    static let revision = 1
+    static let revision = 2
 
     static let script = #"""
         """Written by Spillover: runs the delegate gateway, keeps its log and restarts it.
@@ -23,6 +23,7 @@ enum GatewayLauncher {
 
         FOLDER = os.path.dirname(os.path.abspath(__file__))
         LITELLM = os.path.join(FOLDER, "venv", "bin", "litellm")
+        CONFIG = os.path.join(FOLDER, "litellm.yaml")
         KEYS = os.path.join(FOLDER, "keys.env")
         STATE = os.path.join(FOLDER, "gateway-state.json")
         REASON = os.path.join(FOLDER, "gateway-stop-reason")
@@ -187,7 +188,8 @@ enum GatewayLauncher {
                 def alive():
                     out = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL).stdout
-                    return LITELLM.encode() in out
+                    # This folder's gateway, not another program or home that has the number now.
+                    return (" %s --config %s " % (LITELLM, CONFIG)).encode() in b" " + out.strip() + b" "
 
                 try:
                     if not alive():
@@ -198,7 +200,8 @@ enum GatewayLauncher {
                         if not alive():
                             return
                         time.sleep(0.2)
-                    os.kill(pid, signal.SIGKILL)
+                    if alive():
+                        os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
 
@@ -222,7 +225,7 @@ enum GatewayLauncher {
                 env["PYTHONPATH"] = os.pathsep.join(p for p in (FOLDER, env.get("PYTHONPATH")) if p)
                 env["PYTHONUNBUFFERED"] = "1"
                 child = subprocess.Popen(
-                    [LITELLM, "--config", os.path.join(FOLDER, "litellm.yaml"), "--host", "127.0.0.1",
+                    [LITELLM, "--config", CONFIG, "--host", "127.0.0.1",
                      "--port", str(self.args.port)],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=FOLDER)
                 self.log.say("start: gateway pid %d on 127.0.0.1:%d" % (child.pid, self.args.port))

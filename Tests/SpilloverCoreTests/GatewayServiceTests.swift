@@ -27,9 +27,19 @@ final class GatewayServiceTests: XCTestCase {
         /// How often launchd refuses a bootstrap first.
         var refusals = 0
         var upDuringInstall = true
+        /// Whose process table and port, and the folder its service's gateway runs from.
+        var port: (FakeRunner, String)?
+        static let pid: Int32 = 777_001
         var up: Bool {
             get { lock.withLock { _up } }
-            set { lock.withLock { _up = newValue } }
+            set {
+                lock.withLock { _up = newValue }
+                // The service's own gateway, unless a test put something else on the port.
+                guard let (runner, folder) = port, runner.processes[Self.pid] != nil || runner.listening?.isEmpty != false else { return }
+                runner.processes[Self.pid] = nil
+                runner.listening = []
+                if newValue { runner.gateway(in: folder, pid: Self.pid) }
+            }
         }
         var loaded: Bool {
             get { lock.withLock { _loaded } }
@@ -39,7 +49,6 @@ final class GatewayServiceTests: XCTestCase {
         func answer(_ exe: String, _ args: [String]) -> CommandResult {
             let no = CommandResult(status: 1, stderr: "no")
             if exe.hasSuffix("/curl") { return CommandResult(status: up ? 0 : 7) }
-            if exe.hasSuffix("/ps") { return CommandResult(status: 0, stdout: "python /x/venv/bin/litellm --config y\n") }
             if exe.hasSuffix("/systemctl") {
                 guard available else { return no }
                 switch args.dropFirst().first {
@@ -71,13 +80,14 @@ final class GatewayServiceTests: XCTestCase {
 
     private func setup(_ kind: GatewayService.Kind) throws -> (Sandbox, Delegates, FakeRunner, Machine) {
         let box = try Sandbox()
-        for t in ["curl", "python3", "lsof", "ps", "systemctl", "launchctl"] { try box.fakeExecutable("tools/\(t)") }
+        for t in ["curl", "python3", "systemctl", "launchctl"] { try box.fakeExecutable("tools/\(t)") }
         var env = box.env
         env.processEnv = ["PATH": box.home.appendingPathComponent("tools").path]
         let machine = Machine()
         let runner = FakeRunner()
         runner.handler = { machine.answer($0, $1) }
         let d = Delegates(env: env, runner: runner, supervisor: .manager(kind))
+        machine.port = (runner, d.folder.path)
         try d.addProvider(name: "acme", kind: .openai, baseURL: "https://api.acme.example/v1", models: ["alpha-1"])
         try d.setKey("acme", key: providerKey)
         try markInstalled(d)
@@ -142,7 +152,7 @@ final class GatewayServiceTests: XCTestCase {
             text += s.definition
         }
         let digest = SHA256.hash(data: Data(text.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
-        XCTAssertEqual("\(GatewayLauncher.revision) \(digest)", "1 e7cbd01c4fb2")
+        XCTAssertEqual("\(GatewayLauncher.revision) \(digest)", "2 813b3c25946a")
     }
 
     // MARK: Start, stop, uninstall
@@ -230,18 +240,13 @@ final class GatewayServiceTests: XCTestCase {
         for kind in kinds {
             let (box, d, runner, machine) = try setup(kind)
             // As earlier versions left it: a process, gateway.pid and an answering port.
-            let old = Process()
-            old.executableURL = URL(fileURLWithPath: "/bin/sleep")
-            old.arguments = ["60"]
-            try old.run()
-            defer { if old.isRunning { old.terminate() } }
-            try Data("\(old.processIdentifier)\n".utf8).write(to: d.pidFile)
+            runner.gateway(in: d.folder.path, pid: 4242)
+            try Data("4242\n".utf8).write(to: d.pidFile)
             machine.up = true
+            runner.onSignal = { $0.processes[$1.pid] = nil; $0.listening = [] }
 
             try d.startGateway()
-            old.waitUntilExit()
-            XCTAssertEqual(old.terminationReason, .uncaughtSignal)
-            XCTAssertEqual(old.terminationStatus, SIGTERM)
+            XCTAssertEqual(runner.signals, [.init(pid: 4242, force: false)])
             XCTAssertTrue(machine.loaded)
             XCTAssertFalse(FileManager.default.fileExists(atPath: d.pidFile.path))
             XCTAssertTrue(box.read(d.logFile).contains("[gateway] hand-over: stopped the gateway that ran without a service; \(kind.rawValue)"))
@@ -324,13 +329,14 @@ final class GatewayServiceTests: XCTestCase {
     func testTheShimStartsTheGatewayForATierFoldersChatAndLogsAFallback() throws {
         for comesUp in [true, false] {
             let box = try Sandbox()
-            for t in ["curl", "lsof", "ps"] { try box.fakeExecutable("tools/\(t)") }
+            for t in ["curl"] { try box.fakeExecutable("tools/\(t)") }
             let claude = try box.fakeExecutable("tools/claude")
             var env = box.env
             env.processEnv = ["PATH": box.home.appendingPathComponent("tools").path, "SPILLOVER_REAL_CLAUDE": claude.path]
             let machine = Machine()
             let runner = FakeRunner()
             let d = Delegates(env: env, runner: runner)
+            machine.port = (runner, d.folder.path)
             runner.handler = { exe, args in
                 if exe == d.venvPython.path {
                     guard comesUp else { return CommandResult(status: 1, stderr: "broken \(self.providerKey)") }

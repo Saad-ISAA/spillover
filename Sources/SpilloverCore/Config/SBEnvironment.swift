@@ -67,6 +67,18 @@ public struct SBEnvironment: Sendable {
         return live
     }
 
+    /// A test run, or a Spillover a test started (it sets `SPILLOVER_TEST_RUN`). It never gets to
+    /// the login's services, the gateway's real port or processes it did not start (`TestRunGuard`).
+    static let isTestRun: Bool = {
+        if ProcessInfo.processInfo.environment["SPILLOVER_TEST_RUN"] == "1" { return true }
+        #if os(Linux)
+        // XCTest's own class is loaded in a test run only, whatever the runner is called.
+        return _typeByName("6XCTest0A4CaseC") != nil
+        #else
+        return NSClassFromString("XCTestCase") != nil
+        #endif
+    }()
+
     /// The home folder and Spillover root of the person logged in, not ones set for a test or a
     /// second copy: what belongs to the login (a user service) is only touched from here.
     var isTheLoginsOwn: Bool {

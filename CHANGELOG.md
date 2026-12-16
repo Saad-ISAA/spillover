@@ -20,6 +20,11 @@
   stop and exit; `gateway status` shows uptime and the last restart. A chat in a folder set to a
   tier starts the gateway when it is down, and the log says so when the chat still falls back to a
   Claude model.
+- Spillover stops and uses only its own delegate gateway. A run with another home folder (a second
+  copy, a test) used to stop any gateway on the port, and sent its own runs to it. Now a gateway is
+  this home's only when its command line names this home's delegate folder, checked again before
+  every signal. Anything else on the port is left running, gets no chat or task, and is named in the
+  error, in `gateway status` and in the log.
 - A folder can have its own model (`spillover folder model`, or Model on the Folders page): Claude
   as usual, a Claude model, or a delegate tier, which sends the folder's chats to other providers
   and is asked about first. It covers the folders below it, shows in `spillover status` and

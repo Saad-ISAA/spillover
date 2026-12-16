@@ -31,6 +31,7 @@ public enum SessionControl {
         guard let current = SessionScanner.session(pid: session.pid), isSameChat(session, current) else {
             throw EndError.notTheSameSession
         }
+        guard TestRunGuard.maySignal(session.pid) else { throw EndError.signalFailed(EPERM) }
         if kill(session.pid, force ? SIGTERM : SIGINT) != 0 { throw EndError.signalFailed(errno) }
     }
 
@@ -43,7 +44,7 @@ public enum SessionControl {
     /// SIGKILL with `force`. True when the signal was sent.
     @discardableResult
     static func stopHelper(_ pid: Int32, force: Bool = false) -> Bool {
-        guard pid > 1 else { return false }
+        guard pid > 1, TestRunGuard.maySignal(pid) else { return false }
         return kill(pid, force ? SIGKILL : SIGTERM) == 0
     }
 

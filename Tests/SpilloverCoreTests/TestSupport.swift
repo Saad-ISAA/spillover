@@ -65,8 +65,10 @@ final class Sandbox {
     }
 }
 
-/// Records calls and answers with canned results.
-final class FakeRunner: CommandRunning, @unchecked Sendable {
+/// Records calls and answers with canned results. It is the whole machine for the delegate gateway
+/// too: a made-up process table, who listens on the port, and signals that only take a process out
+/// of that table.
+final class FakeRunner: CommandRunning, GatewayHost, @unchecked Sendable {
     struct Call: Equatable {
         let executable: String
         let args: [String]
@@ -77,6 +79,45 @@ final class FakeRunner: CommandRunning, @unchecked Sendable {
 
     private let lock = NSLock()
     private var _calls: [Call] = []
+    struct Signal: Equatable {
+        let pid: Int32
+        let force: Bool
+    }
+
+    private var _processes: [Int32: ProcessFacts] = [:]
+    private var _signals: [Signal] = []
+    /// Who listens on the gateway's port; nil: it can't be told, as without lsof.
+    var listening: [Int32]? = []
+    /// What a signal does to the process table (by default the process ends).
+    var onSignal: (FakeRunner, Signal) -> Void = { $0.processes[$1.pid] = nil }
+    var processes: [Int32: ProcessFacts] {
+        get { lock.withLock { _processes } }
+        set { lock.withLock { _processes = newValue } }
+    }
+    var signals: [Signal] { lock.withLock { _signals } }
+
+    func facts(_ pid: Int32) -> ProcessFacts? { processes[pid] }
+    func listeners(port: Int) -> [Int32]? { listening?.filter { processes[$0] != nil } }
+    func signal(_ pid: Int32, force: Bool) {
+        lock.withLock { _signals.append(Signal(pid: pid, force: force)) }
+        onSignal(self, Signal(pid: pid, force: force))
+    }
+
+    /// A running gateway started from `folder`, as every version starts it, on the port.
+    func gateway(in folder: String, pid: Int32 = 4242, start: String = "1", listens: Bool = true) {
+        processes[pid] = ProcessFacts(start: start, uid: getuid(), argv: [
+            folder + "/venv/bin/python", folder + "/venv/bin/litellm", "--config", folder + "/litellm.yaml",
+            "--host", "127.0.0.1", "--port", "\(Delegates.port)",
+        ])
+        if listens { listening = (listening ?? []) + [pid] }
+    }
+
+    func launcher(in folder: String, pid: Int32, start: String = "1") {
+        processes[pid] = ProcessFacts(start: start, uid: getuid(), argv: [
+            folder + "/venv/bin/python", "-I", folder + "/" + GatewayLauncher.fileName, "\(Delegates.port)", "--rev", "1",
+        ])
+    }
+
     var handler: (String, [String]) -> CommandResult = { _, _ in CommandResult(status: 0) }
 
     var calls: [Call] {

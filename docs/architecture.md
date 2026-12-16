@@ -36,6 +36,8 @@ second implementation appears.
 | Which account an Auto folder gets | `Routing/AutoPolicy.swift` (policy and `auto.json`), called only by the resolver | `AutoPolicyTests` |
 | Moving a conversation's history between accounts | `Sessions/Conversations.swift` (`ConversationStore`) | `ConversationTests` |
 | Ending another process (a chat being moved) | `Sessions/SessionControl.swift` | `testOnlySessionControlSignalsProcesses` |
+| Which gateway process is this home's | `Delegate/GatewayOwner.swift`, asked by `Delegates` before it stops or uses one | `GatewayOwnerTests`, `testOnlyDelegatesStopsAGateway` |
+| Keeping tests off the real services, port and processes | `Security/TestRunGuard.swift`, in the command runner and `SessionControl` | `testATestRunCannotReachTheRealServicesPortOrProcesses` |
 | Network | none — Spillover makes no requests | `testNoNetworkClients` |
 
 ## Registries

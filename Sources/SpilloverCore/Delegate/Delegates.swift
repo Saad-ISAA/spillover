@@ -281,13 +281,13 @@ public struct Delegates {
         public let installed: Bool
         /// The process Spillover started is alive.
         public let running: Bool
-        /// The port answers a health check.
+        /// This home's gateway answers a health check.
         public let answering: Bool
         public let port: Int
         public let pid: Int32?
         /// What keeps it up: `systemd` or `launchd`; nil when nothing does.
         public var service: String?
-        /// Why no service keeps it up, for people.
+        /// Why no service keeps it up, or whose gateway has the port instead, for people.
         public var serviceNote: String?
         /// Seconds since 1970; nil when it is down.
         public var startedAt: Double?
@@ -445,6 +445,8 @@ public struct Delegates {
         case emptyTask
         case noChatModels(String)
         case paused
+        /// The port is someone else's; the text says whose.
+        case portTaken(String)
 
         public var errorDescription: String? {
             switch self {
@@ -472,6 +474,7 @@ public struct Delegates {
             case .emptyTask: return "No task given."
             case .noChatModels(let n): return "'\(n)' is a ComfyUI server: it runs workflow templates, not chat models. See: spillover delegate media import-workflow"
             case .paused: return "Delegating is paused. Resume it with: spillover delegate resume"
+            case .portTaken(let whose): return whose
             }
         }
     }
@@ -479,6 +482,8 @@ public struct Delegates {
     let env: SBEnvironment
     let runner: CommandRunning
     let supervisor: Supervisor
+    /// Seconds a gateway gets to end before it is killed.
+    var patience: TimeInterval = 15
 
     public init(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
         self.init(env: env, runner: runner, supervisor: .ofThisMachine)
@@ -895,7 +900,11 @@ public struct Delegates {
     @discardableResult
     public func startGateway(wait: TimeInterval = 60) throws -> Int32? {
         let deadline = Date().addingTimeInterval(wait)
-        let up = isAnswering()
+        let (up, taken) = look()
+        if let taken {
+            logGateway("not started: \(taken)")
+            throw DelegateError.portTaken(taken)
+        }
         if up, service.map(\.isCurrent) ?? true { return nil }
         let manager = service.flatMap { $0.isAvailable ? $0 : nil }
         if up, manager == nil { return nil }
@@ -917,7 +926,7 @@ public struct Delegates {
                 if !FileManager.default.fileExists(atPath: ledger.path) { try SafeFS.writeAtomic(Data(), to: ledger) }
                 if let manager {
                     try start(manager)
-                } else if !isAnswering(), !launcherIsRunning {
+                } else if !answers(), !launcherIsRunning {
                     try startDetached()
                 }
             }
@@ -928,7 +937,10 @@ public struct Delegates {
             return nil
         }
         repeat {
-            if isAnswering() { return gatewayPid() }
+            if answers() {
+                if let taken = look().taken { throw DelegateError.portTaken(taken) }
+                return gatewayPid()
+            }
             Thread.sleep(forTimeInterval: 0.5)
         } while Date() < deadline
         throw DelegateError.startFailed("no answer after \(Int(wait))s. " + hide(logTail(20)))
@@ -964,9 +976,9 @@ public struct Delegates {
         guard result.succeeded else { throw DelegateError.startFailed(hide(String(result.stderr.suffix(300)))) }
     }
 
-    /// Stops the gateway: its service until the next start or login, a detached launcher, and
-    /// whatever gateway listens on its port. `reason` goes to the log. Returns false when nothing
-    /// was running.
+    /// Stops this home's gateway: its service until the next start or login, a detached launcher,
+    /// and a gateway of this home that listens on the port. Another home's is left running (see
+    /// `portNote`). `reason` goes to the log. Returns false when nothing of this home's was running.
     @discardableResult
     public func stopGateway(reason: String = "asked: stop") -> Bool {
         try? SafeFS.writeAtomic(Data(reason.utf8), to: stopReasonFile)
@@ -976,8 +988,13 @@ public struct Delegates {
             service.stop()
             stopped = true
         }
-        return stopStrays() || stopped
+        stopped = stopStrays() || stopped
+        if let taken = portNote() { logGateway("left running: \(taken)") }
+        return stopped
     }
+
+    /// Whose gateway or program has the port, when it is not this home's; nil when it is free or ours.
+    public func portNote() -> String? { look().taken }
 
     /// Stops and starts the gateway.
     public func restartGateway() throws {
@@ -1003,40 +1020,73 @@ public struct Delegates {
         return true
     }
 
-    /// Gateways that run outside the service: a detached launcher, the process an earlier version
-    /// started, and a gateway that listens on the port.
+    /// This home's gateways that run outside the service: a detached launcher, the process an
+    /// earlier version started, and one that listens on the port. Only a process that is provably
+    /// this home's (`GatewayOwner`) gets a signal, and each signal is preceded by a new look: the
+    /// pid may have gone to another process in the meantime.
     private func stopStrays() -> Bool {
-        var pids = Set<Int32>()
-        func add(_ pid: Int32?, if word: String) {
-            guard let pid, SessionControl.isRunning(pid), let ps = tool("ps") else { return }
-            // Never another program that now has the number or the port.
-            if runner.run(ps, ["-ww", "-o", "command=", "-p", String(pid)], env: nil, timeout: 5).stdout.contains(word) { pids.insert(pid) }
+        typealias Run = (pid: Int32, start: String)
+        func prove(_ pids: [Int32?], _ part: GatewayOwner.Part) -> [Run] {
+            Set(pids.compactMap { $0 }).sorted().compactMap { pid in
+                guard case .ours(let start) = owner(pid, part) else { return nil }
+                return (pid, start)
+            }
         }
-        add(run().flatMap { $0.stopped == true ? nil : $0.launcher }, if: GatewayLauncher.fileName)
-        let launchers = pids
-        add(recordedPid(), if: "litellm")
-        if let lsof = tool("lsof") {
-            let r = runner.run(lsof, ["-t", "-nP", "-iTCP:\(Self.port)", "-sTCP:LISTEN"], env: nil, timeout: 10)
-            for line in r.stdout.split(whereSeparator: \.isNewline) { add(Int32(line), if: "litellm") }
+        func isStill(_ run: Run) -> Bool { owner(run.pid) == .ours(start: run.start) }
+        func end(_ list: [Run]) {
+            for p in list where isStill(p) { host.signal(p.pid, force: false) }
+            for _ in 0..<Int(patience * 5) where list.contains(where: isStill) { Thread.sleep(forTimeInterval: 0.2) }
         }
-        defer { try? FileManager.default.removeItem(at: pidFile) }
-        guard !pids.isEmpty else { return false }
-        func wait(for list: Set<Int32>) {
-            for _ in 0..<75 where !list.allSatisfy({ !SessionControl.isRunning($0) }) { Thread.sleep(forTimeInterval: 0.2) }
-        }
+        let recorded = run()
+        let launchers = prove([recorded.flatMap { $0.stopped == true ? nil : $0.launcher }], .launcher)
+        let gateways = prove([recorded?.pid, recordedPid()] + (host.listeners(port: Self.port) ?? []), .gateway)
+        try? FileManager.default.removeItem(at: pidFile)
         // A launcher stops its gateway itself; stopped the other way round it would start it again.
-        for p in launchers { SessionControl.stopHelper(p) }
-        if !launchers.isEmpty { wait(for: launchers) }
-        for p in pids where SessionControl.isRunning(p) { SessionControl.stopHelper(p) }
-        wait(for: pids)
-        for p in pids where SessionControl.isRunning(p) { SessionControl.stopHelper(p, force: true) }
-        return true
+        end(launchers)
+        end(gateways)
+        for p in launchers + gateways where isStill(p) { host.signal(p.pid, force: true) }
+        return !(launchers + gateways).isEmpty
+    }
+
+    private var host: GatewayHost { (runner as? GatewayHost) ?? SystemGatewayHost(runner: runner, lsof: tool("lsof")) }
+
+    private func owner(_ pid: Int32, _ part: GatewayOwner.Part? = nil) -> GatewayOwner {
+        pid > 1 ? GatewayOwner.of(host.facts(pid), own: folder.path, part: part) : .unreadable
+    }
+
+    /// Asks the port, and who has it. `up`: this home's gateway answers. `taken`: somebody else has
+    /// the port, or answers on it and can't be shown to be this home's; nothing may be sent there.
+    private func look() -> (up: Bool, taken: String?) {
+        let answering = answers()
+        let left = "It was left running, and no chat or task was sent to it."
+        guard let pids = host.listeners(port: Self.port) else {
+            guard answering else { return (false, nil) }
+            // No lsof: the process this home recorded is the one that answers, or nobody knows.
+            if let pid = gatewayPid(), case .ours = owner(pid) { return (true, nil) }
+            return (false, "Port \(Self.port) answers, but whose gateway it is can't be told (lsof is missing or failed). \(left)")
+        }
+        var whose: String?
+        for pid in pids {
+            switch owner(pid, .gateway) {
+            case .ours: return (answering, nil)
+            case .otherHome(let folder):
+                whose = "Port \(Self.port) is taken by another Spillover home's delegate gateway (process \(pid)). \(left) Its folder: \(folder)"
+            case .otherProgram: whose = whose ?? "Port \(Self.port) is taken by another program (process \(pid)). \(left)"
+            case .unreadable: whose = whose ?? "Port \(Self.port) is taken by process \(pid), and what that is can't be read. \(left)"
+            case .gone: break
+            }
+        }
+        if whose == nil, answering, answers() {
+            whose = "Port \(Self.port) is answered by a process this user can't see. \(left)"
+        }
+        return (false, whose)
     }
 
     public func gatewayStatus() -> GatewayStatus {
         let pid = gatewayPid()
         let run = run()
-        var status = GatewayStatus(installed: isInstalled, running: pid != nil, answering: isAnswering(), port: Self.port, pid: pid)
+        let (up, taken) = look()
+        var status = GatewayStatus(installed: isInstalled, running: pid != nil, answering: up, port: Self.port, pid: pid)
         status.startedAt = pid == nil ? nil : run?.startedAt
         status.lastRestart = run?.lastRestart
         status.restarts = run?.restarts ?? 0
@@ -1049,12 +1099,13 @@ public struct Delegates {
         } else {
             status.serviceNote = "No service manager here (systemd user session or launchd), so it runs detached: nothing starts it after a restart of the machine."
         }
+        if let taken { status.serviceNote = taken }
         return status
     }
 
     /// The gateway is up, or could be brought up within `wait` seconds; else why not.
     public func ensureGateway(wait: TimeInterval = 20) -> String? {
-        if isAnswering() { return nil }
+        if look().up { return nil }
         do {
             try startGateway(wait: wait)
             return nil
@@ -1130,7 +1181,7 @@ public struct Delegates {
 
     private func probe(_ model: String) -> ModelHealth {
         let now = Date().timeIntervalSince1970
-        guard !model.isEmpty, isAnswering(), let curl = tool("curl"), let key = loadKeys()[Self.gatewayKeyName] else {
+        guard !model.isEmpty, look().up, let curl = tool("curl"), let key = loadKeys()[Self.gatewayKeyName] else {
             return ModelHealth(ok: false, checkedAt: now)
         }
         let body = Self.json(["model": model, "max_tokens": 8, "messages": [["role": "user", "content": "hi"]]] as [String: Any])
@@ -2065,7 +2116,8 @@ public struct Delegates {
         return Redaction.scrub(out)
     }
 
-    private func isAnswering() -> Bool {
+    /// Something answers on the port; `look` says whether it is this home's.
+    private func answers() -> Bool {
         guard let curl = tool("curl") else { return false }
         return runner.run(
             curl, ["-sf", "-m", "2", "http://127.0.0.1:\(Self.port)/health/liveliness"], env: nil, timeout: 5
@@ -2078,15 +2130,22 @@ public struct Delegates {
     }
 
     private var launcherIsRunning: Bool {
-        run().map { $0.stopped != true && SessionControl.isRunning($0.launcher) } ?? false
+        guard let run = run(), run.stopped != true, case .ours = owner(run.launcher, .launcher) else { return false }
+        return true
     }
 
-    /// The running gateway's process id.
+    /// The running gateway's process id. A recorded process that can't be read counts as running
+    /// (it is never stopped); one that is something else does not: the pid was used again.
     private func gatewayPid() -> Int32? {
-        if let run = run(), run.stopped != true, SessionControl.isRunning(run.launcher), let pid = run.pid, SessionControl.isRunning(pid) {
-            return pid
+        func runs(_ pid: Int32) -> Bool {
+            switch owner(pid) {
+            case .ours: return true
+            case .unreadable: return SessionControl.isRunning(pid)
+            case .otherHome, .otherProgram, .gone: return false
+            }
         }
-        return recordedPid().flatMap { SessionControl.isRunning($0) ? $0 : nil }
+        if launcherIsRunning, let pid = run()?.pid, runs(pid) { return pid }
+        return recordedPid().flatMap { runs($0) ? $0 : nil }
     }
 
     private func recordedPid() -> Int32? {

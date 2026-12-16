@@ -785,7 +785,9 @@ struct Commands {
         case "start":
             try start()
         case "stop":
-            Out.line(d.stopGateway() ? "Stopped." : "Not running.")
+            let stopped = d.stopGateway()
+            Out.line(stopped ? "Stopped." : "Not running.")
+            if let note = d.portNote() { Out.line(note) }
         case "restart":
             if d.isInstalled {
                 try d.restartGateway()
@@ -801,7 +803,7 @@ struct Commands {
             }
             printGatewayStatus(s)
         case "check" where args.positional(3) == nil:
-            guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
+            guard d.gatewayStatus().answering else { throw CLIError.failed(d.portNote() ?? "Gateway DOWN on :\(port).") }
             let found = d.checkModels()
             if args.flag("json") {
                 try Out.json(found)
@@ -816,7 +818,7 @@ struct Commands {
             }
         case "check":
             let (model, ok) = d.checkGateway(model: args.positional(3))
-            guard d.gatewayStatus().answering else { throw CLIError.failed("Gateway DOWN on :\(port).") }
+            guard d.gatewayStatus().answering else { throw CLIError.failed(d.portNote() ?? "Gateway DOWN on :\(port).") }
             if ok {
                 Out.line("OK   gateway and provider reachable (\(model))")
             } else {
@@ -843,6 +845,7 @@ struct Commands {
             Out.line("DOWN :\(s.port) (not installed: spillover delegate gateway install)")
         }
         Out.line("Service: " + (s.service.map { "\($0), restarts it whenever it ends" } ?? s.serviceNote ?? "none"))
+        if s.service != nil, let note = s.serviceNote { Out.line(note) }
         if let r = s.lastRestart {
             let f = DateFormatter()
             f.dateFormat = "yyyy-MM-dd HH:mm:ss"

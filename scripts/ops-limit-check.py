@@ -146,7 +146,7 @@ class API(http.server.BaseHTTPRequestHandler):
 api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), API)
 threading.Thread(target=api.serve_forever, daemon=True).start()
 
-env = {"HOME": home, "PATH": home + "/bin:/usr/bin:/bin", "SPILLOVER_REAL_CLAUDE": claude, "ANTHROPIC_BASE_URL": "http://127.0.0.1:%d" % api.server_port,
+env = {"HOME": home, "SPILLOVER_TEST_RUN": "1", "PATH": home + "/bin:/usr/bin:/bin", "SPILLOVER_REAL_CLAUDE": claude, "ANTHROPIC_BASE_URL": "http://127.0.0.1:%d" % api.server_port,
        "ANTHROPIC_API_KEY": "test", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "ORCA_AGENT_SESSION_ID": "s"}
 act = {"command": build + "/spillover", "args": ["mcp-server", "--act", "--bot", "Ops Bot"]}
 

@@ -17,6 +17,7 @@ final class FolderModelsTests: XCTestCase {
         try delegates.setTier(.quick, models: ["day-a", "day-b"], night: ["night-a", "night-b"], claude: .haiku)
         try delegates.setKey("selfhosted", key: "provider-secret")
         let runner = FakeRunner()
+        if answering { runner.gateway(in: delegates.folder.path) }
         runner.handler = { exe, _ in CommandResult(status: exe.hasSuffix("curl") && answering ? 0 : 7) }
         return (box, runner)
     }

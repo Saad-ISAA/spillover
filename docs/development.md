@@ -128,6 +128,11 @@ sleep 6; DISPLAY=:99 import -window root /tmp/usage-dark.png
 
 - New behaviour goes into the core's existing owner for that concern (see the table in
   architecture.md). If none fits, add a new owner and a test that keeps it the only one.
+- Tests never reach the machine's own gateway. In a test run the real command runner refuses
+  `systemctl`, `launchctl`, `lsof`, the `kill` commands and the gateway's port, and Spillover signals
+  only processes the test started (`TestRunGuard`). Use `FakeRunner`: it is also the process table,
+  the port and the signals. A script or test that starts a built `spillover` sets
+  `SPILLOVER_TEST_RUN=1` for it.
 - No third-party dependencies without discussion.
 - Never read secret Keychain data, never log arguments, never write outside `~/.spillover`
   except through the installers (which back up and can undo).

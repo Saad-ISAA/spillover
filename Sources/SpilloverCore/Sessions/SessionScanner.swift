@@ -161,6 +161,26 @@ public struct SessionScanner {
             orca: Orca.chat(environment: parsed.env, ancestors: ancestors(of: pid)))
     }
 
+    /// Who runs `pid`, since when, and its arguments. Nil when there is no such process.
+    static func facts(of pid: Int32) -> ProcessFacts? {
+        guard pid > 0 else { return nil }
+        #if os(Linux)
+        var st = stat()
+        guard stat("/proc/\(pid)", &st) == 0, let start = procText("/proc/\(pid)/stat").flatMap(procStart(stat:)) else { return nil }
+        let argv = procFile("/proc/\(pid)/cmdline").map { parseProcFiles(cmdline: [UInt8]($0), environ: []).argv } ?? []
+        return ProcessFacts(start: start, uid: st.st_uid, argv: argv.isEmpty ? nil : argv)
+        #else
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let began = info.kp_proc.p_un.__p_starttime
+        let argv = procArgs(pid).map { parseProcArgs($0).argv } ?? []
+        return ProcessFacts(
+            start: "\(began.tv_sec).\(began.tv_usec)", uid: info.kp_eproc.e_ucred.cr_uid, argv: argv.isEmpty ? nil : argv)
+        #endif
+    }
+
     /// A running process's arguments, without its own name. Nil when they can't be read.
     static func arguments(of pid: Int32) -> [String]? {
         #if os(Linux)
@@ -184,6 +204,17 @@ public struct SessionScanner {
             current = parent
         }
         return nil
+    }
+
+    /// `pid` was started by `ancestor`, directly or through others that still run.
+    static func descends(_ pid: Int32, from ancestor: Int32) -> Bool {
+        var seen: Set<Int32> = [pid]
+        var current = pid
+        while let parent = parentInfo(current)?.ppid, parent > 1, seen.insert(parent).inserted {
+            if parent == ancestor { return true }
+            current = parent
+        }
+        return false
     }
 
     /// The processes above `pid`, nearest first, up to `limit` of them (init and launchd are not
