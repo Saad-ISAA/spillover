@@ -27,6 +27,7 @@ second implementation appears.
 | Canonical paths | `Routing/PathNormalizer.swift` | used by every comparison |
 | Which folder a route covers | `Routing/RouteTable.swift` | `testOnlyRouteTableMatchesFolders` |
 | What a folder's chats run on | `Routing/FolderModels.swift` (`folder-models.json`), applied only by `LaunchPlanner` | `FolderModelsTests` |
+| What the ops bot's chats can use | `McpServer/OpsLimit.swift`, applied by `LaunchPlanner`, checked by `mcp-server --act` | `OpsLimitTests`, `scripts/ops-limit-check.py` (real Claude Code) |
 | Which account a folder gets | `Routing/Resolver.swift` | the launcher, CLI and app all call it |
 | Owner-only files and atomic writes | `Security/SafeFS.swift` | permission tests |
 | Scrubbing text before logs | `Security/Redaction.swift` | `RedactionTests` |

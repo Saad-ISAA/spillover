@@ -22,6 +22,9 @@
   and is asked about first. It covers the folders below it, shows in `spillover status` and
   `where_am_i`, and is off until you set it. Naming an ops bot sets its folder to Claude Haiku
   unless that folder has a model of its own.
+- The ops bot can use only Spillover's own tools: no shell, files, web, subagents, browser,
+  other MCP servers or anything else Claude offers. `spillover mcp-server --act` serves only
+  chats with this limit.
 - A folder's choice of MCP servers holds however the folder is named: through a link, and before it
   exists. On a Mac this failed for folders under `/tmp`, `/var` and `/etc`. Two choices that turn
   out to be for one folder become one, and a server either of them turned off stays off. A moved

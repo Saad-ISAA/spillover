@@ -152,7 +152,17 @@ public struct LaunchPlanner {
         // given. One `--opt=value` token at the end (before a `--`), so it can neither take nor
         // give up a neighbouring argument.
         var extraArgs: [String] = []
-        if Self.isChat(claudeArgs, mode: request.mode), !claudeArgs.contains("--strict-mcp-config") {
+        // The ops bot's chats get Spillover's own tools alone, whatever else is on here (`OpsLimit`).
+        let opsBot = !bypass && Self.isChat(claudeArgs, mode: request.mode) && OpsLimit.applies(to: request.cwd, env: env)
+        if opsBot {
+            guard let limit = OpsLimit.arguments(for: claudeArgs) else {
+                log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: "refused:ops-bot-tools")
+                return .refuse("spillover: this is the ops bot's folder, where a chat has only Spillover's tools. Start it without --tools.")
+            }
+            extraArgs += limit
+            outcome += "+ops-limit" + (OpsLimit.leavesOutSettings(claudeArgs) ? "+settings-file-left-out" : "")
+        }
+        if !opsBot, Self.isChat(claudeArgs, mode: request.mode), !claudeArgs.contains("--strict-mcp-config") {
             // Shared plugins are turned on as they are in the account they come from.
             if ProfileSharing(env: env).syncPluginSwitches(for: target) { outcome += "+plugins" }
             if let mcp = ProfileSharing(env: env).sharedMcpConfig(for: target) {

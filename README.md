@@ -182,7 +182,11 @@ spillover mcp-server call limit_forecast   # run one read tool in the terminal
 spillover mcp-server ops-bot "Ops Bot"  # prints the exact `orca bot tools add …` line to run
 ```
 
-Before it starts, the server checks three things: the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, which its server checks, not from the folder or anything in a config. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
+Before it starts, the server checks four things: the chat has the limit described below, the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, which its server checks, not from the folder or anything in a config. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
+
+**The ops bot can use only Spillover's tools.** Every chat that starts in its folder, resumed and moved ones too, has the tools of its own act server and nothing else: no shell, files, web, subagents, browser, memory, other MCP servers or anything else Claude offers, whatever the account, a plugin or Orca adds, and also with permissions skipped. Calls to anything else are refused. The act server serves only chats that run with this limit, so after naming the ops bot, or updating from a version without the limit, restart its open chats. A chat started with `SPILLOVER_BYPASS=1` is not limited and gets no act tools.
+
+The ops bot answers in its own chat. It can't reply to other agents, update its items in Orca or write its memory, since those need a shell or files. Instructions in its folder and account (`CLAUDE.md`) are still read, hooks of the account and its plugins still run, and commands you type, such as `/compact`, still work. The limit needs the act server to be named `spillover-ops`, as in the line above, and a chat there can't be started with `--tools`.
 
 Setting the ops bot also sets its folder to Claude Haiku, on the folder's own account, unless that folder already has a [model](#a-folders-model) of its own. Change it like any folder's. `ops-bot --clear` takes back the Haiku setting only if it is still the one the ops bot brought.
 

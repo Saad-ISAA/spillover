@@ -44,7 +44,8 @@ extension Commands {
             let orca = Orca(env: env)
             if let refusal = ActGuard.check(
                 bot: args.option("bot"), setting: OpsBot(env: env).current(),
-                callerKey: { try orca.botKey(named: nil) }, keyOfBot: { try orca.botKey(named: $0) })
+                callerKey: { try orca.botKey(named: nil) }, keyOfBot: { try orca.botKey(named: $0) },
+                limit: { OpsLimit.problem(env: env) })
             {
                 Out.err("spillover mcp-server: \(refusal.localizedDescription)\n")
                 exit(78)
@@ -113,7 +114,7 @@ extension Commands {
             throw CLIError.failed("The bot's folder \(folder.path) is not there yet. Start one chat with the bot, then run this again.")
         }
         let (setting, model) = try ops.set(name: name, key: key, folder: folder.path)
-        Out.line("Ops bot: \(setting.name).")
+        Out.line("Ops bot: \(setting.name). Its chats can use only Spillover's tools. Restart the ones already open: the act server refuses them until then.")
         switch model {
         case .set:
             Out.line("Its folder had no model set, so its new chats run on \(OpsBot.model.title), on the account the folder uses. " + FolderModels.runningChats)

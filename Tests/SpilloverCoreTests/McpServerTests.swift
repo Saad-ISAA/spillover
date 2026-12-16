@@ -636,24 +636,24 @@ final class McpServerTests: XCTestCase {
         let named = { (_: String) throws -> String in "folder:ops" }
         struct NoChat: Error, LocalizedError { var errorDescription: String? { "Name the bot with --bot, or run this from the bot's chat." } }
 
-        XCTAssertNil(ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: named))
-        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: nil, callerKey: ops, keyOfBot: named), .noOpsBot)
-        XCTAssertEqual(ActGuard.check(bot: nil, setting: setting, callerKey: ops, keyOfBot: named), .noBotGiven)
+        XCTAssertNil(ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }))
+        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: nil, callerKey: ops, keyOfBot: named, limit: { nil }), .noOpsBot)
+        XCTAssertEqual(ActGuard.check(bot: nil, setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }), .noBotGiven)
         XCTAssertEqual(
-            ActGuard.check(bot: "Helper", setting: setting, callerKey: ops, keyOfBot: named), .notTheOpsBot(given: "Helper", opsBot: "Ops"))
+            ActGuard.check(bot: "Helper", setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }), .notTheOpsBot(given: "Helper", opsBot: "Ops"))
         // A config copied into another bot's tools, naming the ops bot: Orca says the chat is that other bot's.
-        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:helper" }, keyOfBot: named), .otherBot)
+        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:helper" }, keyOfBot: named, limit: { nil }), .otherBot)
         // Run outside any bot's chat (a terminal, a script): Orca cannot name a bot.
-        guard case .orcaCannotConfirm(let why)? = ActGuard.check(bot: "Ops", setting: setting, callerKey: { throw NoChat() }, keyOfBot: named)
+        guard case .orcaCannotConfirm(let why)? = ActGuard.check(bot: "Ops", setting: setting, callerKey: { throw NoChat() }, keyOfBot: named, limit: { nil })
         else { return XCTFail() }
         XCTAssertTrue(why.contains("run this from the bot"))
         // Orca not answering at all.
         XCTAssertEqual(
-            ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: { _ in throw Orca.Failure.notFound }),
+            ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: { _ in throw Orca.Failure.notFound }, limit: { nil }),
             .orcaCannotConfirm(ActGuard.reason(Orca.Failure.notFound)))
         // A new bot given the old one's name is not the ops bot that was set.
         XCTAssertEqual(
-            ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:new" }, keyOfBot: { _ in "folder:new" }), .opsBotChanged)
+            ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:new" }, keyOfBot: { _ in "folder:new" }, limit: { nil }), .opsBotChanged)
     }
 
     /// Fake `orca-ide`: `bot tools --json` answers for the calling chat only when it carries a
@@ -717,7 +717,7 @@ final class McpServerTests: XCTestCase {
             let orca = Orca(env: home.env)
             return ActGuard.check(
                 bot: bot, setting: OpsBot(env: home.env).current(), callerKey: { try orca.botKey(named: nil) },
-                keyOfBot: { try orca.botKey(named: $0) })
+                keyOfBot: { try orca.botKey(named: $0) }, limit: { nil })
         }
         // The ops bot's own chat.
         let ops = try orcaBox(session: "s1")

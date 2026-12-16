@@ -11,6 +11,7 @@ import Foundation
 ///    command answers for the calling chat from its session id and spawn token, checked by
 ///    Orca's server (not from the folder or anything a copied config carries), and its key
 ///    must equal the key Orca gives for the named bot, and the key saved when it was set.
+/// 4. the chat runs with the ops bot's limit, which the launcher gives it (`OpsLimit`).
 /// A config copied into another bot's tools runs in that bot's chat, so Orca names that bot
 /// and the server refuses. Run outside any bot's chat, Orca names no bot and it refuses.
 public struct OpsBot {
@@ -102,7 +103,7 @@ public struct OpsBot {
 
     /// The exact line the owner runs to give the ops bot the act server.
     public static func addCommand(spillover: String, bot: String) -> String {
-        "orca bot tools add \(shellQuote("\(spillover) mcp-server --act --bot \(shellQuote(bot))")) --name spillover-ops --bot \(shellQuote(bot))"
+        "orca bot tools add \(shellQuote("\(spillover) mcp-server --act --bot \(shellQuote(bot))")) --name \(OpsLimit.server) --bot \(shellQuote(bot))"
     }
 
     public static func shellQuote(_ s: String) -> String {
@@ -139,6 +140,9 @@ public enum ActGuard {
         case orcaCannotConfirm(String)
         case otherBot
         case opsBotChanged
+        case noChat
+        case notLimited
+        case otherChatNotLimited(pid: Int32)
 
         public var errorDescription: String? {
             switch self {
@@ -154,6 +158,12 @@ public enum ActGuard {
                 return "Orca says another bot started this server, not the ops bot; act tools stay off. A copied config does not carry the ops bot's identity."
             case .opsBotChanged:
                 return "The bot with the ops bot's name is not the one set as ops bot (it was removed or recreated). The owner sets it again: spillover mcp-server ops-bot <bot name>"
+            case .noChat:
+                return "No Claude chat started this server, or Spillover can't see which, so act tools stay off. Start it from the ops bot's tools in Orca."
+            case .notLimited:
+                return "This chat was started without the ops bot's limit (only Spillover's tools), so act tools stay off. Restart the chat: Spillover's launcher sets the limit when a chat starts in the ops bot's folder."
+            case .otherChatNotLimited(let pid):
+                return "Another chat in the ops bot's folder (process \(pid)) runs without the ops bot's limit, so act tools stay off. Restart or close that chat, then restart this one."
             }
         }
     }
@@ -163,8 +173,10 @@ public enum ActGuard {
     ///   - setting: the ops bot as set.
     ///   - callerKey: asks Orca for the key of the bot whose chat started this process.
     ///   - keyOfBot: asks Orca for the key of a bot by name.
+    ///   - limit: why the chat's limit is not in place (`OpsLimit.problem`), asked last.
     public static func check(
-        bot: String?, setting: OpsBot.Setting?, callerKey: () throws -> String, keyOfBot: (String) throws -> String
+        bot: String?, setting: OpsBot.Setting?, callerKey: () throws -> String, keyOfBot: (String) throws -> String,
+        limit: () -> Refusal?
     ) -> Refusal? {
         guard let setting else { return .noOpsBot }
         guard let bot, !bot.isEmpty else { return .noBotGiven }
@@ -175,7 +187,7 @@ public enum ActGuard {
         do { named = try keyOfBot(setting.name) } catch { return .orcaCannotConfirm(reason(error)) }
         guard named == setting.key else { return .opsBotChanged }
         guard caller == named else { return .otherBot }
-        return nil
+        return limit()
     }
 
     static func reason(_ error: Error) -> String {

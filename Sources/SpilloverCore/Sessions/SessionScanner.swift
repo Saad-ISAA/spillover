@@ -161,6 +161,31 @@ public struct SessionScanner {
             orca: Orca.chat(environment: parsed.env, ancestors: ancestors(of: pid)))
     }
 
+    /// A running process's arguments, without its own name. Nil when they can't be read.
+    static func arguments(of pid: Int32) -> [String]? {
+        #if os(Linux)
+        guard let parsed = procFiles(pid) else { return nil }
+        #else
+        guard let args = procArgs(pid) else { return nil }
+        let parsed = parseProcArgs(args)
+        #endif
+        return Array(parsed.argv.dropFirst())
+    }
+
+    /// The Claude that started `pid`, directly or through a shell. When its arguments can't be read
+    /// it has none.
+    static func claudeAbove(_ pid: Int32) -> OpsLimit.Chat? {
+        var seen: Set<Int32> = [pid]
+        var current = pid
+        while let parent = parentInfo(current)?.ppid, parent > 1, seen.insert(parent).inserted {
+            if let path = executablePath(parent), isClaudeExecutable(path) {
+                return OpsLimit.Chat(pid: parent, args: arguments(of: parent) ?? [])
+            }
+            current = parent
+        }
+        return nil
+    }
+
     /// The processes above `pid`, nearest first, up to `limit` of them (init and launchd are not
     /// included).
     static func ancestors(of pid: Int32, limit: Int = 12) -> [ProcessAncestor] {
