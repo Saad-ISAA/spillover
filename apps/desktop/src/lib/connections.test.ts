@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatsByTab, connectArgs, connectResult, moveResult, reportSummary, settingNote } from "./connections";
+import { connectArgs, connectResult, movableChats, moveResult, reportSummary, settingNote } from "./connections";
 import type { ConnectionReport, ConnectionMoveRecord } from "./types";
 
 const out = (code: number, stdout: string, stderr = "") => ({ ok: code === 0, code, stdout, stderr });
@@ -14,9 +14,9 @@ const herdr: ConnectionReport = {
     id: "app", name: "app", folder: "/w/app",
     account: { profileId: "work", name: "work", source: "route", routeFolder: "/w/app" },
     chats: [
-      { id: "t1", title: "Docs", tab: "docs", kind: "claude", state: "idle", movable: true },
-      { id: "t2", title: "shell", tab: "shell", kind: "bash", state: "idle", movable: false },
-      { id: "t3", title: "Tests", tab: "docs", kind: "claude", state: "working", movable: false },
+      { id: "t1", title: "Docs", tab: "docs", kind: "claude", folder: "/w/app", state: "idle", movable: true },
+      { id: "t2", title: "shell", tab: "shell", kind: "bash", folder: "/w/app", state: "idle", movable: false },
+      { id: "t3", title: "Tests", tab: "docs", kind: "claude", folder: "/w/app", state: "working", movable: false },
     ],
   }],
   bots: [],
@@ -67,8 +67,12 @@ describe("moveResult", () => {
 });
 
 describe("listing", () => {
-  it("groups a space's chats by tab in Herdr's order", () => {
-    expect(chatsByTab(herdr.spaces[0]).map((g) => [g.tab, g.chats.map((c) => c.id)])).toEqual([["docs", ["t1", "t3"]], ["shell", ["t2"]]]);
+  it("offers only Herdr's Claude chats with a folder to move", () => {
+    expect(movableChats(herdr).map((m) => [m.space, m.chat.id])).toEqual([["app", "t1"], ["app", "t3"]]);
+    const noFolder = { ...herdr.spaces[0], chats: [{ ...herdr.spaces[0].chats[0], folder: undefined }] };
+    expect(movableChats({ ...herdr, spaces: [noFolder] })).toEqual([]);
+    expect(movableChats({ ...herdr, tool: "orca" })).toEqual([]);
+    expect(movableChats({ ...herdr, reachable: false })).toEqual([]);
   });
   it("says what was found and where it came from", () => {
     expect(settingNote(herdr.settings[0])).toBe("/Users/u/.local/bin/hc (found automatically)");

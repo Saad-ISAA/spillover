@@ -1,4 +1,4 @@
-import type { ConnectionMoveRecord, ConnectionReport, ConnectionSetting, ConnectionSpace, ConnectionChat, ConnectionTool } from "./types";
+import type { ConnectionMoveRecord, ConnectionReport, ConnectionSetting, ConnectionChat, ConnectionTool } from "./types";
 
 /** Exit codes of `spillover connect move`. */
 export const MOVE_EXIT_BUSY = 3;
@@ -78,16 +78,10 @@ export function settingNote(s: ConnectionSetting): string {
   return `${s.value} (${where})`;
 }
 
-/** A Herdr space's chats under their tabs, in the order Herdr lists them. */
-export function chatsByTab(space: ConnectionSpace): { tab: string; chats: ConnectionChat[] }[] {
-  const out: { tab: string; chats: ConnectionChat[] }[] = [];
-  for (const chat of space.chats) {
-    const tab = chat.tab ?? "";
-    let group = out.find((g) => g.tab === tab);
-    if (!group) out.push((group = { tab, chats: [] }));
-    group.chats.push(chat);
-  }
-  return out;
+/** Herdr's Claude chats with a known folder, which are the ones Orca can continue. */
+export function movableChats(r: ConnectionReport): { space: string; chat: ConnectionChat }[] {
+  if (r.tool !== "herdr" || !r.reachable) return [];
+  return r.spaces.flatMap((s) => s.chats.filter((c) => c.kind === "claude" && c.folder).map((chat) => ({ space: s.name, chat })));
 }
 
 /** One line for a report: reachable with what it holds, or why not. */

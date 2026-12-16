@@ -64,7 +64,7 @@ struct SetupView: View {
             if Herdr(env: model.env).isFound || Orca(env: model.env).isInstalled {
                 settingRow(
                     "Connections",
-                    "What Spillover uses to reach Herdr and Orca, found by itself unless you change it. Check reads what each holds (nothing is changed): Herdr's spaces and chats, Orca's workspaces, chats and bots, each folder with the account it uses. An idle Herdr chat can move into Orca, with the same conversation and folder; if any step fails it is put back."
+                    "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders."
                 ) {
                     ConnectionsSection()
                 }

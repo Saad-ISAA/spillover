@@ -61,7 +61,7 @@ public struct Orca: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .notFound: return "Orca's orca-ide command was not found."
+            case .notFound: return Orca.notFoundReason + "."
             case .noSuchChat: return "Orca has no open chat with that id."
             case .failed(let why): return "orca-ide: \(why)"
             }
@@ -140,6 +140,12 @@ public struct Orca: Sendable {
     public var paths: OrcaPaths { OrcaPaths(dataDir: dataDir, chosenProfile: settings.profile) }
 
     private var settings: ConnectionSettings.OrcaChoice { ConnectionSettingsStore(env: env).load().orca }
+
+    #if os(macOS)
+    static let notFoundReason = "Orca's command was not found (Orca.app in Applications, or orca-ide on the PATH)"
+    #else
+    static let notFoundReason = "Orca's orca-ide command was not found (PATH, Orca's cli/bin, the Orca server package)"
+    #endif
 
     /// `orca-ide` on the PATH, else in Orca's own `cli/bin` folder, else where the Orca server
     /// package puts it. On macOS also the app's own command, which is named `orca`.

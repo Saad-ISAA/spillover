@@ -183,7 +183,7 @@ public struct Connections {
         var report = ConnectionReport(tool: .orca, reachable: false, settings: settings, spaces: [], bots: [])
         guard cli != nil else {
             report.reason = chosen.cli.map { "\($0) is not an executable file" }
-                ?? Self.orcaNotFound
+                ?? Orca.notFoundReason
             return report
         }
         if chosen.profile != nil, profile?.source != "chosen" {
@@ -208,12 +208,6 @@ public struct Connections {
         }
         return report
     }
-
-    #if os(macOS)
-    static let orcaNotFound = "Orca's command was not found (Orca.app in Applications, or orca-ide on the PATH)"
-    #else
-    static let orcaNotFound = "Orca's orca-ide command was not found (PATH, Orca's cli/bin, the Orca server package)"
-    #endif
 
     private func setting(_ key: String, _ label: String, chosen: String?, found: String?) -> ConnectionReport.Setting {
         ConnectionReport.Setting(

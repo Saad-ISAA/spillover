@@ -261,7 +261,7 @@ public struct ChatToOrca {
     public func move(terminal address: String, force: Bool) async throws -> ConnectionMoveRecord {
         store.settle(now: hooks.now())
         // Checks first: nothing is touched until every one passes.
-        guard orca.isFound else { throw Failure.refused("Orca's orca-ide command was not found.") }
+        guard orca.isFound else { throw Failure.refused(Orca.notFoundReason + ".") }
         guard orca.serves() else { throw Failure.refused("Orca's runtime is not reachable: start Orca first.") }
         let shim = env.paths.shimsDir.appendingPathComponent("claude").path
         guard FileManager.default.isExecutableFile(atPath: shim) else { throw Failure.refused(Herdr.Failure.launcherMissing.localizedDescription) }

@@ -1,9 +1,9 @@
 import SpilloverCore
 import SwiftUI
 
-/// Setup's Connections: what Spillover uses to reach Herdr and Orca (found by itself, or chosen
-/// here), a read-only check of each, and what each holds, each folder with its account. A Herdr
-/// chat can be moved into Orca from here. Everything goes through `Connections` and `ChatToOrca`.
+/// Setup's Connections: whether Spillover reaches Herdr and Orca, on one line each. Where it looks
+/// shows only when that fails or is being changed. A Herdr chat can be moved into Orca from here;
+/// folders and their accounts are in Folders. Everything goes through `Connections` and `ChatToOrca`.
 struct ConnectionsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -70,23 +70,20 @@ private struct ConnectionToolRow: View {
                     Spacer()
                     Button("Save and check") { save() }.disabled(busy)
                 }
-            } else if let report {
+            } else if let report, !report.reachable {
                 ForEach(report.settings, id: \.key) { s in
                     Text("\(s.label): \(s.value ?? (s.key == "socket" ? "default" : "not found")) (\(s.source))")
                         .font(TypeScale.meta).foregroundStyle(Ink.faint)
                 }
             }
-            if let report, report.reachable {
-                ForEach(report.spaces, id: \.id) { space in
-                    spaceView(space)
-                }
-                if !report.bots.isEmpty {
-                    Text("Bots").font(TypeScale.meta).foregroundStyle(Ink.muted)
-                    ForEach(report.bots, id: \.id) { bot in
-                        Text("\(bot.name) · \(bot.agent)\(bot.paused ? " · paused" : "") · \(bot.chats) chat\(bot.chats == 1 ? "" : "s")\(bot.purpose.map { " · \($0)" } ?? "")")
-                            .font(TypeScale.meta).foregroundStyle(Ink.faint)
+            if !movable.isEmpty {
+                DisclosureGroup("Move a chat to Orca (\(movable.count))") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(movable, id: \.chat.id) { item in chatRow(item.chat, in: item.space) }
                     }
+                    .padding(.top, 4)
                 }
+                .font(TypeScale.meta).foregroundStyle(Ink.muted)
             }
         }
         .alert(
@@ -102,39 +99,23 @@ private struct ConnectionToolRow: View {
         .task { check() }
     }
 
-    @ViewBuilder
-    private func spaceView(_ space: ConnectionReport.Space) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(space.name).font(TypeScale.body).foregroundStyle(Ink.text)
-                if let folder = space.folder { Text(folder).font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1) }
-                Spacer()
-                if let folder = space.folder {
-                    Menu(space.account?.name ?? "Choose an account") {
-                        ForEach(model.profiles.filter { !$0.isDefault }, id: \.id) { profile in
-                            Button(profile.displayName) { route(folder, to: profile.id) }
-                        }
-                        Divider()
-                        Button("Auto (most room)") { route(folder, to: Profile.autoID) }
-                    }
-                    .menuStyle(.borderlessButton).fixedSize()
-                }
-            }
-            ForEach(Array(space.chats.enumerated()), id: \.offset) { _, chat in
-                HStack(spacing: 8) {
-                    Text(chat.title).font(TypeScale.meta).foregroundStyle(Ink.text)
-                    Text([chat.tab, chat.kind, chat.state].compactMap { $0 }.joined(separator: " · "))
-                        .font(TypeScale.meta).foregroundStyle(Ink.faint)
-                    Spacer()
-                    if tool == .herdr, chat.kind == "claude" {
-                        Button(moving == chat.id ? "Moving…" : "Move to Orca") { move(chat.id, force: false) }
-                            .disabled(moving != nil || chat.folder == nil)
-                    }
-                }
-                .padding(.leading, 10)
-            }
+    /// Herdr's Claude chats with a known folder, which are the ones Orca can continue.
+    private var movable: [(space: String, chat: ConnectionReport.Chat)] {
+        guard tool == .herdr, let report, report.reachable else { return [] }
+        return report.spaces.flatMap { space in
+            space.chats.filter { $0.kind == "claude" && $0.folder != nil }.map { (space.name, $0) }
         }
-        .padding(.leading, 14)
+    }
+
+    private func chatRow(_ chat: ConnectionReport.Chat, in space: String) -> some View {
+        HStack(spacing: 8) {
+            Text(chat.title).font(TypeScale.meta).foregroundStyle(Ink.text).lineLimit(1)
+            Text([space, chat.tab, chat.state].compactMap { $0 }.joined(separator: " · "))
+                .font(TypeScale.meta).foregroundStyle(Ink.faint).lineLimit(1)
+            Spacer()
+            Button(moving == chat.id ? "Moving…" : "Move to Orca") { move(chat.id, force: false) }
+                .disabled(moving != nil)
+        }
     }
 
     private func check() {
@@ -171,11 +152,6 @@ private struct ConnectionToolRow: View {
             }
             busy = false
         }
-    }
-
-    private func route(_ folder: String, to profileId: String) {
-        model.assign(folder: folder, to: profileId)
-        check()
     }
 
     private func move(_ terminal: String, force: Bool) {
