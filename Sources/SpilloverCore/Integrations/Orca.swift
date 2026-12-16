@@ -419,11 +419,28 @@ public struct Orca: Sendable {
         }
         let result = runner.run(cli, args, env: environment, timeout: timeout)
         guard result.succeeded else {
-            let why = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure.failed(result.timedOut ? "timed out" : Redaction.scrub(why.isEmpty ? "exit \(result.status)" : String(why.prefix(300))))
+            throw Failure.failed(result.timedOut ? "timed out" : Self.why(stdout: result.stdout, stderr: result.stderr) ?? "exit \(result.status)")
         }
         return result.stdout
     }
+
+    /// Why a command failed, in Orca's own words: the message of its JSON answer
+    /// (`{"ok": false, "error": {"message": …}}`), else what it printed. Nil when it printed
+    /// nothing. The JSON itself is never shown.
+    static func why(stdout: String, stderr: String) -> String? {
+        for text in [stdout, stderr] {
+            guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+                let answer = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
+            else { continue }
+            let message = (answer["error"] as? [String: Any])?["message"] as? String ?? answer["error"] as? String ?? ""
+            return message.isEmpty ? noReason : Redaction.scrub(String(message.prefix(300)))
+        }
+        let why = (stderr.isEmpty ? stdout : stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+        if why.hasPrefix("{") { return noReason }
+        return why.isEmpty ? nil : Redaction.scrub(String(why.prefix(300)))
+    }
+
+    private static let noReason = "Orca gave no reason"
 }
 
 /// Files in Orca's data folder.

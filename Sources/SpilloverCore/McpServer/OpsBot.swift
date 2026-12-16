@@ -135,6 +135,6 @@ public enum ActGuard {
 
     static func reason(_ error: Error) -> String {
         let text = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-        return McpServer.printable(Redaction.scrub(text))
+        return McpServer.printable(Redaction.scrub(text), limit: 320)
     }
 }

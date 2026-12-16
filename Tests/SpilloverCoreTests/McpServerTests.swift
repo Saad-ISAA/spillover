@@ -130,6 +130,72 @@ final class McpServerTests: XCTestCase {
 
     // MARK: Read tools
 
+    /// The folder a chat's tools answer for, when its environment says `PWD` is `pwd`.
+    private func callerFolder(pwd: String?) throws -> String {
+        let box = try Sandbox(processEnv: pwd.map { ["PWD": $0] } ?? [:])
+        return SpilloverMcpTools(env: box.env, mode: .readOnly, botNames: { [] }).callerFolder
+    }
+
+    func testTheCallersFolderIsTheRealWorkingFolderWhateverPWDSays() throws {
+        let box = try Sandbox()
+        let real = FileManager.default.currentDirectoryPath
+        XCTAssertEqual(try callerFolder(pwd: box.home.path), real, "another folder that exists")
+        XCTAssertEqual(try callerFolder(pwd: box.home.path + "/gone"), real, "a folder that does not exist")
+        for pwd in [nil, "", ".", "code/app"] { XCTAssertEqual(try callerFolder(pwd: pwd), real, pwd ?? "no PWD") }
+        // A link to the working folder is that folder under the name the user knows it by.
+        let link = box.home.appendingPathComponent("link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        XCTAssertEqual(try callerFolder(pwd: link), link)
+    }
+
+    /// The built `spillover`, next to the test bundle.
+    private var builtSpillover: URL {
+        #if os(macOS)
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        #else
+        let products = Bundle.main.bundleURL
+        #endif
+        return products.appendingPathComponent("spillover")
+    }
+
+    /// Orca starts a bot's chat in the bot's folder but leaves PWD at its own server folder, and
+    /// the chat's MCP servers get both.
+    func testTheServerStartedWithAnotherFoldersPWDAnswersForItsWorkingFolder() throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let work = try service.profiles.create(displayName: "Work")
+        let bot = try box.mkdir("bots/helper")
+        let host = try box.mkdir("host/server")
+        try service.assign(folder: bot.path, to: work.id)
+        let link = box.home.appendingPathComponent("helper-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: bot)
+
+        for (pwd, expected) in [(host.path, bot.path), (link.path, link.path)] {
+            let child = Process()
+            // `env` sets PWD last, so nothing on the way can correct it.
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            child.arguments = ["-i", "HOME=\(box.home.path)", "PATH=/usr/bin:/bin", "PWD=\(pwd)", builtSpillover.path, "mcp-server"]
+            child.currentDirectoryURL = bot
+            let input = Pipe(), output = Pipe()
+            child.standardInput = input
+            child.standardOutput = output
+            try child.run()
+            let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"where_am_i","arguments":{}}}"#
+            try input.fileHandleForWriting.write(contentsOf: Data((request + "\n").utf8))
+            try input.fileHandleForWriting.close()
+            let answer = output.fileHandleForReading.readDataToEndOfFile()
+            child.waitUntilExit()
+
+            let reply = try XCTUnwrap(try JSONSerialization.jsonObject(with: answer) as? [String: Any])
+            let content = (reply["result"] as? [String: Any])?["content"] as? [[String: Any]]
+            let text = try XCTUnwrap(content?.first?["text"] as? String, "\(reply)")
+            let here = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], text)
+            XCTAssertEqual(here["folder"] as? String, expected)
+            XCTAssertEqual(here["kind"] as? String, "routed")
+            XCTAssertEqual((here["account"] as? [String: Any])?["name"] as? String, "Work")
+        }
+    }
+
     func testAccountIdsAreHiddenUnderAKeyOfThisInstall() throws {
         let box = try Sandbox()
         let profiles = [Profile.builtInDefault()]
@@ -263,6 +329,8 @@ final class McpServerTests: XCTestCase {
         XCTAssertFalse(text.contains("11111111-2222"))
         let events = try XCTUnwrap(all["events"] as? [[String: Any]])
         XCTAssertEqual(events.map { $0["kind"] as? String }, ["moveToOrca", "capRefused", "move"])
+        XCTAssertEqual(events[0]["from"] as? String, "herdr", "an app, not an account")
+        XCTAssertEqual(events[0]["to"] as? String, "orca")
         XCTAssertEqual(events[2]["from"] as? String, "default")
         let ids = Insights.AccountIds(profiles: [], key: try Insights.AccountIds.key(home: box.env.home))
         XCTAssertEqual(events[2]["to"] as? String, ids.shown("work"))
@@ -342,6 +410,147 @@ final class McpServerTests: XCTestCase {
         // An account that does not exist: the tool reports the core's refusal.
         let reply = try await call(server, "tools/call", ["name": "set_folder_account", "arguments": ["folder": folder, "account": "ghost"]])
         XCTAssertEqual((reply["result"] as? [String: Any])?["isError"] as? Bool, true)
+    }
+
+    func testClearingAFoldersAccountSaysWhatItsChatsFollowNow() async throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let work = try service.profiles.create(displayName: "Work"), play = try service.profiles.create(displayName: "Play")
+        let parent = try box.mkdir("code").path, child = try box.mkdir("code/app").path, alone = try box.mkdir("alone").path
+        let ids = Insights.AccountIds(profiles: try service.allProfiles(), key: try Insights.AccountIds.key(home: box.env.home))
+        let server = tools(box, .act)
+        func set(_ folder: String, _ account: String) async throws -> (summary: String, undo: String?, detail: [String: String]) {
+            let (json, text) = try await tool(server, "set_folder_account", ["folder": folder, "account": account])
+            XCTAssertFalse(text.contains(ids.shown("none")) || text.contains("acct-\(ids.shown("auto"))"), text)
+            return (json["summary"] as? String ?? "", json["undo"] as? String, json["detail"] as? [String: String] ?? [:])
+        }
+        /// Runs an undo line as the call it names.
+        func run(undo: String?) async throws {
+            let account = try XCTUnwrap(undo?.components(separatedBy: " account=").last)
+            let folder = try XCTUnwrap(undo?.components(separatedBy: " account=").first?.components(separatedBy: " folder=").last)
+            _ = try await tool(server, "set_folder_account", ["folder": folder, "account": account])
+        }
+        func route(_ folder: String) throws -> String? { try service.routes.routes().first { $0.folder == folder }?.profileId }
+
+        // It follows its parent folder.
+        _ = try await set(parent, play.id)
+        _ = try await set(child, work.id)
+        let cleared = try await set(child, "none")
+        XCTAssertEqual(cleared.summary, "\(child) has no account of its own now (it had \(ids.shown(work.id))). New chats there follow \(parent): \(ids.shown(play.id)).")
+        XCTAssertEqual(cleared.detail, ["before": ids.shown(work.id), "after": "none"])
+        try await run(undo: cleared.undo)
+        XCTAssertEqual(try route(child), work.id)
+
+        // No parent has one: the default account. Auto is named as it is, before and after.
+        let auto = try await set(alone, "auto")
+        XCTAssertEqual(auto.summary, "\(alone): none → auto. Spillover picks the account for new chats there.")
+        XCTAssertEqual(auto.detail, ["before": "none", "after": "auto"])
+        let gone = try await set(alone, "none")
+        XCTAssertEqual(gone.summary, "\(alone) has no account of its own now (it had auto). New chats there use the default account.")
+        XCTAssertEqual(gone.detail, ["before": "auto", "after": "none"])
+        XCTAssertEqual(gone.undo, "set_folder_account folder=\(alone) account=auto")
+        try await run(undo: gone.undo)
+        XCTAssertEqual(try route(alone), Profile.autoID)
+        let fixed = try await set(alone, work.id)
+        XCTAssertEqual(fixed.summary, "\(alone): auto → \(ids.shown(work.id)). New chats there start on it.")
+        try await run(undo: fixed.undo)
+        XCTAssertEqual(try route(alone), Profile.autoID)
+        let same = try await set(alone, "auto")
+        XCTAssertEqual(same.summary, "\(alone) already uses auto.")
+
+        // The old account was removed since: no call can bring it back, so none is offered.
+        try box.write(".spillover/routes.json", box.read(box.env.paths.routesFile).replacingOccurrences(of: "\"auto\"", with: "\"removed-account\""), mode: 0o600)
+        let orphan = try await set(alone, "none")
+        XCTAssertNil(orphan.undo)
+        XCTAssertFalse(orphan.summary.contains("removed-account"))
+    }
+
+    // MARK: No raw ids or emails in any answer
+
+    /// Every tool, called where its answer or error has an account in it. A tool added without a
+    /// call here fails the test.
+    func testNoAnswerShowsARawAccountIdOrEmail() async throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let jane = try service.profiles.create(displayName: "jane.doe@example.com")
+        let broken = try service.profiles.create(displayName: "sam.poe@example.com")
+        let a = try box.mkdir("a").path, b = try box.mkdir("b").path, c = try box.mkdir("c").path
+        try service.assign(folder: a, to: jane.id)
+        try service.assign(folder: b, to: broken.id)
+        try service.assign(folder: c, to: jane.id)
+        // b's account lost its folder; c's account was removed.
+        try FileManager.default.removeItem(atPath: try XCTUnwrap(broken.configDir))
+        let routes = box.read(box.env.paths.routesFile)
+        let at = try XCTUnwrap(routes.range(of: jane.id, options: .backwards))
+        try box.write(".spillover/routes.json", routes.replacingCharacters(in: at, with: "kim-roe-example-com"), mode: 0o600)
+        try UsageStore(env: box.env).save(snapshot(jane.id, five: 40, seven: 75))
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        try box.write(".spillover/logs/launch.log", "\(stamp) mode=shellShim profile=\(jane.id) result=routed+handoff:kim-roe-example-com cwd=\(a)\n", mode: 0o600)
+        let log = #"{"type":"assistant","timestamp":"\#(stamp)","cwd":"\#(a)","message":{"id":"m1","model":"m","usage":{"input_tokens":1,"output_tokens":2}}}"# + "\n"
+        let janes = try XCTUnwrap(jane.configDir)
+        try FileManager.default.createDirectory(atPath: janes + "/projects/p", withIntermediateDirectories: true)
+        try log.write(toFile: janes + "/projects/p/c.jsonl", atomically: true, encoding: .utf8)
+        _ = try McpLogins(env: box.env).add(name: "alpha", url: "https://a.example.com/mcp", token: "t")
+        let key = try Insights.AccountIds.key(home: box.env.home)
+        let shownJane = Insights.AccountIds(profiles: [], key: key).shown(jane.id)
+
+        let calls: [(String, [String: Any])] = [
+            ("where_am_i", ["folder": a]), ("where_am_i", ["folder": b]), ("where_am_i", ["folder": c]),
+            ("usage", [:]), ("limit_forecast", [:]), ("moves_timeline", [:]), ("delegate_spend", [:]),
+            ("move_chat", ["pid": 999_999]), ("move_chat_to_orca", ["terminal": "t1"]),
+            ("set_folder_account", ["folder": b, "account": "none"]), ("set_folder_account", ["folder": c, "account": "kim-roe-example-com"]),
+            ("set_folder_account", ["folder": c, "account": shownJane]), ("set_folder_account", ["folder": c, "account": "auto"]),
+            ("pause_delegates", ["action": "pause"]), ("switch_mcp_server", ["name": "alpha", "on": false, "folder": a]),
+        ]
+        let server = tools(box, .act, bots: [])
+        XCTAssertEqual(Set(calls.map(\.0)), Set(server.toolNames), "every tool is called")
+        var all = ""
+        for (name, arguments) in calls {
+            let reply = try await call(server, "tools/call", ["name": name, "arguments": arguments])
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]), as: UTF8.self)
+            for raw in [jane.id, broken.id, "kim-roe-example-com", "jane.doe@", "sam.poe@"] {
+                XCTAssertFalse(text.contains(raw), "\(name) \(arguments) shows \(raw): \(text)")
+            }
+            all += text
+        }
+        // The accounts were there to be shown.
+        XCTAssertTrue(all.contains(shownJane) && all.contains("j***@example.com"))
+        XCTAssertTrue(all.contains("no longer exists") && all.contains("directory is missing"))
+    }
+
+    func testAnUnreadableAccountListDoesNotStopAToolThatNeedsNone() async throws {
+        let box = try Sandbox()
+        try box.write(".spillover/profiles.json", "{damaged", mode: 0o600)
+        XCTAssertThrowsError(try AppService(env: box.env).allProfiles())
+        let (paused, _) = try await tool(tools(box, .act), "pause_delegates", ["action": "pause"])
+        XCTAssertEqual(paused["changed"] as? Bool, true)
+    }
+
+    /// The answers of moves that went through (which no test can start), shaped by the same step
+    /// every answer passes.
+    func testAMovesAnswerHidesItsAccountAndTheCLIsDoesNot() throws {
+        let box = try Sandbox()
+        let jane = try AppService(env: box.env).profiles.create(displayName: "jane.doe@example.com")
+        let tools = SpilloverMcpTools(env: box.env, mode: .act, callerFolder: box.home.path, botNames: { [] })
+        let shown = try tools.accountIds().shown(jane.id)
+
+        let report = FrontEndCommands.MoveReport(
+            outcome: "resumed", notice: "success", message: "The chat continues on jane.doe@example.com.", conversationId: "c1",
+            folder: "/p/jane-doe-example-com", targetProfileId: jane.id)
+        let moved = McpServer.text(try tools.accountIds().hiding(SpilloverMcpTools.MoveResult(report: report, undo: nil)))
+        XCTAssertTrue(moved.contains("\"targetProfileId\":\"\(shown)\""), moved)
+        XCTAssertTrue(moved.contains("continues on j***@example.com."), moved)
+        XCTAssertTrue(moved.contains("\"folder\":\"/p/jane-doe-example-com\""), "a folder stays usable: \(moved)")
+        XCTAssertTrue(try McpServer.encodeJSON(report).contains(jane.id), "the apps read the CLI's answer")
+
+        let record = ConnectionMoveRecord(
+            id: "r1", conversationId: "c1", folder: "/p", herdrTerminal: "t1", herdrSocket: nil, space: nil, tab: nil, title: "t",
+            claudeOptions: [], herdrSnapshot: nil, account: jane.id, orcaWorkspace: nil, orcaTerminal: nil, forced: false, status: .moved,
+            reason: nil, warning: "Profile '\(jane.id)' directory is missing: \(try XCTUnwrap(jane.configDir))", startedAt: Date(), finishedAt: nil)
+        let result = SpilloverMcpTools.OrcaMoveResult(exitCode: 0, result: try ConnectCommand.encode(record), undo: nil)
+        let toOrca = McpServer.text(try tools.accountIds().hiding(result))
+        XCTAssertFalse(toOrca.contains("jane-doe"), toOrca)
+        XCTAssertTrue(toOrca.contains(shown))
     }
 
     func testPauseDelegatesStopsRunsAndResumes() async throws {
@@ -526,7 +735,8 @@ final class McpServerTests: XCTestCase {
         // Run from a terminal, outside any bot's chat.
         let outside = try orcaBox(session: nil)
         _ = try OpsBot(env: outside.env).set(name: "Ops", key: "folder:ops", folder: nil)
-        guard case .orcaCannotConfirm? = refusal(outside, bot: "Ops") else { return XCTFail() }
+        guard case .orcaCannotConfirm(let why)? = refusal(outside, bot: "Ops") else { return XCTFail() }
+        XCTAssertEqual(why, "orca-ide: Name the bot with --bot, or run this from the bot’s chat.")
         // No token value ever shows in a refusal.
         for r in [refusal(copied, bot: "Ops"), refusal(outside, bot: "Ops")] {
             XCTAssertFalse((r?.localizedDescription ?? "").contains("secret"))
@@ -534,6 +744,24 @@ final class McpServerTests: XCTestCase {
         XCTAssertEqual(
             OpsBot.addCommand(spillover: "/opt/sp/spillover", bot: "Ops Bot"),
             #"orca bot tools add '/opt/sp/spillover mcp-server --act --bot '\''Ops Bot'\''' --name spillover-ops --bot 'Ops Bot'"#)
+    }
+
+    func testOrcasErrorsAreShownInItsOwnWords() {
+        let long = String(repeating: "word ", count: 30) + "end."
+        let pretty = "{\n  \"id\": \"1\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"x\",\n    \"message\": \"\(long)\"\n  }\n}\n"
+        XCTAssertEqual(Orca.why(stdout: pretty, stderr: ""), long)
+        XCTAssertEqual(ActGuard.reason(Orca.Failure.failed(long)), "orca-ide: " + long, "not cut off")
+        XCTAssertEqual(Orca.why(stdout: pretty, stderr: "a warning\n"), long)
+        XCTAssertEqual(Orca.why(stdout: "", stderr: "note\n" + pretty), long)
+        XCTAssertEqual(Orca.why(stdout: #"{"ok":false,"error":"no such bot"}"#, stderr: ""), "no such bot")
+        // JSON without a message, or cut off, is never shown.
+        for json in [#"{"ok":false}"#, #"{"ok":false,"error":{"code":"x"}}"#, #"{ "id": "1", "ok"#] {
+            XCTAssertEqual(Orca.why(stdout: json, stderr: ""), "Orca gave no reason")
+        }
+        XCTAssertEqual(Orca.why(stdout: "", stderr: "connection refused\n"), "connection refused")
+        XCTAssertNil(Orca.why(stdout: " ", stderr: ""))
+        let secret = "sk-ant-" + String(repeating: "a", count: 20)
+        XCTAssertEqual(Orca.why(stdout: #"{"error":{"message":"bad \#(secret)"}}"#, stderr: ""), "bad [redacted]")
     }
 
     // MARK: Installing the read-only server

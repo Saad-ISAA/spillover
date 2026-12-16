@@ -156,8 +156,8 @@ public final class McpServer {
     }
 
     /// A name from the caller, shortened and without control characters, for an error message.
-    static func printable(_ s: String) -> String {
-        String(String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }).prefix(80))
+    static func printable(_ s: String, limit: Int = 80) -> String {
+        String(String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }).prefix(limit))
     }
 }
 

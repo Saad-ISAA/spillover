@@ -25,17 +25,51 @@ public struct SpilloverMcpTools {
     ) {
         self.env = env
         self.mode = mode
-        self.callerFolder = callerFolder ?? env.processEnv["PWD"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-            ?? FileManager.default.currentDirectoryPath
+        self.callerFolder = callerFolder ?? Self.workingFolder(pwd: env.processEnv["PWD"])
         self.now = now
         self.botNames = botNames ?? { ((try? Orca(env: env).bots()) ?? []).map(\.name) }
+    }
+
+    /// This process's working folder. `pwd` only chooses how it is written (through a link, say):
+    /// whoever starts a chat can set the working folder and leave PWD at another one, as Orca does.
+    static func workingFolder(pwd: String?) -> String {
+        let real = FileManager.default.currentDirectoryPath
+        guard let pwd, pwd.hasPrefix("/"),
+            let named = PathNormalizer.normalize(pwd, caseInsensitive: false),
+            named == PathNormalizer.normalize(real, caseInsensitive: false)
+        else { return real }
+        return pwd
     }
 
     var service: AppService { AppService(env: env) }
     var frontEnd: FrontEndCommands { FrontEndCommands(service: service) }
     /// The accounts and the key that hides their ids. Fails rather than show ids unhidden.
-    func accountIds() throws -> Insights.AccountIds {
-        Insights.AccountIds(profiles: try service.allProfiles(), key: try Insights.AccountIds.key(home: env.home))
+    func accountIds() throws -> Insights.AccountIds { try accountIds(try service.allProfiles()) }
+
+    private func accountIds(_ profiles: [Profile]) throws -> Insights.AccountIds {
+        let routed = ((try? service.routes.routes()) ?? []).map(\.profileId)
+        return Insights.AccountIds(
+            profiles: profiles, removed: routed.filter { id in !profiles.contains { $0.id == id } },
+            key: try Insights.AccountIds.key(home: env.home))
+    }
+
+    /// A tool's failure as its caller reads it.
+    struct ToolFailure: Error, LocalizedError { let errorDescription: String? }
+
+    /// The tool with its answers and errors hiding account ids and emails (`AccountIds.hiding`).
+    private func hidingAccounts(_ tool: McpServer.Tool) -> McpServer.Tool {
+        McpServer.Tool(name: tool.name, description: tool.description, inputSchema: tool.inputSchema) { raw in
+            // Taken before the call: it may change a route that names a removed account.
+            // A tool that needs the accounts fails by itself when their list can't be read.
+            let ids = try accountIds((try? service.allProfiles()) ?? [])
+            do {
+                return try ids.hiding(await tool.call(raw))
+            } catch let bad as McpServer.BadInput {
+                throw bad
+            } catch {
+                throw ToolFailure(errorDescription: ids.hiding(text: (error as? LocalizedError)?.errorDescription ?? String(describing: error)))
+            }
+        }
     }
     /// Where Orca keeps its bots' folders.
     var botsRoot: URL { env.home.appendingPathComponent(".orca/bots", isDirectory: true) }
@@ -54,7 +88,7 @@ public struct SpilloverMcpTools {
     public func tools() -> [McpServer.Tool] {
         var list = [where_am_i(), usage(), forecast(), timeline(), delegate_spend()]
         if mode == .act { list += [move_chat(), move_chat_to_orca(), set_folder_account(), pause_delegates(), switch_mcp_server()] }
-        return list
+        return list.map(hidingAccounts)
     }
 
     // MARK: Read tools
@@ -257,11 +291,32 @@ public struct SpilloverMcpTools {
                 _ = try service.assign(folder: folder, to: account)
             }
             let was = before.map(shown) ?? "none"
+            let now = account == "none" ? account : shown(account)
+            let summary: String
+            switch account {
+            case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, shown))"
+            case Profile.autoID: summary = "\(folder): \(was) → \(now). Spillover picks the account for new chats there."
+            default: summary = "\(folder): \(was) → \(now). New chats there start on it."
+            }
+            // An account removed since can't be set again.
+            let canUndo = before.map { id in id == Profile.autoID || ids.profiles.contains { $0.id == id } } ?? true
             return Change(
-                changed: true, summary: "\(folder): \(was) → \(shown(account)). New chats there start on it.",
-                undo: "set_folder_account folder=\(folder) account=\(was)",
-                detail: ["before": was, "after": shown(account)])
+                changed: true, summary: summary, undo: canUndo ? "set_folder_account folder=\(folder) account=\(was)" : nil,
+                detail: ["before": was, "after": now])
         }
+    }
+
+    /// What new chats in a folder without an account of its own start on.
+    private func followed(by folder: String, _ shown: (String) -> String) -> String {
+        let explained = Resolver(env: env).explain(cwd: folder, record: false)
+        let r = StateReport.resolved(
+            explained.resolution, routes: (try? service.routes.routes()) ?? [], viaMainRepository: explained.viaMainRepository)
+        guard let id = r.profileId else {
+            return r.message.map { "New chats there can't start: \($0)" } ?? "New chats there use the default account."
+        }
+        let account = r.auto ? "auto, now \(shown(id))" : shown(id)
+        if r.fromUnassignedChoice { return "New chats there start on the account for folders without one: \(account)." }
+        return "New chats there follow \(r.via ?? "a parent folder"): \(account)."
     }
 
     func pause_delegates() -> McpServer.Tool {

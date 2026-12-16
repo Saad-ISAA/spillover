@@ -28,15 +28,18 @@ public enum Insights {
     /// guesses against it. Tools that take an account accept that form.
     public struct AccountIds: Sendable {
         public let profiles: [Profile]
+        /// Ids of accounts that were removed but are still named somewhere, such as in a route.
+        let removed: [String]
         let key: Data
 
-        public init(profiles: [Profile], key: Data) {
+        public init(profiles: [Profile], removed: [String] = [], key: Data) {
             self.profiles = profiles
+            self.removed = removed
             self.key = key
         }
 
         public func shown(_ id: String) -> String {
-            if id == Profile.defaultID { return id }
+            if id == Profile.defaultID || id == Profile.autoID { return id }
             let mac = HMAC<SHA256>.authenticationCode(for: Data(id.utf8), using: SymmetricKey(data: key))
             return "acct-" + mac.prefix(6).map { String(format: "%02x", $0) }.joined()
         }
@@ -47,8 +50,39 @@ public enum Insights {
         }
 
         public func ref(_ id: String) -> AccountRef {
-            AccountRef(id: shown(id), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? id))
+            AccountRef(id: shown(id), name: Redaction.email(profiles.first { $0.id == id }?.displayName ?? shown(id)))
         }
+
+        /// A tool's answer with every account id and email still in it hidden. Each answer passes
+        /// here last, so one that a report or a message carries along does not get out.
+        func hiding(_ value: Any) throws -> Any {
+            if let text = value as? String { return hiding(text: text) }
+            guard let value = value as? Encodable else { return value }
+            let json = try JSONDecoder().decode(JSONValue.self, from: Data(McpServer.encodeJSON(value).utf8))
+            let ids = Set(hideable)
+            return json.mapStrings { key, text in
+                let isAccount = key == "account" || key?.lowercased().hasSuffix("profileid") == true
+                return isAccount && ids.contains(text) ? shown(text) : hiding(text: text)
+            }
+        }
+
+        /// Only where a message names an account: 'id', its folder under profiles/, an "account"
+        /// in JSON text. An id can be a plain word, which elsewhere is just that word. An email
+        /// that is part of a path stays, so the folder can still be used.
+        func hiding(text: String) -> String {
+            var out = text
+            for id in hideable {
+                let i = NSRegularExpression.escapedPattern(for: id)
+                for (before, after) in [("'", "'"), (#"/profiles\\?/"#, "(?![A-Za-z0-9-])"), (#""account"\s*:\s*""#, "\"")] {
+                    out = out.replacingOccurrences(of: "(\(before))\(i)(\(after))", with: "$1\(shown(id))$2", options: .regularExpression)
+                }
+            }
+            return out.replacingOccurrences(
+                of: #"(?<![A-Za-z0-9._%+/-])([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9-]+\.[A-Za-z0-9.-]*[A-Za-z0-9])"#,
+                with: "$1***$2", options: .regularExpression)
+        }
+
+        private var hideable: [String] { (profiles.map(\.id) + removed).filter { shown($0) != $0 } }
 
         public static func keyFile(home: URL) -> URL {
             home.appendingPathComponent(".spillover/mcp-server.key")
@@ -330,7 +364,7 @@ public enum Insights {
                     outcome: m.status.rawValue))
         }
         let shown = { (id: String?) in id.map { ids.shown($0) } }
-        events = events.map { Event(at: $0.at, kind: $0.kind, folder: $0.folder, from: shown($0.from), to: shown($0.to), outcome: $0.outcome) }
+        events = events.map { $0.kind == "moveToOrca" ? $0 : Event(at: $0.at, kind: $0.kind, folder: $0.folder, from: shown($0.from), to: shown($0.to), outcome: $0.outcome) }
         let kept = events.filter { since == nil || $0.at >= since! }
             .sorted { ($0.at, $0.kind) > ($1.at, $1.kind) }
         return Timeline(events: Array(kept.prefix(limit)), more: kept.count > limit)
