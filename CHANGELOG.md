@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.29 (2026-12-17)
 
 - A plugin for the Orca desktop app (`integrations/orca-plugin`): a sidebar panel and a status bar
   item with limits and forecasts, usage per bot and account, moves and resumes, delegate savings
