@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The Orca plugin has its own repository, [spillover-orca](https://github.com/Saad-ISAA/spillover-orca),
+  and is listed in Orca's plugin marketplace as `saad-isaa.spillover`. Its copy in
+  `integrations/orca-plugin` is gone. A copy installed from that folder (`local.spillover`) keeps
+  working; uninstall it after installing the listed one, and set its workspace and SSH settings again.
+
 ## 0.1.29 (2026-12-17)
 
 - A plugin for the Orca desktop app (`integrations/orca-plugin`): a sidebar panel and a status bar

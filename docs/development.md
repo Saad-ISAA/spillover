@@ -3,7 +3,6 @@
 ```sh
 swift build                 # debug build of everything
 swift test                  # unit, integration and architecture tests (temp directories only)
-node --test 'integrations/orca-plugin/test/*.test.ts'   # the Orca plugin (Node 22.18+)
 scripts/build-app.sh        # release Spillover.app in dist/
 ```
 

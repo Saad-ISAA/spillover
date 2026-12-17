@@ -110,7 +110,7 @@ different account names.
 Set up:
 
 1. Run `ssh user@host true` on the Mac. It must end without asking for anything.
-2. Run `orca plugin install "$PWD/integrations/orca-plugin"`, or `orca plugin update local.spillover`
+2. Run `orca plugin install saad-isaa.spillover`, or `orca plugin update saad-isaa.spillover`
    if it is installed. Compare the list with the plugin's README: it has `workspace.changed` under
    events and no other new access. Run the command Orca prints with `--approve`.
 3. In Settings → Plugins → Spillover set *Workspace* to `garden` and *Reach Spillover over SSH* to
