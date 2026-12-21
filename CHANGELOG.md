@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.30 (2026-12-21)
 
+- Linux: on the MCP servers page each server is one row again, with its buttons on the right. A
+  box style overrode the row layout and stacked every button in a column.
 - The Orca plugin has its own repository, [spillover-orca](https://github.com/Saad-ISAA/spillover-orca),
   and is listed in Orca's plugin marketplace as `saad-isaa.spillover`. Its copy in
   `integrations/orca-plugin` is gone. A copy installed from that folder (`local.spillover`) keeps
