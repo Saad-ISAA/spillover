@@ -203,6 +203,8 @@ button { font: inherit; color: inherit; }
   background: var(--sheet); border: 1px solid var(--border); border-radius: 10px;
   padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0;
 }
+/* A panel that is also a row lays its items out in a line: .panel comes after .row, so without this it stays a column. */
+.panel.row { flex-direction: row; }
 
 .rule { height: 1px; background: var(--rule); flex: none; }
 
