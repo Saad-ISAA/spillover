@@ -84,6 +84,9 @@ export interface Folder {
   runsOn?: RunsOn;
 }
 
+/** own: the folder's account; any: the switched-on one with the most limit left; off: none. */
+export type TierAccounts = "own" | "any" | "off";
+
 /** A folder's model setting, the folder it comes from, and what a chat started now runs on. */
 export interface RunsOn {
   /** usual, haiku, sonnet, opus or tier:quick. */
@@ -96,6 +99,10 @@ export interface RunsOn {
   model?: string;
   /** Through the gateway, on another provider's model. */
   gateway: boolean;
+  /** For a tier: which of your Claude accounts its chats may start on (missing before 0.1.31). */
+  accounts?: TierAccounts;
+  /** The Claude account a chat started now would start on, by name, when one would. */
+  account?: string;
   fallback?: string;
   summary: string;
   /** The ops bot's folder: it is offered no tier. */
@@ -397,6 +404,28 @@ export interface DelegateState {
   modelHealth: DelegateModelHealth[];
   /** Missing from versions before images and video. */
   media?: MediaState;
+  /** Missing before 0.1.31. */
+  paused?: boolean;
+  /** Signed-in Claude accounts as delegate targets (missing before 0.1.31). */
+  claudeAccounts?: DelegateClaudeAccount[];
+}
+
+/** One signed-in Claude account as a delegate target. Off until switched on. */
+export interface DelegateClaudeAccount {
+  id: string;
+  /** Its name, an email masked. */
+  name: string;
+  on: boolean;
+  /** Percent of its limit used past which it is skipped. */
+  cap: number;
+  /** Percent used on its fullest window; absent when its limit is not known (then never used). */
+  used?: number;
+  left?: number;
+  /** A run started now could go to it. */
+  available: boolean;
+  why: string;
+  runs7Days: number;
+  failures7Days: number;
 }
 
 export interface DelegateModelHealth {

@@ -334,6 +334,9 @@ struct FolderModelMenu: View {
         let own = report.setOn != nil && report.setOn == here
         let current = FolderModel(id: report.setting) ?? .usual
         let name = current == .usual ? "as usual" : current.title.replacingOccurrences(of: "Claude ", with: "")
+        let isTier: Bool = { if case .tier = current { return own } else { return false } }()
+        let accounts = TierAccounts(rawValue: report.accounts ?? "own") ?? .own
+        VStack(alignment: .trailing, spacing: 4) {
         Dropdown(title: "Model: \(name)", look: .chip, help: "\(report.summary). Applies to this folder and the folders below it.\(report.opsBot ? " " + FolderModels.opsBotNote : "")") {
             let choices = FolderModels.offered(store.choices(), for: report)
             @MainActor func item(_ c: FolderModels.Option) -> DropdownItem {
@@ -355,6 +358,21 @@ struct FolderModelMenu: View {
             Button("Cancel", role: .cancel) {}
         } message: { c in
             Text("\(folder)\n\n\(c.warning ?? "")")
+        }
+        // Which of the owner's Claude accounts the tier's chats may start on.
+        if isTier {
+            Dropdown(
+                title: accounts == .own ? "Accounts: folder's own" : accounts == .any ? "Accounts: any" : "Accounts: off", look: .chip,
+                help: accounts.title + (report.account.map { ". Now: \($0)." } ?? ".")
+            ) {
+                TierAccounts.allCases.map { a -> DropdownItem in
+                    .action(a.title, checked: a == accounts) { model.setAccounts(a, folder: folder) }
+                }
+            }
+            if accounts == .any {
+                Text(FolderModels.anyAccountNote).font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
+        }
         }
     }
 }

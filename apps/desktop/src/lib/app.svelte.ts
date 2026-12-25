@@ -8,10 +8,10 @@ import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
-import { folderModelArgs } from "./folderModel";
+import { folderAccountsArgs, folderModelArgs } from "./folderModel";
 import { askTab, dropTab, newTab, tabAnswer, tabArgs, tabFolders, takeTab, type FolderTabState } from "./folderTab";
 import type {
-  Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, UsageSummary,
+  Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, TierAccounts, UsageSummary,
   MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
 } from "./types";
 
@@ -685,6 +685,13 @@ class AppState {
    *  person said yes to sending them to other providers. */
   setFolderModel(folder: string, id: string | undefined, accepted = false) {
     return this.change(folderModelArgs(folder, id, accepted), `${fmt.folderName(folder)}: new chats there and in the folders below it follow this. Open chats keep their model until they restart.`);
+  }
+
+  /** Which of your Claude accounts a tier folder's chats may start on. */
+  setFolderAccounts(folder: string, accounts: TierAccounts) {
+    return this.change(folderAccountsArgs(folder, accounts), accounts === "any"
+      ? `${fmt.folderName(folder)}: chats may start on any switched-on account. A chat's history stays on the account that ran it.`
+      : `${fmt.folderName(folder)}: new chats follow this.`);
   }
 
   /** What any folder's chats run on (for a folder the state does not list). */

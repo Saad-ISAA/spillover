@@ -26,6 +26,9 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
     public let herdr: HerdrTerminal?
     /// The Orca chat the process belongs to, when Orca started it.
     public let orca: OrcaChat?
+    /// The account a tier chat was started on when its folder lets it use any of the owner's
+    /// accounts (`Delegates.chatAccountKey`): it is that account's chat, wherever its folder points.
+    public var chatAccount: String? = nil
     public var id: Int32 { pid }
 
     /// The editor whose Claude extension started this process (nil for terminal sessions).
@@ -50,10 +53,12 @@ public struct RunningSession: Equatable, Sendable, Identifiable {
 
     /// The same process, holding `conversationId` instead.
     public func with(conversationId: String?) -> RunningSession {
-        RunningSession(
+        var s = RunningSession(
             pid: pid, executable: executable, cwd: cwd, configDir: configDir, spilloverProfile: spilloverProfile,
             startedAt: startedAt, conversationId: conversationId, herdr: herdr, orca: orca,
             argumentsConversationId: .some(argumentsConversationId))
+        s.chatAccount = chatAccount
+        return s
     }
 }
 
@@ -81,17 +86,19 @@ public struct SessionAssessment: Equatable, Sendable, Identifiable {
     public var id: Int32 { session.pid }
 }
 
-/// Lists running Claude processes of the current user and reads exactly six environment
+/// Lists running Claude processes of the current user and reads exactly eight environment
 /// variables from each (`CLAUDE_CONFIG_DIR`, `SPILLOVER_PROFILE`, the Herdr terminal's
-/// `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`, and Orca's `ORCA_AGENT_SESSION_ID` and
-/// `ORCA_STRUCTURED_SESSION`), its working directory, the conversation id in its arguments and the
+/// `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`, Orca's `ORCA_AGENT_SESSION_ID` and
+/// `ORCA_STRUCTURED_SESSION`, and `SPILLOVER_DELEGATE_RUN`, which marks a delegated run: that is
+/// never a chat, so it is never listed, moved, resumed or stopped; and `SPILLOVER_CHAT_ACCOUNT`, the
+/// account a tier chat was started on), its working directory, the conversation id in its arguments and the
 /// few flags in `RunningSession.resumeFlagNames`. Every other environment variable and argument
 /// is discarded while parsing and never stored. Of its parent processes only the names and
 /// program paths are read, to tell whether Orca started it. For an Orca chat, Claude's own record
 /// of the process (`<config>/sessions/<pid>.json`) is read for its pid, start and conversation id
 /// only.
 public struct SessionScanner {
-    static let keptVariables: Set<String> = Set([ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey])
+    static let keptVariables: Set<String> = Set([ProfileEnvironment.configDirKey, ProfileEnvironment.profileKey, Delegates.runMarker, Delegates.chatAccountKey])
         .union(Herdr.keptVariables)
         .union(Orca.keptVariables)
 
@@ -151,14 +158,16 @@ public struct SessionScanner {
         guard let args = procArgs(pid) else { return nil }
         let parsed = parseProcArgs(args)
         #endif
-        guard isChat(argv: Array(parsed.argv.dropFirst())) else { return nil }
-        return RunningSession(
+        guard isChat(argv: Array(parsed.argv.dropFirst()), environment: parsed.env) else { return nil }
+        var session = RunningSession(
             pid: pid, executable: path, cwd: workingDirectory(pid),
             configDir: parsed.env[ProfileEnvironment.configDirKey],
             spilloverProfile: parsed.env[ProfileEnvironment.profileKey],
             startedAt: info.started, conversationId: ConversationID.of(args: Array(parsed.argv.dropFirst())),
             herdr: Herdr.terminal(in: parsed.env),
             orca: Orca.chat(environment: parsed.env, ancestors: ancestors(of: pid)))
+        session.chatAccount = parsed.env[Delegates.chatAccountKey].flatMap { $0.isEmpty ? nil : $0 }
+        return session
     }
 
     /// Who runs `pid`, since when, and its arguments. Nil when there is no such process.
@@ -252,6 +261,11 @@ public struct SessionScanner {
             if isTemporaryFolder(cwd) {
                 return SessionAssessment(session: s, actualProfileId: actual, state: .background)
             }
+            // A tier chat started on the account it names is that account's chat, wherever its
+            // folder points: never moved back as misplaced.
+            if let pinned = s.chatAccount, pinned == actual {
+                return SessionAssessment(session: s, actualProfileId: actual, state: .matches)
+            }
             let expected: String
             switch resolver.resolve(cwd: cwd) {
             case .refused:
@@ -275,8 +289,12 @@ public struct SessionScanner {
         }
     }
 
-    /// Claude processes that are not chats: the Chrome extension's native host, and commands such
-    /// as `claude mcp serve` or `claude auth status`.
+    /// Claude processes that are not chats: the Chrome extension's native host, commands such as
+    /// `claude mcp serve` or `claude auth status`, and delegated runs (`Delegates.runMarker`).
+    static func isChat(argv: [String], environment: [String: String]) -> Bool {
+        environment[Delegates.runMarker] == nil && isChat(argv: argv)
+    }
+
     static func isChat(argv: [String]) -> Bool {
         if argv.contains("--chrome-native-host") { return false }
         let services: Set<String> = ["mcp", "auth", "doctor", "update", "install", "setup-token", "plugin", "config"]

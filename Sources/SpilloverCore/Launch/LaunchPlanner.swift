@@ -119,6 +119,8 @@ public struct LaunchPlanner {
         var environment = request.environment
         // Started from inside a tier's chat: this folder's own setting decides, not that chat's.
         if !bypass { Delegates.leaveGateway(&environment) }
+        // Inherited from a chat's own shell, the mark would name an account this chat may not run on.
+        environment[Delegates.chatAccountKey] = nil
         var profileID = "-"
         var outcome = bypass ? "bypass" : "unrouted"
         var target = Profile.builtInDefault()
@@ -135,6 +137,24 @@ public struct LaunchPlanner {
             profileID = profile.id
             outcome = route.profileId == Profile.autoID ? "routed:auto" : "routed"
             target = profile
+        }
+        // A folder set to a tier may start its chats on one of the owner's Claude accounts first
+        // (`TierAccounts`): its own, or any switched-on one. On another account than the folder's,
+        // the chat is marked as that account's, so it is never moved back as misplaced, and its
+        // history is handed to that account like any chat's.
+        let folderChoice = bypass ? nil : FolderModels(env: env).choice(for: request.cwd)
+        var tierAccount: Profile?
+        if !bypass, Self.isChat(claudeArgs, mode: request.mode), case .tier(let tier)? = folderChoice?.model,
+            let picked = Delegates(env: env, runner: runner).chatAccount(
+                tier: tier, folderAccount: target, accounts: folderChoice?.accounts ?? .own, environment: request.environment)
+        {
+            tierAccount = picked
+            if picked.id != target.id {
+                environment = ProfileEnvironment.apply(picked, to: environment)
+                environment[Delegates.chatAccountKey] = picked.id
+                profileID = picked.id
+                target = picked
+            }
         }
         if let conversation {
             outcome += handOff(conversation, cwd: request.cwd, to: target, among: profiles)
@@ -189,10 +209,14 @@ public struct LaunchPlanner {
         // replaced too (`/model` inside the chat still works).
         if !bypass, Self.isChat(claudeArgs, mode: request.mode) {
             var model: String?
-            switch FolderModels(env: env).choice(for: request.cwd)?.model ?? .usual {
+            switch folderChoice?.model ?? .usual {
             case .claude(let pinned):
                 model = pinned.rawValue
                 outcome += "+model:\(pinned.rawValue)"
+            case .tier(let tier) where tierAccount != nil:
+                let m = Delegates(env: env, runner: runner).accountModel(tier)
+                model = m.rawValue
+                outcome += "+account:\(m.rawValue)" + (environment[Delegates.chatAccountKey] != nil ? "+other-account" : "")
             case .tier(let tier):
                 switch Delegates(env: env, runner: runner).openChat(tier: tier, folder: request.cwd) {
                 case .gateway(let name, let variables):

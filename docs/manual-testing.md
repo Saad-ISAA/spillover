@@ -247,3 +247,45 @@ To see the commands that run, keep this open in a Terminal:
     and one with terminals in two.
     - [ ] The first has both menus. The second is its name only, and hovering says why.
 12. Look at the page in light and dark, and at the narrowest window.
+
+## 14. Your Claude accounts as delegate targets
+
+Use two signed-in accounts with a few percent of their limits used, and a provider with a key.
+
+1. Open *Delegates*, then *Routing*.
+    - [ ] *Claude accounts* lists the signed-in accounts only, each off, with its cap at 70% and how
+          much it used; an email is masked. `spillover delegate accounts` says the same.
+2. Run `spillover delegate --tier quick "list the files here"` in a scratch folder.
+    - [ ] It ran on the provider (`spillover delegate usage` counts a gateway call, no account run).
+3. Switch both accounts on. Run the same command twice.
+    - [ ] Both runs went to the account with more limit left, on Haiku: `spillover delegate usage`
+          lists them under *Runs on your Claude accounts* by its name, and the row on the screen
+          says *2 runs this week*.
+    - [ ] *Sessions* never listed the runs while they ran, and no move or resume was recorded.
+    - [ ] That account's chat list in Claude shows no new chat.
+4. Set that account's cap below what it has used (the *Cap* menu, or `delegate accounts cap <name> 50`
+   after using more than 50%).
+    - [ ] Its row says it is at its cap; the next run goes to the other account.
+5. Set both caps below their use.
+    - [ ] The summary says runs go to the providers, and the next run does.
+6. Pause delegating, then run once more. Resume.
+    - [ ] The run is refused; nothing is counted. After resuming, runs go to the accounts again.
+7. Ask a chat with Spillover's MCP server `delegates_status` and `delegate_spend`.
+    - [ ] Both name the accounts by name, never by id or email.
+8. Switch both accounts off.
+    - [ ] Runs go to the providers; `~/.spillover/delegate/claude-accounts.json` is mode 600 and holds
+          no email, key or token.
+
+## 15. A tier folder's choice of account
+
+- [ ] A folder set to a tier shows an *Accounts* chip beside its model, at *Folder's own account*;
+      a folder on a Claude model or following the folders above shows none.
+- [ ] *Folder's own account*, with that account switched on under Delegates and under its cap: a new
+      chat there runs on the tier's Claude model on that account. Switch the account off: the next
+      chat goes to the providers.
+- [ ] *Any account with the most limit left*: the line under the choice says the chat's history stays
+      on the account that ran it. A new chat starts on the switched-on account with the most limit
+      left, and its history is under that account. It is not moved or stopped as misplaced.
+- [ ] *Off*: new chats run as before.
+- [ ] `spillover delegate pause`: no choice starts a chat on an account.
+- [ ] `spillover folder model <dir> --accounts any`, then `spillover folder model <dir>`, says so.

@@ -378,6 +378,8 @@ public struct Delegates {
         public var media = MediaState()
         /// Delegating is paused (`spillover delegate pause`): runs are refused until resumed.
         public var paused = false
+        /// The signed-in Claude accounts runs can go to first, each with its switch and cap.
+        public var claudeAccounts: [ClaudeAccounts.Status] = []
     }
 
     public struct ModelHealthStatus: Encodable, Equatable, Sendable {
@@ -585,6 +587,7 @@ public struct Delegates {
             })
         state.media = mediaState(config: config, ledger: ledgerText, since: weekStart)
         state.paused = isPaused
+        state.claudeAccounts = ClaudeAccounts(env: env).statuses(now: now)
         return state
     }
 
@@ -1229,6 +1232,37 @@ public struct Delegates {
     public func delegate(_ request: Request, now: Date = Date()) throws -> CommandResult {
         guard !request.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DelegateError.emptyTask }
         guard !isPaused else { throw DelegateError.paused }
+        // The owner's switched-on Claude accounts come first (`ClaudeAccounts`); with none under
+        // its cap, the providers as before. Not for a model named for this run (`-m` or the
+        // override), and never from inside a delegated run.
+        // An account found out of room moves the run on to the next one, then to the providers;
+        // only while the run is read-only, as for the providers' models (nothing written yet).
+        var skipped: [String] = []
+        let accounts = request.model == nil && (env.processEnv[Self.modelOverride] ?? "").isEmpty && env.processEnv[Self.runMarker] == nil
+            ? ClaudeAccounts(env: env).ranked(now: now) : []
+        if !accounts.isEmpty {
+            let dir = try directory(request.directory)
+            guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw DelegateError.claudeMissing }
+            for account in accounts {
+                var result = try runOnAccount(request, profile: account, directory: dir, claude: claude, now: now)
+                guard ClaudeAccounts.isOutOfRoom(result), !request.write, !request.bash else {
+                    result.stderr = Self.skippedNote(skipped) + result.stderr
+                    return result
+                }
+                skipped.append(ClaudeAccounts.shown(account))
+            }
+        }
+        var result = try delegateToProviders(request, now: now)
+        result.stderr = Self.skippedNote(skipped) + result.stderr
+        return result
+    }
+
+    /// What stderr says first when accounts were skipped: names only, an email masked.
+    static func skippedNote(_ names: [String]) -> String {
+        names.map { "spillover: \($0) is out of room (limit, rate limit or overload); the run went on to the next one.\n" }.joined()
+    }
+
+    private func delegateToProviders(_ request: Request, now: Date) throws -> CommandResult {
         let config = load()
         let chain = request.model.map { [$0] } ?? candidates(for: request.tier ?? .standard, at: now)
         guard let first = chain.first else { throw DelegateError.noModels }
@@ -1236,11 +1270,7 @@ public struct Delegates {
             throw DelegateError.unknownModel(model)
         }
         _ = first
-        let dir = URL(fileURLWithPath: (request.directory as NSString).expandingTildeInPath).standardized
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
-            throw DelegateError.notADirectory(request.directory)
-        }
+        let dir = try directory(request.directory)
         guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw DelegateError.claudeMissing }
         try startGateway()
         guard let key = try ensureGatewayKey()[Self.gatewayKeyName] else { throw DelegateError.noKeys }
@@ -1261,6 +1291,16 @@ public struct Delegates {
             if h.ok { break }
         }
         return result
+    }
+
+    /// The folder a run works in, which must exist.
+    private func directory(_ given: String) throws -> URL {
+        let dir = URL(fileURLWithPath: (given as NSString).expandingTildeInPath).standardized
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            throw DelegateError.notADirectory(given)
+        }
+        return dir
     }
 
     // MARK: Instructions in ~/.claude/CLAUDE.md
@@ -1498,6 +1538,7 @@ public struct Delegates {
         e.merge(gatewayVariables(port: port, gatewayKey: gatewayKey, model: model, maxContext: maxContext)) { $1 }
         e["ANTHROPIC_DEFAULT_SONNET_MODEL"] = nil
         e["ANTHROPIC_DEFAULT_OPUS_MODEL"] = nil
+        e[runMarker] = "1"
         return e
     }
 

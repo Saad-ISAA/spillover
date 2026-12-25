@@ -434,6 +434,28 @@ public enum Insights {
         public let night: Window
         public let byModel: [ModelSpend]
         public let note: String
+        /// Runs on the owner's own Claude accounts in the period, by account name (most first).
+        /// They ran on the Claude plan, so they are not in the windows above.
+        public var claudeAccounts: [AccountRuns] = []
+    }
+
+    public struct AccountRuns: Encodable, Equatable, Sendable {
+        public let account: String
+        public var runs = 0
+        public var failures = 0
+    }
+
+    /// Runs per account from the per-day rows, named with `name` (never an id).
+    public static func accountRuns(_ rows: [Delegates.ClaudeAccounts.RunRow], name: (String) -> String) -> [AccountRuns] {
+        var out: [String: AccountRuns] = [:]
+        for r in rows {
+            let n = name(r.account)
+            var a = out[n] ?? AccountRuns(account: n)
+            a.runs += r.runs
+            a.failures += r.failures
+            out[n] = a
+        }
+        return out.values.sorted { ($0.runs, $1.account) > ($1.runs, $0.account) }
     }
 
     public struct Window: Encodable, Equatable, Sendable {
@@ -512,6 +534,40 @@ public enum Insights {
         public let folders: [FolderNow]
         /// Why the folders' settings can't be used, when they can't.
         public let problem: String?
+        /// The signed-in Claude accounts, by name: runs go to a switched-on one under its cap first.
+        public var claudeAccounts: [ClaudeAccountNow] = []
+    }
+
+    public struct ClaudeAccountNow: Encodable, Equatable, Sendable {
+        public let account: String
+        /// Switched on for delegated runs (every account is off until switched on).
+        public let on: Bool
+        public let capPercent: Double
+        /// Nil when its limit is not known (then it is not used).
+        public let leftPercent: Double?
+        /// A run started now could go to it.
+        public let available: Bool
+        public let why: String
+    }
+
+    /// The accounts as `delegates_status` shows them, named with `name` (never an id).
+    public static func claudeAccountsNow(_ list: [Delegates.ClaudeAccounts.Status], name: (String) -> String) -> [ClaudeAccountNow] {
+        list.map {
+            ClaudeAccountNow(
+                account: name($0.id), on: $0.on, capPercent: $0.cap, leftPercent: $0.left.map(round2), available: $0.available, why: $0.why)
+        }
+    }
+
+    /// One sentence on where runs go first; nil while no account is switched on.
+    static func accountsSentence(_ list: [ClaudeAccountNow], paused: Bool) -> String? {
+        let on = list.filter(\.on)
+        if on.isEmpty { return nil }
+        let names = on.map(\.account).joined(separator: ", ")
+        if paused { return "Claude accounts switched on for delegated runs: \(names)." }
+        if let next = on.filter(\.available).max(by: { ($0.leftPercent ?? 0) < ($1.leftPercent ?? 0) }) {
+            return "Claude accounts switched on for delegated runs: \(names); the next run goes to \(next.account)."
+        }
+        return "Claude accounts switched on for delegated runs: \(names); none is under its cap with a known limit, so runs go to the providers."
     }
 
     public struct GatewayNow: Encodable, Equatable, Sendable {
@@ -535,7 +591,8 @@ public enum Insights {
     }
 
     public static func delegatesNow(
-        paused: Bool, gateway g: Delegates.GatewayStatus, folders: [(choice: FolderModels.Choice, report: FolderModels.Report)], problem: String?
+        paused: Bool, gateway g: Delegates.GatewayStatus, folders: [(choice: FolderModels.Choice, report: FolderModels.Report)], problem: String?,
+        accounts: [ClaudeAccountNow] = []
     ) -> DelegatesNow {
         let state = g.answering ? "answering" : g.running ? "not answering" : g.installed ? "stopped" : "not installed"
         let rows = folders.map { f in
@@ -548,17 +605,19 @@ public enum Insights {
         let gateway = ["answering": "The gateway is up and answers.", "not answering": "The gateway runs but does not answer.",
             "stopped": "The gateway is stopped.", "not installed": "The gateway is not installed."][state]!
         let summary = [
-            paused ? "Delegating is paused." : "Delegating is not paused.", gateway,
+            paused ? "Delegating is paused." : "Delegating is not paused.", accountsSentence(accounts, paused: paused), gateway,
             tiers.isEmpty ? "No folder is set to run on a delegate tier." : "Folders set to run on a delegate tier: \(list(tiers)).",
             others.isEmpty ? nil : "Folders with another setting: \(list(others)).",
             "Every other folder runs Claude as usual.",
         ].compactMap { $0 }.joined(separator: " ")
-        return DelegatesNow(
+        var now = DelegatesNow(
             summary: summary, delegating: paused ? "paused" : "running",
             gateway: GatewayNow(
                 answering: g.answering, state: state, startedAt: g.startedAt.map { Date(timeIntervalSince1970: $0) },
                 keptRunningBy: g.service, note: g.serviceNote),
             folders: rows, problem: problem)
+        now.claudeAccounts = accounts
+        return now
     }
 
     static func round2(_ x: Double) -> Double { (x * 100).rounded() / 100 }

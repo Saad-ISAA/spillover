@@ -283,7 +283,7 @@ struct Commands {
         let delegates = Delegates(env: env)
         let admin = [
             "gateway", "providers", "provider", "key", "default", "tier", "tiers", "frequency", "pause", "resume", "usage", "import", "instructions",
-            "media",
+            "media", "accounts",
         ]
         if let first = raw.first, let kind = Delegates.MediaKind(rawValue: first) {
             try generate(kind, Array(raw.dropFirst()), delegates)
@@ -488,18 +488,29 @@ struct Commands {
         case "usage":
             let rows = d.usage(since: args.option("since"))
             if args.flag("json") {
+                // Unchanged shape (the gateway's rows); runs per Claude account: delegate accounts --json.
                 try Out.json(rows)
                 return
             }
-            guard !rows.isEmpty else {
+            let runs = Delegates.ClaudeAccounts(env: env).runs(since: args.option("since"))
+            guard !rows.isEmpty || !runs.isEmpty else {
                 Out.line("No delegated requests yet.")
                 return
             }
-            Out.table([["DAY", "MODEL", "CALLS", "FAILED", "IN", "OUT"]]
-                + rows.map { [$0.day, $0.model, "\($0.requests)", "\($0.failures)", Out.tokens($0.inputTokens), Out.tokens($0.outputTokens)] })
-            let calls = rows.reduce(0) { $0 + $1.requests }
-            let tokens = rows.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
-            Out.line("\n\(calls) calls, \(Out.tokens(tokens)) tokens served off the Claude subscription.")
+            if !rows.isEmpty {
+                Out.table([["DAY", "MODEL", "CALLS", "FAILED", "IN", "OUT"]]
+                    + rows.map { [$0.day, $0.model, "\($0.requests)", "\($0.failures)", Out.tokens($0.inputTokens), Out.tokens($0.outputTokens)] })
+                let calls = rows.reduce(0) { $0 + $1.requests }
+                let tokens = rows.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
+                Out.line("\n\(calls) calls, \(Out.tokens(tokens)) tokens served off the Claude subscription.")
+            }
+            if !runs.isEmpty {
+                if !rows.isEmpty { Out.line() }
+                Out.line("Runs on your Claude accounts:")
+                Out.table([["DAY", "ACCOUNT", "RUNS", "FAILED"]] + runs.map { [$0.day, $0.name, "\($0.runs)", "\($0.failures)"] })
+            }
+        case "accounts":
+            try delegateAccounts(args)
         case "import":
             guard let folder = args.positional(2) else {
                 throw CLIError.usage("spillover delegate import <folder>  (a folder with litellm.yaml and .env)")
@@ -529,7 +540,58 @@ struct Commands {
         case "media":
             try delegateMedia(args, d)
         default:
-            throw CLIError.usage("spillover delegate image|video|gateway|providers|provider|key|tier|frequency|pause|resume|usage|import|instructions|media")
+            throw CLIError.usage("spillover delegate image|video|gateway|providers|provider|key|tier|frequency|pause|resume|usage|import|instructions|media|accounts")
+        }
+    }
+
+    /// `spillover delegate accounts [--json]`, `accounts on|off <name>`, `accounts cap <name> <pct>`.
+    private func delegateAccounts(_ args: Args) throws {
+        let accounts = Delegates.ClaudeAccounts(env: env)
+        let usage = "spillover delegate accounts [--json]\nspillover delegate accounts on|off <name>\nspillover delegate accounts cap <name> <percent>"
+        switch args.positional(2) {
+        case nil, "list":
+            let list = accounts.statuses()
+            if args.flag("json") {
+                struct Listing: Encodable {
+                    let accounts: [Delegates.ClaudeAccounts.Status]
+                    let runs: [Delegates.ClaudeAccounts.RunRow]
+                    let paused: Bool
+                }
+                try Out.json(Listing(accounts: list, runs: accounts.runs(since: args.option("since")), paused: Delegates(env: env).isPaused))
+                return
+            }
+            guard !list.isEmpty else {
+                Out.line("No account is signed in to Claude yet.")
+                return
+            }
+            let next = accounts.pick()
+            Out.table([["ACCOUNT", "DELEGATES", "CAP", "USED", "NOW", "RUNS (7 DAYS)"]]
+                + list.map { a in
+                    [a.name, a.on ? "on" : "off", "\(Int(a.cap.rounded()))%", a.used.map { "\(Int($0.rounded()))%" } ?? "unknown",
+                        a.id == next?.id ? "next in line" : a.available ? "available" : a.why, "\(a.runs7Days)" + (a.failures7Days > 0 ? " (\(a.failures7Days) failed)" : "")]
+                })
+            if let next {
+                Out.line("\nThe next delegated run goes to \(Delegates.ClaudeAccounts.shown(next)).")
+            } else {
+                Out.line("\nNo switched-on account is under its cap: delegated runs go to the providers.")
+            }
+            if Delegates(env: env).isPaused { Out.line("Delegating is paused: no run goes anywhere until spillover delegate resume.") }
+        case "on", "off":
+            guard let name = args.positional(3) else { throw CLIError.usage(usage) }
+            let p = try accounts.account(named: name)
+            let on = args.positional(2) == "on"
+            try accounts.set(p.id, on: on)
+            Out.line(on
+                ? "Delegated runs may now use \(Delegates.ClaudeAccounts.shown(p)) while it is under its cap (\(Int(accounts.setting(p.id).cap ?? Delegates.ClaudeAccounts.defaultCap))% of its limit)."
+                : "Delegated runs no longer use \(Delegates.ClaudeAccounts.shown(p)).")
+        case "cap":
+            guard let name = args.positional(3), let raw = args.positional(4) else { throw CLIError.usage(usage) }
+            let p = try accounts.account(named: name)
+            guard let pct = Double(raw.replacingOccurrences(of: "%", with: "")) else { throw Delegates.ClaudeAccounts.AccountError.badCap(raw) }
+            try accounts.setCap(p.id, percent: pct)
+            Out.line("Delegated runs stop using \(Delegates.ClaudeAccounts.shown(p)) at \(Int(pct.rounded()))% of its limit used.")
+        default:
+            throw CLIError.usage(usage)
         }
     }
 

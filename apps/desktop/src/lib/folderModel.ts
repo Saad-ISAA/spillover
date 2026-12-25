@@ -1,5 +1,5 @@
 // What a folder's chats run on (the CLI's `folder model`), as Folders & bots shows it.
-import type { Folder, FolderModelChoice, RunsOn } from "./types";
+import type { Folder, FolderModelChoice, RunsOn, TierAccounts } from "./types";
 
 export function modelLabel(r: RunsOn, choices: FolderModelChoice[]): string {
   if (r.setting === "usual") return "Model: as usual";
@@ -35,4 +35,42 @@ export function folderModelArgs(folder: string, id: string | undefined, accepted
 export function listedFolders(folders: Folder[]): { set: Folder[]; recent: Folder[] } {
   const own = (f: Folder) => f.assigned || f.runsOn?.setOn === f.path;
   return { set: folders.filter(own), recent: folders.filter((f) => f.recent && !own(f)) };
+}
+
+// MARK: Which Claude accounts a tier's chats may start on
+
+export const ACCOUNT_CHOICES: { id: TierAccounts; title: string }[] = [
+  { id: "own", title: "Folder's own account" },
+  { id: "any", title: "Any account with the most limit left" },
+  { id: "off", title: "Off" },
+];
+
+/** Said under the choice when it is "any". */
+export const ANY_ACCOUNT_NOTE = "A chat's history stays on the account that ran it.";
+
+/** The choice is offered on a folder whose own setting is a tier. */
+export function showsAccounts(r: RunsOn | undefined, folder: string): boolean {
+  return !!r && r.setOn === folder && r.setting.startsWith("tier:");
+}
+
+/** A folder set before there was a choice reads as its own account. */
+export function accountsOf(r: RunsOn): TierAccounts {
+  return r.accounts ?? "own";
+}
+
+export function accountsLabel(r: RunsOn): string {
+  return { own: "Accounts: folder's own", any: "Accounts: any", off: "Accounts: off" }[accountsOf(r)];
+}
+
+export function accountsHelp(r: RunsOn): string {
+  const which = {
+    own: "Chats start on this folder's account when it is switched on for delegates and under its cap, otherwise on the providers.",
+    any: "Chats start on the switched-on account with the most limit left, otherwise on the providers.",
+    off: "Chats go to the providers; only the delegate command uses your Claude accounts.",
+  }[accountsOf(r)];
+  return r.account ? `${which} Now: ${r.account}.` : which;
+}
+
+export function folderAccountsArgs(folder: string, a: TierAccounts): string[] {
+  return ["folder", "model", folder, "--accounts", a];
 }

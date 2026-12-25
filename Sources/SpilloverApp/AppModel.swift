@@ -838,6 +838,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Which of the owner's Claude accounts a tier folder's chats may start on.
+    func setAccounts(_ accounts: TierAccounts, folder: String) {
+        do {
+            try FolderModels(env: env).setAccounts(folder: folder, accounts)
+            refreshLocal()
+            show(.success, "\((folder as NSString).lastPathComponent): \(accounts.title).\(accounts == .any ? " " + FolderModels.anyAccountNote : "")")
+        } catch {
+            show(.error, error.localizedDescription)
+        }
+    }
+
     func chooseFolder() -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
