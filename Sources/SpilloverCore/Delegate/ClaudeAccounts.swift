@@ -69,6 +69,8 @@ extension Delegates {
             case badCap(String)
             /// The account's own Claude settings exist but cannot be read: its rules are not known.
             case unreadableSettings
+            /// A path in one of its deny or ask rules cannot be carried over to the run unchanged in meaning.
+            case untranslatableRule
 
             public var errorDescription: String? {
                 switch self {
@@ -77,6 +79,7 @@ extension Delegates {
                 case .notSignedIn(let n): return "'\(n)' is not signed in to Claude. Sign it in under Accounts first."
                 case .badCap(let c): return "'\(c)' is not a cap between 1 and 100 (percent of the limit used)."
                 case .unreadableSettings: return "its Claude settings.json cannot be read, so its deny rules are not known"
+                case .untranslatableRule: return "a path in one of its Claude deny or ask rules cannot be carried over safely"
                 }
             }
         }
@@ -388,7 +391,30 @@ extension Delegates {
             rules += texts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }
         var seen = Set<String>()
-        return rules.filter { seen.insert($0).inserted }
+        return try rules.map { try carried($0, settingsFolder: dir.standardizedFileURL.path) }.filter { seen.insert($0).inserted }
+    }
+
+    /// Tools whose rules name file paths (Claude's Read and Edit rules, and the tools they cover).
+    static let pathTools: Set<String> = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "NotebookRead", "Glob", "Grep", "LS"]
+
+    /// A rule as it must read on the command line. In a settings file, a path rule starting with a
+    /// single `/` is relative to the folder holding that file; on the command line it would be read
+    /// against the run folder instead, so it becomes absolute (`//<folder>/…`). `//` (absolute),
+    /// `~/` (home) and plain or `./` paths (the run folder, as for the owner's own chats) keep their
+    /// meaning and stay as written. A path with `..` in it, or a folder whose name holds pattern
+    /// characters, cannot be rewritten without changing what it matches: the account is not used.
+    static func carried(_ rule: String, settingsFolder: String) throws -> String {
+        guard let open = rule.firstIndex(of: "("), rule.hasSuffix(")") else { return rule }
+        let tool = String(rule[..<open])
+        guard pathTools.contains(tool) else { return rule }
+        let path = String(rule[rule.index(after: open)..<rule.index(before: rule.endIndex)])
+        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return rule }
+        let unsafe = CharacterSet(charactersIn: "*?[]{}()!\\\n\r\0")
+        guard settingsFolder.hasPrefix("/"), settingsFolder.rangeOfCharacter(from: unsafe) == nil,
+            !path.split(separator: "/").contains(".."), !path.contains("\n"), !path.contains("\0")
+        else { throw ClaudeAccounts.AccountError.untranslatableRule }
+        let folder = settingsFolder.hasSuffix("/") ? String(settingsFolder.dropLast()) : settingsFolder
+        return "\(tool)(/\(folder)\(path))"
     }
 
     /// An account run's command line. No `--bare`: that mode reads only an API key, never the

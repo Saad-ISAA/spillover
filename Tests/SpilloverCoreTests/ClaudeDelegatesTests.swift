@@ -369,6 +369,44 @@ final class ClaudeDelegatesTests: XCTestCase {
         }
     }
 
+    /// A path rule starting with one `/` means the folder holding the settings file; on the command
+    /// line it is made absolute so it still means that. Other paths keep their meaning as written.
+    func testARuleRelativeToTheSettingsFolderStaysRelativeToIt() throws {
+        let (box, env, runner, claude) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let a = try account("Roomy", used: 10, env: env)
+        let other = try account("Other", used: 30, env: env)
+        let accounts = Delegates.ClaudeAccounts(env: env)
+        try accounts.set(a.id, on: true)
+        try accounts.set(other.id, on: true)
+        let work = try box.mkdir("work")
+        let folder = URL(fileURLWithPath: try XCTUnwrap(a.configDir)).standardizedFileURL.path
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("settings.json")
+        func run() throws -> (FakeRunner.Call, CommandResult) {
+            let r = try Delegates(env: env, runner: runner).delegate(Delegates.Request(task: "look", directory: work.path), now: now)
+            return (try lastClaudeCall(runner, claude), r)
+        }
+        func disallowed(_ args: [String]) -> [String] {
+            args.indices.filter { args[$0] == "--disallowedTools" && $0 + 1 < args.count }.map { args[$0 + 1] }
+        }
+
+        let rules = #"{"permissions":{"deny":["Read(/secrets/**)","Edit(/notes.md)","Read(//etc/hosts)","Read(~/.ssh/**)","Read(./.env)","Grep(src/**)","Bash(/usr/bin/rm:*)","WebFetch"]}}"#
+        try Data(rules.utf8).write(to: file)
+        let (call, _) = try run()
+        XCTAssertEqual(call.env?[ProfileEnvironment.configDirKey], a.configDir)
+        XCTAssertEqual(disallowed(call.args), [
+            "Read(/\(folder)/secrets/**)", "Edit(/\(folder)/notes.md)",
+            "Read(//etc/hosts)", "Read(~/.ssh/**)", "Read(./.env)", "Grep(src/**)", "Bash(/usr/bin/rm:*)", "WebFetch",
+        ])
+
+        // A path that climbs out with `..` cannot be carried over unchanged: the account is not used.
+        try Data(#"{"permissions":{"ask":["Read(/../elsewhere/**)"]}}"#.utf8).write(to: file)
+        let (next, result) = try run()
+        XCTAssertEqual(next.env?[ProfileEnvironment.configDirKey], other.configDir)
+        XCTAssertTrue(result.stderr.contains("Roomy was not used"), result.stderr)
+        XCTAssertFalse(result.stderr.contains(box.home.path), "no path")
+    }
+
     /// An account whose own settings cannot be read is not used: the run goes on to the next
     /// account, then the providers, and stderr says so by name.
     func testAnAccountWhoseSettingsCannotBeReadIsNotUsed() throws {

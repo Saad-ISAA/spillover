@@ -139,6 +139,9 @@ gateway run (read-only unless `-w` or `-x`; a read-only run is also given only t
 settings file but Spillover's own (none of the run folder's project or local settings, which could
 point the run elsewhere or allow more tools; the login is not a setting), the account's own
 `permissions.deny` and `permissions.ask` rules from its `settings.json` go along as `--disallowedTools`
+(a file-path rule starting with one `/`, which a settings file reads against its own folder, is
+made absolute so it keeps that meaning; one that cannot be, such as a path with `..`, means the
+account is not used)
 (nothing else from that file; a file that cannot be read means the account is not used for the run,
 which goes on to the next account or the providers and says why in stderr),
 `--settings delegate/claude-child-settings.json` turns hooks off, `--strict-mcp-config` starts no MCP
