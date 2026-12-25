@@ -142,11 +142,26 @@ public struct LaunchPlanner {
         // (`TierAccounts`): its own, or any switched-on one. On another account than the folder's,
         // the chat is marked as that account's, so it is never moved back as misplaced, and its
         // history is handed to that account like any chat's.
+        // *Any account* applies to new chats only: a resumed or continued conversation is never
+        // given a newly picked account. It stays on the account that holds its history (marked as
+        // that account's chat when that is not the folder's), and otherwise reads as *own*.
         let folderChoice = bypass ? nil : FolderModels(env: env).choice(for: request.cwd)
         var tierAccount: Profile?
+        var accountsChoice = folderChoice?.accounts ?? .own
+        if accountsChoice == .any, Self.picksUpConversation(request.args, holder: holder) {
+            accountsChoice = .own
+            if Self.isChat(claudeArgs, mode: request.mode), case .tier? = folderChoice?.model,
+                let holder, holder != target.id, let held = profiles.first(where: { $0.id == holder })
+            {
+                environment = ProfileEnvironment.apply(held, to: environment)
+                environment[Delegates.chatAccountKey] = held.id
+                profileID = held.id
+                target = held
+            }
+        }
         if !bypass, Self.isChat(claudeArgs, mode: request.mode), case .tier(let tier)? = folderChoice?.model,
             let picked = Delegates(env: env, runner: runner).chatAccount(
-                tier: tier, folderAccount: target, accounts: folderChoice?.accounts ?? .own, environment: request.environment)
+                tier: tier, folderAccount: target, accounts: accountsChoice, environment: request.environment)
         {
             tierAccount = picked
             if picked.id != target.id {
@@ -355,6 +370,16 @@ public struct LaunchPlanner {
         "--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--betas", "--file",
         "--mcp-config", "--tools",
     ]
+
+    /// Whether a launch picks up a conversation that already exists: one whose history an account
+    /// holds, or `--continue`, `--resume` (with or without an id) and their kin.
+    static func picksUpConversation(_ args: [String], holder: String?) -> Bool {
+        if holder != nil { return true }
+        let resuming: Set<String> = ["-c", "--continue", "-r", "--resume", "--fork-session", "--from-pr", "--teleport"]
+        return args.prefix { $0 != "--" }.contains {
+            resuming.contains(String($0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0]))
+        }
+    }
 
     static func isChat(_ args: [String], mode: LaunchMode) -> Bool {
         if mode == .editorWrapper, let first = args.first, !first.hasPrefix("-") { return false }

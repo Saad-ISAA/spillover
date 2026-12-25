@@ -39,9 +39,9 @@ final class FolderAccountsTests: XCTestCase {
         return p
     }
 
-    private func plan(_ s: (box: Sandbox, runner: FakeRunner, folder: String, home: Profile, roomy: Profile), env extra: [String: String] = [:]) throws -> LaunchPlan {
+    private func plan(_ s: (box: Sandbox, runner: FakeRunner, folder: String, home: Profile, roomy: Profile), env extra: [String: String] = [:], args more: [String] = []) throws -> LaunchPlan {
         let environment = s.box.env.processEnv.merging(extra) { $1 }
-        let decision = LaunchPlanner(env: s.box.env, runner: s.runner).plan(LaunchRequest(mode: .shellShim, cwd: s.folder, args: args, environment: environment))
+        let decision = LaunchPlanner(env: s.box.env, runner: s.runner).plan(LaunchRequest(mode: .shellShim, cwd: s.folder, args: args + more, environment: environment))
         guard case .exec(let plan, _) = decision else { throw SafeFS.Failure(description: "refused: \(decision)") }
         return plan
     }
@@ -116,6 +116,46 @@ final class FolderAccountsTests: XCTestCase {
         XCTAssertNil(p.environment["ANTHROPIC_BASE_URL"])
         XCTAssertTrue(LaunchLog(env: s.box.env).tail(1).first?.contains("+other-account") == true, "the launch log says so")
         XCTAssertEqual(FolderModels(env: s.box.env).report(for: s.folder).account, "Roomy")
+    }
+
+    /// *Any account* is for new chats: a resumed or continued conversation is never given a
+    /// newly picked account. It stays where its history is.
+    func testAResumedChatStaysOnTheAccountThatHoldsItsHistory() throws {
+        let s = try setup()
+        defer { withExtendedLifetime(s.box) {} }
+        let busy = try account("Busy", used: 60, s.box)
+        let accounts = Delegates.ClaudeAccounts(env: s.box.env)
+        for p in [s.home, s.roomy, busy] { try accounts.set(p.id, on: true) }
+        try FolderModels(env: s.box.env).setAccounts(folder: s.folder, .any)
+        func hold(_ id: String, on p: Profile) throws {
+            let dir = URL(fileURLWithPath: try XCTUnwrap(p.configDir))
+                .appendingPathComponent("projects/\(ConversationStore.projectKey(cwd: s.folder))", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(#"{"type":"user","sessionId":"\#(id)"}"#.utf8).write(to: dir.appendingPathComponent("\(id).jsonl"))
+        }
+        let onHome = "11111111-1111-4111-8111-111111111111"
+        let onBusy = "22222222-2222-4222-8222-222222222222"
+        try hold(onHome, on: s.home)
+        try hold(onBusy, on: busy)
+
+        // Held by the folder's own account: it stays there, unmarked, though Roomy has more room.
+        var p = try plan(s, args: ["--resume", onHome])
+        XCTAssertEqual(p.environment[ProfileEnvironment.configDirKey], s.home.configDir)
+        XCTAssertNil(p.environment[Delegates.chatAccountKey])
+        // Held by another account (Busy, never the pick): it stays on Busy, marked as Busy's chat.
+        p = try plan(s, args: ["--resume=\(onBusy)"])
+        XCTAssertEqual(p.environment[ProfileEnvironment.configDirKey], busy.configDir)
+        XCTAssertEqual(p.environment[Delegates.chatAccountKey], busy.id)
+        XCTAssertFalse(ConversationStore(env: s.box.env).holders(id: onBusy, cwd: s.folder, among: [s.roomy]).count > 0,
+            "its history is not copied to the account with the most room")
+        // --continue and a bare --resume pick up a chat too: no new pick.
+        for more in [["--continue"], ["-c"], ["--resume"]] {
+            p = try plan(s, args: more)
+            XCTAssertEqual(p.environment[ProfileEnvironment.configDirKey], s.home.configDir, "\(more)")
+            XCTAssertNil(p.environment[Delegates.chatAccountKey], "\(more)")
+        }
+        // A new chat still takes the pick.
+        XCTAssertEqual(try plan(s).environment[Delegates.chatAccountKey], s.roomy.id)
     }
 
     func testOffLeavesFolderChatsAsTheyWere() throws {

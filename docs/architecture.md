@@ -134,7 +134,10 @@ with `-m`, the model override, or started from inside a delegated run never take
 
 The run is `claude -p` with the account's own folder (`ProfileEnvironment`), the tier's Claude model
 (`Route.claude`; Quick: Haiku, Standard and Heavy: Sonnet, when unset) and the same tool rules as a
-gateway run (read-only unless `-w` or `-x`). Not `--bare`, which reads only an API key: instead
+gateway run (read-only unless `-w` or `-x`; a read-only run is also given only the read-only tools,
+`--tools`). Not `--bare`, which reads only an API key: instead an empty `--setting-sources` reads no
+settings file but Spillover's own (none of the run folder's project or local settings, which could
+point the run elsewhere or allow more tools; the login is not a setting),
 `--settings delegate/claude-child-settings.json` turns hooks off, `--strict-mcp-config` starts no MCP
 server, `--disable-slash-commands` loads no slash commands, and `--no-session-persistence` saves
 nothing among the account's chats. Its environment is what a shell needs, the account's folder and
@@ -150,7 +153,9 @@ the chat starts on the folder's own account when that account is switched on for
 under its cap, on the tier's Claude model. *any*: it starts on the switched-on account under its cap
 with the most limit left, picked as for a delegated run; when that is not the folder's account,
 `LaunchPlanner` sets that account's folder and `SPILLOVER_CHAT_ACCOUNT`, and the chat's history stays
-on that account. *off*: folder chats run as before. In every case, a paused delegate, a named model
+on that account. *any* is for new chats only: a resumed or continued conversation is never given a
+newly picked account; it stays on the account that holds its history (marked as that account's
+chat when that is not the folder's) and is otherwise treated as *own*. *off*: folder chats run as before. In every case, a paused delegate, a named model
 (`SPILLOVER_MODEL`) or a chat started from inside a delegated run takes no account, and with no
 account available the chat goes to the providers as before.
 

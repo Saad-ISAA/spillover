@@ -9,7 +9,8 @@
   tier's Claude model (Quick: Haiku, Standard and Heavy: Sonnet). An account whose limit is not known
   is not used. When no account is left, runs go to your providers as before. A read-only run that stops at an account's limit (or a rate limit, or Claude overloaded) goes on to the next account, then to the providers, and says which account it skipped; paused still means no
   run at all. The command, tiers and flags are the same, and runs stay read-only unless `-w` or
-  `-x`. A run on an account runs without hooks, MCP servers or commands, saves nothing among that
+  `-x`. A run on an account reads none of its folder's Claude settings and runs without hooks, MCP
+  servers or commands (a read-only one has only the read-only tools), saves nothing among that
   account's chats, and is never moved or counted as a move.
 - `spillover delegate usage`, `delegate accounts`, the Delegates screen and the MCP tools
   `delegates_status` and `delegate_spend` show runs per account, by name.
@@ -20,6 +21,7 @@
   starts it on that account, and the chat's history stays there; *Off* leaves folder chats as
   before. Set it with the *Accounts* chip beside the folder's model, or `spillover folder model
   <dir> --accounts own|any|off`. A chat started on another account is never moved as misplaced.
+  *Any* applies to new chats: a resumed or continued chat stays on the account that holds it.
 
 ## 0.1.30 (2026-12-21)
 

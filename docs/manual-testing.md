@@ -286,6 +286,8 @@ Use two signed-in accounts with a few percent of their limits used, and a provid
 - [ ] *Any account with the most limit left*: the line under the choice says the chat's history stays
       on the account that ran it. A new chat starts on the switched-on account with the most limit
       left, and its history is under that account. It is not moved or stopped as misplaced.
+- [ ] With *Any*, `claude --resume <id>` or `claude --continue` there stays on the account that holds
+      the chat, not the one with the most limit left.
 - [ ] *Off*: new chats run as before.
 - [ ] `spillover delegate pause`: no choice starts a chat on an account.
 - [ ] `spillover folder model <dir> --accounts any`, then `spillover folder model <dir>`, says so.

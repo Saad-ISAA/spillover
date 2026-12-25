@@ -366,15 +366,24 @@ extension Delegates {
     }
 
     /// An account run's command line. No `--bare`: that mode reads only an API key, never the
-    /// account's own login. Instead hooks are off (settings), no MCP server starts, no slash
-    /// command loads, and nothing is saved to the account's chats.
+    /// account's own login. Instead no settings file is read but Spillover's own (`--setting-sources`
+    /// empty: not the run folder's project or local settings, which could point the run elsewhere or
+    /// widen its tools; the login is not a setting, so it still works), hooks are off, no MCP server
+    /// starts, no slash command loads, and nothing is saved to the account's chats. A read-only run
+    /// is also given only the read-only tools (`--tools`), not just allowed them.
     static func accountArguments(
         task: String, model: ClaudeModel, directory: String, settings: String, write: Bool, bash: Bool, tools: String?
     ) -> [String] {
         var args = childArguments(
             task: task, model: model.rawValue, directory: directory, settings: settings, write: write, bash: bash, tools: tools)
         args.removeAll { $0 == "--bare" }
-        return args + ["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]
+        args += ["--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]
+        if !write && !bash {
+            let readOnly = Set(readOnlyTools.split(separator: ","))
+            let asked = (tools ?? readOnlyTools).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            args += ["--tools", asked.filter { readOnly.contains(Substring($0)) }.joined(separator: ",")]
+        }
+        return args
     }
 
     /// An account run's environment: what a shell needs, the account's own folder (as every launch
