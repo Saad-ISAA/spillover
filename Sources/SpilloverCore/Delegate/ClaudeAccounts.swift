@@ -67,6 +67,8 @@ extension Delegates {
             case ambiguous(String)
             case notSignedIn(String)
             case badCap(String)
+            /// The account's own Claude settings exist but cannot be read: its rules are not known.
+            case unreadableSettings
 
             public var errorDescription: String? {
                 switch self {
@@ -74,6 +76,7 @@ extension Delegates {
                 case .ambiguous(let n): return "More than one account is named '\(n)'. Use its id (spillover delegate accounts --json)."
                 case .notSignedIn(let n): return "'\(n)' is not signed in to Claude. Sign it in under Accounts first."
                 case .badCap(let c): return "'\(c)' is not a cap between 1 and 100 (percent of the limit used)."
+                case .unreadableSettings: return "its Claude settings.json cannot be read, so its deny rules are not known"
                 }
             }
         }
@@ -365,6 +368,29 @@ extension Delegates {
         load().route(tier).claude ?? (tier == .quick ? .haiku : .sonnet)
     }
 
+    /// The tool rules an account's own Claude settings forbid (`permissions.deny`) or ask about
+    /// (`permissions.ask`, which a run nobody watches cannot answer: forbidden too). Only these are
+    /// carried over: never its env, allow rules or hooks. No settings file: no rules. A file that
+    /// cannot be read, or whose rules are not lists of text, throws: the account is not used.
+    static func deniedRules(_ profile: Profile, env: SBEnvironment) throws -> [String] {
+        let dir = profile.configDir.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? env.paths.defaultClaudeDir
+        let file = dir.appendingPathComponent("settings.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        guard let data = try? Data(contentsOf: file),
+            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { throw ClaudeAccounts.AccountError.unreadableSettings }
+        guard let permissions = root["permissions"] else { return [] }
+        guard let p = permissions as? [String: Any] else { throw ClaudeAccounts.AccountError.unreadableSettings }
+        var rules: [String] = []
+        for key in ["deny", "ask"] {
+            guard let list = p[key] else { continue }
+            guard let texts = list as? [String] else { throw ClaudeAccounts.AccountError.unreadableSettings }
+            rules += texts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        var seen = Set<String>()
+        return rules.filter { seen.insert($0).inserted }
+    }
+
     /// An account run's command line. No `--bare`: that mode reads only an API key, never the
     /// account's own login. Instead no settings file is read but Spillover's own (`--setting-sources`
     /// empty: not the run folder's project or local settings, which could point the run elsewhere or
@@ -372,7 +398,8 @@ extension Delegates {
     /// starts, no slash command loads, and nothing is saved to the account's chats. A read-only run
     /// is also given only the read-only tools (`--tools`), not just allowed them.
     static func accountArguments(
-        task: String, model: ClaudeModel, directory: String, settings: String, write: Bool, bash: Bool, tools: String?
+        task: String, model: ClaudeModel, directory: String, settings: String, write: Bool, bash: Bool, tools: String?,
+        denied: [String] = []
     ) -> [String] {
         var args = childArguments(
             task: task, model: model.rawValue, directory: directory, settings: settings, write: write, bash: bash, tools: tools)
@@ -383,6 +410,8 @@ extension Delegates {
             let asked = (tools ?? readOnlyTools).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             args += ["--tools", asked.filter { readOnly.contains(Substring($0)) }.joined(separator: ",")]
         }
+        // The account's own deny and ask rules, one value each (a rule can hold commas and spaces).
+        for rule in denied { args += ["--disallowedTools", rule] }
         return args
     }
 
@@ -398,14 +427,15 @@ extension Delegates {
     }
 
     /// Runs `request` on `profile` with the tier's Claude model, and records the run.
-    func runOnAccount(_ request: Request, profile: Profile, directory: URL, claude: String, now: Date) throws -> CommandResult {
+    /// `denied`: the account's own deny and ask rules (`deniedRules`).
+    func runOnAccount(_ request: Request, profile: Profile, denied: [String], directory: URL, claude: String, now: Date) throws -> CommandResult {
         let accounts = ClaudeAccounts(env: env)
         try accounts.writeChildSettings()
         let tier = request.tier ?? .standard
         let model = accountModel(tier)
         let args = Self.accountArguments(
             task: request.task, model: model, directory: directory.path, settings: accounts.childSettingsFile.path,
-            write: request.write, bash: request.bash, tools: request.tools)
+            write: request.write, bash: request.bash, tools: request.tools, denied: denied)
         let started = Date()
         var result = runner.run(
             claude, args, env: Self.accountEnvironment(base: env.processEnv, profile: profile), timeout: request.timeout, stdin: nil,

@@ -137,7 +137,10 @@ The run is `claude -p` with the account's own folder (`ProfileEnvironment`), the
 gateway run (read-only unless `-w` or `-x`; a read-only run is also given only the read-only tools,
 `--tools`). Not `--bare`, which reads only an API key: instead an empty `--setting-sources` reads no
 settings file but Spillover's own (none of the run folder's project or local settings, which could
-point the run elsewhere or allow more tools; the login is not a setting),
+point the run elsewhere or allow more tools; the login is not a setting), the account's own
+`permissions.deny` and `permissions.ask` rules from its `settings.json` go along as `--disallowedTools`
+(nothing else from that file; a file that cannot be read means the account is not used for the run,
+which goes on to the next account or the providers and says why in stderr),
 `--settings delegate/claude-child-settings.json` turns hooks off, `--strict-mcp-config` starts no MCP
 server, `--disable-slash-commands` loads no slash commands, and `--no-session-persistence` saves
 nothing among the account's chats. Its environment is what a shell needs, the account's folder and

@@ -336,6 +336,68 @@ final class ClaudeDelegatesTests: XCTestCase {
         XCTAssertEqual(value("--setting-sources", writing.args), "")
     }
 
+    /// An account's own deny and ask rules go with a run on it; nothing else from its settings does.
+    func testTheAccountsOwnDenyAndAskRulesAreKept() throws {
+        let (box, env, runner, claude) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let a = try account("Roomy", used: 10, env: env)
+        try Delegates.ClaudeAccounts(env: env).set(a.id, on: true)
+        let work = try box.mkdir("work")
+        func run(write: Bool = false) throws -> FakeRunner.Call {
+            _ = try Delegates(env: env, runner: runner).delegate(Delegates.Request(task: "look", directory: work.path, write: write), now: now)
+            return try lastClaudeCall(runner, claude)
+        }
+        func disallowed(_ args: [String]) -> [String] {
+            args.indices.filter { args[$0] == "--disallowedTools" && $0 + 1 < args.count }.map { args[$0 + 1] }
+        }
+
+        XCTAssertEqual(disallowed(try run().args), [], "no settings file: no rules of its own")
+
+        let settings = """
+            {"env":{"LEAK_ME":"from-settings"},
+             "permissions":{"allow":["Bash(curl:*)"],"deny":["Read(./.env)","Bash(rm -rf:*)"],"ask":["WebFetch","Read(./.env)"]},
+             "hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"hook-was-copied"}]}]}}
+            """
+        try Data(settings.utf8).write(to: URL(fileURLWithPath: try XCTUnwrap(a.configDir)).appendingPathComponent("settings.json"))
+        for call in [try run(), try run(write: true)] {
+            XCTAssertEqual(disallowed(call.args), ["Read(./.env)", "Bash(rm -rf:*)", "WebFetch"], "deny and ask, each once")
+            let line = call.args.joined(separator: " ")
+            XCTAssertFalse(line.contains("curl"), "allow rules are not carried")
+            XCTAssertFalse(line.contains("LEAK_ME") || line.contains("from-settings"), "env is not carried")
+            XCTAssertFalse(line.contains("hook-was-copied"), "hooks are not carried")
+            XCTAssertNil(call.env?["LEAK_ME"])
+        }
+    }
+
+    /// An account whose own settings cannot be read is not used: the run goes on to the next
+    /// account, then the providers, and stderr says so by name.
+    func testAnAccountWhoseSettingsCannotBeReadIsNotUsed() throws {
+        let (box, env, runner, claude) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let roomy = try account("jane@example.com", used: 5, env: env)
+        let next = try account("Next", used: 30, env: env)
+        let accounts = Delegates.ClaudeAccounts(env: env)
+        try accounts.set(roomy.id, on: true)
+        try accounts.set(next.id, on: true)
+        let work = try box.mkdir("work")
+        let broken = URL(fileURLWithPath: try XCTUnwrap(roomy.configDir)).appendingPathComponent("settings.json")
+
+        for text in [#"{"permissions":{"deny":["Bash"]"#, #"{"permissions":{"deny":"Bash"}}"#, #"{"permissions":["deny"]}"#] {
+            try Data(text.utf8).write(to: broken)
+            let result = try Delegates(env: env, runner: runner).delegate(Delegates.Request(task: "look", directory: work.path), now: now)
+            let call = try lastClaudeCall(runner, claude)
+            XCTAssertEqual(call.env?[ProfileEnvironment.configDirKey], next.configDir, text)
+            XCTAssertFalse(runner.calls.contains { $0.env?[ProfileEnvironment.configDirKey] == roomy.configDir }, text)
+            XCTAssertTrue(result.stderr.contains("j***@example.com was not used"), result.stderr)
+            XCTAssertFalse(result.stderr.contains("jane@") || result.stderr.contains(box.home.path), "no email and no path")
+        }
+
+        // With no account left, the providers.
+        try Data("not json".utf8).write(to: URL(fileURLWithPath: try XCTUnwrap(next.configDir)).appendingPathComponent("settings.json"))
+        _ = try Delegates(env: env, runner: runner).delegate(Delegates.Request(task: "look", directory: work.path), now: now)
+        XCTAssertTrue(try lastClaudeCall(runner, claude).args.contains("--bare"))
+    }
+
     func testADelegatedRunIsNeverTakenForAChat() {
         XCTAssertFalse(SessionScanner.isChat(argv: ["-p", "task"], environment: [Delegates.runMarker: "1"]))
         XCTAssertTrue(SessionScanner.isChat(argv: ["-p", "task"], environment: [:]))

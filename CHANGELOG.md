@@ -10,7 +10,8 @@
   is not used. When no account is left, runs go to your providers as before. A read-only run that stops at an account's limit (or a rate limit, or Claude overloaded) goes on to the next account, then to the providers, and says which account it skipped; paused still means no
   run at all. The command, tiers and flags are the same, and runs stay read-only unless `-w` or
   `-x`. A run on an account reads none of its folder's Claude settings and runs without hooks, MCP
-  servers or commands (a read-only one has only the read-only tools), saves nothing among that
+  servers or commands (a read-only one has only the read-only tools), keeps the account's own deny
+  and ask rules as forbidden (an account whose settings cannot be read is skipped), saves nothing among that
   account's chats, and is never moved or counted as a move.
 - `spillover delegate usage`, `delegate accounts`, the Delegates screen and the MCP tools
   `delegates_status` and `delegate_spend` show runs per account, by name.

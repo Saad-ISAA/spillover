@@ -1237,6 +1237,7 @@ public struct Delegates {
         // override), and never from inside a delegated run.
         // An account found out of room moves the run on to the next one, then to the providers;
         // only while the run is read-only, as for the providers' models (nothing written yet).
+        // An account whose own settings cannot be read is not used either: its deny rules are not known.
         var skipped: [String] = []
         let accounts = request.model == nil && (env.processEnv[Self.modelOverride] ?? "").isEmpty && env.processEnv[Self.runMarker] == nil
             ? ClaudeAccounts(env: env).ranked(now: now) : []
@@ -1244,12 +1245,19 @@ public struct Delegates {
             let dir = try directory(request.directory)
             guard let claude = ClaudeCLI(env: env, runner: runner).claudePath() else { throw DelegateError.claudeMissing }
             for account in accounts {
-                var result = try runOnAccount(request, profile: account, directory: dir, claude: claude, now: now)
+                let denied: [String]
+                do {
+                    denied = try Self.deniedRules(account, env: env)
+                } catch {
+                    skipped.append("spillover: \(ClaudeAccounts.shown(account)) was not used: \(error.localizedDescription).\n")
+                    continue
+                }
+                var result = try runOnAccount(request, profile: account, denied: denied, directory: dir, claude: claude, now: now)
                 guard ClaudeAccounts.isOutOfRoom(result), !request.write, !request.bash else {
                     result.stderr = Self.skippedNote(skipped) + result.stderr
                     return result
                 }
-                skipped.append(ClaudeAccounts.shown(account))
+                skipped.append(Self.outOfRoomNote(ClaudeAccounts.shown(account)))
             }
         }
         var result = try delegateToProviders(request, now: now)
@@ -1257,9 +1265,11 @@ public struct Delegates {
         return result
     }
 
-    /// What stderr says first when accounts were skipped: names only, an email masked.
-    static func skippedNote(_ names: [String]) -> String {
-        names.map { "spillover: \($0) is out of room (limit, rate limit or overload); the run went on to the next one.\n" }.joined()
+    /// What stderr says first when accounts were skipped: names only, an email masked, no path.
+    static func skippedNote(_ lines: [String]) -> String { lines.joined() }
+
+    static func outOfRoomNote(_ name: String) -> String {
+        "spillover: \(name) is out of room (limit, rate limit or overload); the run went on to the next one.\n"
     }
 
     private func delegateToProviders(_ request: Request, now: Date) throws -> CommandResult {
