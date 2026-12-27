@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.31 (2026-12-28)
 
 - Delegated runs can go to your own signed-in Claude accounts first. Each account is off until
   you switch it on, under *Claude accounts* on the Delegates screen or with `spillover delegate
