@@ -30,18 +30,53 @@ public struct AccountUsageFetcher {
     /// when the account has no usage to report (not logged in, API key accounts, CLI missing).
     @discardableResult
     public func refresh(_ profile: Profile) -> UsageSnapshot? {
+        check(profile).snapshot
+    }
+
+    /// `refresh`, and how the check went (`LimitsRefresh.Outcome`). Claude's output is only
+    /// looked at for a few words that tell a lost login or too many requests apart; none of it
+    /// is kept or returned.
+    public func check(_ profile: Profile) -> (outcome: LimitsRefresh.Outcome, snapshot: UsageSnapshot?) {
+        var outcome = LimitsRefresh.Outcome.noClaude
         if let claude = ClaudeCLI(env: env, runner: runner).claudePath() {
             // A private working folder, and no saved session, so the check leaves no history.
             let folder = env.paths.tmpDir.appendingPathComponent("usage-check", isDirectory: true)
             try? SafeFS.ensureDir(env.paths.tmpDir)
             try? SafeFS.ensureDir(folder)
-            _ = runner.run(
+            let result = runner.run(
                 claude, Self.arguments,
                 env: ProfileEnvironment.apply(profile, to: env.processEnv), timeout: 45, stdin: nil,
                 directory: folder)
+            outcome = Self.classify(result)
         }
-        guard let snapshot = cached(profile) else { return nil }
-        return record(snapshot, login: AccountIdentity.current(profile, env: env)) ? snapshot : UsageStore(env: env).load(profileId: profile.id)
+        guard let snapshot = cached(profile) else {
+            return (outcome == .refreshed ? .noReading : outcome, nil)
+        }
+        let kept = record(snapshot, login: AccountIdentity.current(profile, env: env)) ? snapshot : UsageStore(env: env).load(profileId: profile.id)
+        return (outcome, kept)
+    }
+
+    /// How a `/usage` check ended. A clean exit counts as refreshed unless Claude reported an
+    /// error in its JSON answer.
+    static func classify(_ result: CommandResult) -> LimitsRefresh.Outcome {
+        if result.timedOut { return .failed }
+        var reportedError = !result.succeeded
+        var text = result.stderr
+        if let data = result.stdout.data(using: .utf8),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if json["is_error"] as? Bool == true { reportedError = true }
+            if let answer = json["result"] as? String { text += "\n" + answer }
+        } else {
+            text += "\n" + result.stdout
+        }
+        guard reportedError else { return .refreshed }
+        let lower = text.lowercased()
+        let rateLimited = ["rate limit", "rate_limit", "too many requests", "overloaded"].contains { lower.contains($0) }
+            || lower.range(of: #"\b429\b"#, options: .regularExpression) != nil
+        if rateLimited { return .rateLimited }
+        let signedOut = ["not logged in", "/login", "invalid api key", "oauth token", "authentication", "unauthorized", "log in"].contains { lower.contains($0) }
+            || lower.range(of: #"\b401\b"#, options: .regularExpression) != nil
+        return signedOut ? .signedOut : .failed
     }
 
     /// Picks up usage Claude saved for the account since Spillover last looked (the editor's usage

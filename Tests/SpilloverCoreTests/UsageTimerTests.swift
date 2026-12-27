@@ -24,10 +24,11 @@ final class UsageTimerTests: XCTestCase {
     }
 
     func testServiceRunsTheInstalledCLIOnce() {
-        let text = UsageTimer.serviceText(cli: "/home/example/.spillover/bin/spillover")
+        let text = UsageTimer.serviceText(cli: "/srv/example/.spillover/bin/spillover")
         XCTAssertTrue(text.hasPrefix(UsageTimer.marker))
         XCTAssertTrue(text.contains("Type=oneshot"))
-        XCTAssertTrue(text.contains("ExecStart=\"/home/example/.spillover/bin/spillover\" usage --refresh\n"))
+        // The fallback: it skips when the app (or anyone) refreshed within the cadence.
+        XCTAssertTrue(text.contains("ExecStart=\"/srv/example/.spillover/bin/spillover\" usage --refresh --if-due --by background\n"))
     }
 
     func testTimerInterval() {

@@ -218,6 +218,8 @@ struct LaunchOptions {
     /// The section the main window opens on.
     section: Option<String>,
     platform: &'static str,
+    /// This program's own path, for the start-at-login entry.
+    exe: Option<String>,
 }
 
 #[tauri::command]
@@ -226,6 +228,7 @@ fn launch_options() -> LaunchOptions {
         appearance: std::env::var("SPILLOVER_APPEARANCE").ok(),
         section: std::env::var("SPILLOVER_SECTION").ok(),
         platform: platform::NAME,
+        exe: std::env::current_exe().ok().and_then(|p| p.to_str().map(str::to_owned)),
     }
 }
 

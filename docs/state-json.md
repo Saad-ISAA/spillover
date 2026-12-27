@@ -140,8 +140,12 @@ was removed).
 checked, `extensionVersion` and `contract` (`ok`, `extensionNotFound`, `wrapperSettingMissing`,
 `wrapperScopeChanged`). Also `launcherInstalled`, `shellConnected`, `shellFiles` (the shell files
 the terminal block goes in, shortened with `~`), `herdr` (`found`: Herdr's `hc` command is on
-the PATH or in `~/.local/bin`; `on`: Spillover's use of it is turned on) and, on Linux only,
-`usageTimer` (whether the background limits refresh is installed).
+the PATH or in `~/.local/bin`; `on`: Spillover's use of it is turned on), `limitsRefresh` (when
+limits were last refreshed on this computer: `at`, `by` (`app`, `mac-app`, `background` or
+`command`) and `problems`, account id to `signed-out`, `rate-limited`, `no-reading`, `no-claude` or
+`failed` for accounts whose last check did not refresh; missing when never) and, on Linux only,
+`usageTimer` (whether the background limits refresh is installed) and `startAtLogin` (whether the
+desktop app starts at login).
 
 ### Policy
 
@@ -237,6 +241,7 @@ made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `genera
 | Terminals | `spillover install --shell`, `spillover uninstall --shell` |
 | Limit tracking | `spillover install --statusline --profile <id>`, `spillover uninstall --statusline --profile <id>` |
 | Background limits refresh (Linux) | `spillover install --usage-timer`, `spillover uninstall --usage-timer` |
+| Start the desktop app at login (Linux) | `spillover login-start on --app <path>`, `spillover login-start off` |
 | Images and video | `spillover delegate media image\|video set <provider/model>,...`; `spillover delegate media import-workflow <file> --name <name> --kind image\|video --server <name>`; `spillover delegate media remove-workflow <name>`; a ComfyUI server: `spillover delegate provider add <name> comfyui <url>` |
 | Make an image or a video | `spillover delegate image\|video "<prompt>" -o <file or folder> --json` (`--image <file>`, `--size WxH`, `-n N`, `--seconds N`, `--model <ref>`, `-t <seconds>`): prints `paths`, `model`, `seconds` (taken) and `skipped` (models that failed first, each `model` and `error`). |
 | Undo everything | `spillover uninstall` |

@@ -183,6 +183,20 @@ public struct StateReport: Encodable, Sendable {
         /// Orca: whether it is installed here, and whether Spillover's setup is on (`spillover
         /// orca on`). Whether it runs is `spillover orca status --json`.
         public var orca: OrcaState = OrcaState(found: false, on: false)
+        /// Linux: the desktop app starts at login (nil elsewhere).
+        public var startAtLogin: Bool? = nil
+        /// When limits were last refreshed on this computer, by what, and accounts whose last
+        /// check did not refresh (nil when never).
+        public var limitsRefresh: LimitsRefreshState? = nil
+    }
+
+    public struct LimitsRefreshState: Encodable, Sendable {
+        public let at: Date
+        /// app, mac-app, background or command.
+        public let by: String
+        /// Account id to signed-out, rate-limited, no-reading, no-claude or failed; refreshed
+        /// accounts are left out.
+        public let problems: [String: String]
     }
 
     public struct HerdrState: Encodable, Sendable {
@@ -501,16 +515,26 @@ extension StateReport {
         let home = env.home.path
         #if os(Linux)
         let timer: Bool? = UsageTimer(env: env).isInstalled
+        let startAtLogin: Bool? = LoginStart(env: env).isOn
         #else
         let timer: Bool? = nil
+        let startAtLogin: Bool? = nil
         #endif
-        return SetupState(
+        let refresh = LimitsRefresh(env: env).last().map { r in
+            LimitsRefreshState(
+                at: r.at, by: r.by.rawValue,
+                problems: r.accounts.filter { $0.value.outcome != .refreshed }.mapValues(\.outcome.rawValue))
+        }
+        var setup = SetupState(
             editors: editors, launcherInstalled: shim.isLauncherInstalled,
             shellConnected: rc.contains(where: RCFile.hasBlock(at:)),
             shellFiles: rc.map { $0.path.hasPrefix(home + "/") ? "~" + $0.path.dropFirst(home.count) : $0.path },
             usageTimer: timer,
             herdr: HerdrState(found: Herdr(env: env).isFound, on: AutoPolicyStore(env: env).current().herdr),
             orca: OrcaState(found: Orca(env: env).isInstalled, on: Orca(env: env).isOn))
+        setup.startAtLogin = startAtLogin
+        setup.limitsRefresh = refresh
+        return setup
     }
 
     /// Read-only: what the resume log knows about each chat stopped by a limit or paused at a cap.

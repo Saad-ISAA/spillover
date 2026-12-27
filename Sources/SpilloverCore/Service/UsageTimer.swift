@@ -1,19 +1,23 @@
 import Foundation
 
 /// A systemd user timer that refreshes every logged-in account's plan usage in the background
-/// (Linux, where there is no menu-bar app to do it).
+/// (Linux), as a fallback for when no Spillover app is running: a headless computer, or the app
+/// closed. While the app runs and refreshes, each run finds a recent refresh and does nothing
+/// (`LimitsRefresh`).
 ///
 /// Two files go into the user's systemd folder (`$XDG_CONFIG_HOME/systemd/user`, by default
-/// `~/.config/systemd/user`): `spillover-usage.service`, which runs `spillover usage --refresh`
-/// once, and `spillover-usage.timer`, which starts it on a schedule. Both carry a marker line;
+/// `~/.config/systemd/user`): `spillover-usage.service`, which runs
+/// `spillover usage --refresh --if-due --by background` once, and `spillover-usage.timer`, which
+/// starts it every `LimitsRefresh.cadence`. Neither holds a key, a token or an environment
+/// setting: the refresh reads each account's own login where Claude keeps it. Both carry a marker line;
 /// files without it are never changed or removed. `systemctl --user` is run through the command
 /// runner, and only when it can be found on PATH.
 public struct UsageTimer {
     public static let serviceName = "spillover-usage.service"
     public static let timerName = "spillover-usage.timer"
     public static let marker = "# Managed by Spillover (spillover install --usage-timer)."
-    /// Minutes between refreshes.
-    public static let defaultInterval = 15
+    /// Minutes between runs: the apps' cadence.
+    public static let defaultInterval = Int(LimitsRefresh.cadence / 60)
 
     private let env: SBEnvironment
     private let runner: CommandRunning
@@ -44,11 +48,12 @@ public struct UsageTimer {
         """
         \(marker)
         [Unit]
-        Description=Spillover: refresh plan usage for each account
+        Description=Spillover: refresh plan usage for each account when no app has
 
         [Service]
         Type=oneshot
-        ExecStart=\(execQuote(cli)) usage --refresh
+        ExecStart=\(execQuote(cli)) usage --refresh --if-due --by background
+        Nice=10
 
         """
     }
@@ -59,12 +64,12 @@ public struct UsageTimer {
         return """
             \(marker)
             [Unit]
-            Description=Spillover: refresh plan usage every \(every) minutes
+            Description=Spillover: refresh plan usage every \(every) minutes when no app has
 
             [Timer]
             OnStartupSec=2min
             OnUnitActiveSec=\(every)min
-            RandomizedDelaySec=30s
+            RandomizedDelaySec=15s
 
             [Install]
             WantedBy=timers.target
@@ -115,6 +120,20 @@ public struct UsageTimer {
         steps.append(systemctlStep(systemctl, ["daemon-reload"]))
         steps.append(systemctlStep(systemctl, ["enable", "--now", Self.timerName]))
         return steps
+    }
+
+    /// After an update: an installed timer of ours whose files differ from this version's is
+    /// written again (an earlier one refreshed every 15 minutes whether or not the app had).
+    /// Nothing happens when it is not installed.
+    public func refreshIfInstalled(minutes: Int = defaultInterval) -> [Setup.Step] {
+        guard isInstalled else { return [] }
+        let cli = env.paths.binDir.appendingPathComponent("spillover").path
+        let current = [serviceFile, timerFile].map { FileManager.default.contents(atPath: $0.path) }
+        let wanted = [Self.serviceText(cli: cli), Self.timerText(minutes: minutes)].map { Data($0.utf8) }
+        guard current != wanted.map(Optional.some) else { return [] }
+        return install(minutes: minutes).map {
+            $0.name == "usage timer" && $0.ok ? Setup.Step(name: "usage timer", ok: true, detail: "updated to refresh only when no app has") : $0
+        }
     }
 
     /// Stop and disable the timer, then remove both files if they are ours. When the timer

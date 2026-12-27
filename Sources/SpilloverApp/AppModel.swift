@@ -607,7 +607,8 @@ final class AppModel: ObservableObject {
         let env = self.env
         Task.detached(priority: .utility) {
             for p in targets {
-                AccountUsageFetcher(env: env).refresh(p)
+                // Recorded as the app's refresh, under the lock every refresher takes.
+                _ = LimitsRefresh(env: env).refreshOne(p, by: .macApp)
                 await MainActor.run {
                     self.checkingLimits.remove(p.id)
                     self.refreshUsageSnapshots()
