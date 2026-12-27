@@ -179,6 +179,6 @@
   .ficon { width: 22px; display: flex; justify-content: center; flex: none; }
   .openin { width: 40px; display: flex; justify-content: flex-end; gap: 3px; flex: none; }
   .usage { width: 150px; display: flex; gap: 10px; flex: none; }
-  .mcp { width: 130px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+  .mcp { width: 160px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
   .menu { width: 190px; display: flex; justify-content: flex-end; flex: none; }
 </style>

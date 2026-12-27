@@ -50,8 +50,10 @@ let help = """
       spillover mcp logout <name>             Forget its sign-in
       spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)
       spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
-                                              Run a headless agent on another provider's model
-                                              (read-only unless -w Edit/Write, -x Bash)
+                                              Run a headless agent: on your switched-on Claude
+                                              accounts first (delegate accounts), else on another
+                                              provider's model (read-only unless -w Edit/Write,
+                                              -x Bash; spillover delegate --help)
       spillover delegate image "<prompt>" [-o PATH|DIR] [--size WxH] [-n N] [--image IN] [--model REF] [--json]
       spillover delegate video "<prompt>" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]
                                           Make images or a video; prints the saved files' paths
@@ -69,6 +71,10 @@ let help = """
                                           How strongly Claude is told to delegate
       spillover delegate default <model> [--night <model>|none] [--window 17:00-03:00]
       spillover delegate usage [--json] [--since YYYY-MM-DD]
+      spillover delegate accounts [--json]    Your Claude accounts as delegate targets (all off at first)
+      spillover delegate accounts on|off <name>
+      spillover delegate accounts cap <name> <percent>
+                                          Stop using an account past this much of its limit (default 70)
       spillover delegate pause|resume         Refuse delegated runs until resumed
       spillover delegate import <folder>      Take in an existing LiteLLM gateway folder
       spillover delegate instructions on|off|preview
@@ -88,7 +94,9 @@ let help = """
       spillover folder model [<folder>] [--json]  What chats in a folder run on, and where that is set
       spillover folder model <folder> usual|haiku|sonnet|opus
                                               Claude as usual, or always this Claude model (and below)
-      spillover folder model <folder> --tier quick|standard|heavy [--yes]
+      spillover folder model <folder> --tier quick|standard|heavy [--accounts own|any|off] [--yes]
+      spillover folder model <folder> --accounts own|any|off
+                                          Which of your Claude accounts a tier's chats may start on
                                               A delegate tier's models: sends the folder's chats, and
                                               the folders' below it, to other model providers
       spillover folder model <folder> --reset Follow the folders above it again

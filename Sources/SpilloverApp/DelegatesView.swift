@@ -243,8 +243,64 @@ struct DelegatesView: View {
                 Button("Providers") { model.delegatesTab = .providers }.buttonStyle(LinkButtonStyle())
             }
         }
+        claudeAccountsPanel
         ForEach(state?.tiers ?? [], id: \.tier) { t in tierCard(t) }
         nightWindow
+    }
+
+    /// The owner's signed-in Claude accounts: each off until switched on, used first while under its cap.
+    private var claudeAccountsPanel: some View {
+        let accounts = state?.claudeAccounts ?? []
+        return Panel(padding: 18) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Claude accounts").font(TypeScale.section).foregroundStyle(Ink.text)
+                Text("Switched-on accounts take delegated runs first, on the tier's Claude model (Quick: Haiku, Standard and Heavy: Sonnet), the one with the most limit left. Past its cap, or with its limit not known, an account is skipped and runs go to the providers.")
+                    .font(TypeScale.meta).foregroundStyle(Ink.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if accounts.isEmpty {
+                Text("No account is signed in to Claude yet.").font(TypeScale.body).foregroundStyle(Ink.muted)
+            }
+            ForEach(accounts, id: \.id) { a in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(a.name).font(TypeScale.bodyStrong).foregroundStyle(Ink.text).lineLimit(1)
+                        Text(accountLine(a)).font(TypeScale.meta).foregroundStyle(a.on && !a.available ? Ink.muted : Ink.faint).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Dropdown(title: "Cap \(Int(a.cap.rounded()))%", look: .chip, help: "Stop using this account past this much of its limit") {
+                        [50, 60, 70, 80, 90].map { pct -> DropdownItem in
+                            .action("\(pct)%", checked: Int(a.cap.rounded()) == pct) {
+                                model.delegate(done: "\(a.name) is used up to \(pct)% of its limit.") {
+                                    try $0.claudeAccounts.setCap(a.id, percent: Double(pct))
+                                    return nil
+                                }
+                            }
+                        }
+                    }
+                    Toggle(isOn: Binding(
+                        get: { a.on },
+                        set: { on in
+                            model.delegate(done: on ? "Delegated runs may use \(a.name)." : "Delegated runs no longer use \(a.name).") {
+                                try $0.claudeAccounts.set(a.id, on: on)
+                                return nil
+                            }
+                        }
+                    )) {
+                        Text("Use \(a.name) for delegated runs")
+                    }
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                    .disabled(model.delegateBusy != nil)
+                }
+            }
+        }
+    }
+
+    private func accountLine(_ a: Delegates.ClaudeAccounts.Status) -> String {
+        let used = a.used.map { "\(Int($0.rounded()))% used" } ?? "Limit not known"
+        let runs = a.runs7Days == 0 ? "no runs this week" : "\(a.runs7Days) run\(a.runs7Days == 1 ? "" : "s") this week"
+        if !a.on { return "Off · \(used) · \(runs)" }
+        return (a.available ? "Available" : a.why) + " · \(runs)"
     }
 
     private func standardDay() -> [String] {

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Delegated runs can go to your own signed-in Claude accounts first. Each account is off until
+  you switch it on, under *Claude accounts* on the Delegates screen or with `spillover delegate
+  accounts on <name>`, and has a cap (default 70% of its limit used; `delegate accounts cap <name>
+  <percent>`). A run goes to the switched-on account under its cap with the most limit left, on the
+  tier's Claude model (Quick: Haiku, Standard and Heavy: Sonnet). An account whose limit is not known
+  is not used. When no account is left, runs go to your providers as before. A read-only run that stops at an account's limit (or a rate limit, or Claude overloaded) goes on to the next account, then to the providers, and says which account it skipped; paused still means no
+  run at all. The command, tiers and flags are the same, and runs stay read-only unless `-w` or
+  `-x`. A run on an account reads none of its folder's Claude settings and runs without hooks, MCP
+  servers or commands (a read-only one has only the read-only tools), keeps the account's own deny
+  and ask rules as forbidden (an account whose settings cannot be read is skipped), saves nothing among that
+  account's chats, and is never moved or counted as a move.
+- `spillover delegate usage`, `delegate accounts`, the Delegates screen and the MCP tools
+  `delegates_status` and `delegate_spend` show runs per account, by name.
+- A delegated run (on an account or a provider) is no longer listed among running chats.
+- `spillover delegate --help` explains where a run goes (switched-on Claude accounts first, then the
+  providers) and lists the `delegate accounts` commands.
+- A folder set to a delegate tier chooses whether its chats use your Claude accounts: *Folder's own
+  account* (the default, and what folders set earlier read as) starts a chat on the folder's account
+  when it is switched on for delegates and under its cap; *Any account with the most limit left*
+  starts it on that account, and the chat's history stays there; *Off* leaves folder chats as
+  before. Set it with the *Accounts* chip beside the folder's model, or `spillover folder model
+  <dir> --accounts own|any|off`. A chat started on another account is never moved as misplaced.
+  *Any* applies to new chats: a resumed or continued chat stays on the account that holds it.
 - Limits stay fresh on a computer where no Spillover app is running. On Linux, `spillover install`
   now sets up the background refresher (`spillover-usage.timer`), and an earlier one is updated: it
   checks every 3 minutes, the app's cadence, and refreshes only when nothing else has (the app, or
