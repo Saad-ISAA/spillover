@@ -279,6 +279,34 @@ struct Commands {
     // MARK: delegate
 
     /// `raw` is everything after `delegate`, for the getopts-style run options (-d -m -w -x -T -t).
+    /// `spillover delegate --help`.
+    static let delegateHelp = """
+        spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-T TOOLS] [-t SECS]
+
+        Runs a headless agent on the task and prints its answer. Where it runs:
+          1. Your Claude accounts switched on for delegates (all off at first), the one under its cap
+             with the most limit left, on the tier's Claude model (Quick: Haiku; Standard, Heavy: Sonnet).
+             A read-only run that meets an account's limit goes on to the next one.
+          2. Otherwise the tier's models on your providers, through the gateway.
+        A paused delegate (spillover delegate pause) runs nothing. -m, or a run started from inside a
+        delegated run, goes to the providers only.
+
+          --tier T     quick, standard (the default) or heavy
+          -d DIR       the folder the agent works in (default: here)
+          -m MODEL     one provider model, by name, for this run
+          -w           let it edit and write files (read-only otherwise)
+          -x           let it run shell commands
+          -T TOOLS     the tools it may use, comma-separated
+          -t SECS      give up after this long (default 900)
+
+        Your Claude accounts:
+          spillover delegate accounts [--json]           each account, on or off, its cap and use
+          spillover delegate accounts on|off <name>      use an account for delegated runs, or stop
+          spillover delegate accounts cap <name> <pct>   stop using it past this much of its limit (default 70)
+
+        Also: spillover delegate usage | pause | resume | providers | tier | image | video (spillover help)
+        """
+
     func delegate(_ raw: [String], _ args: Args) throws {
         let delegates = Delegates(env: env)
         let admin = [
@@ -294,6 +322,11 @@ struct Commands {
             return
         }
         let usage = "spillover delegate [--tier quick|standard|heavy] \"<task>\" [-d DIR] [-m MODEL] [-w] [-x] [-T TOOLS] [-t SECS]"
+            + "\n(spillover delegate --help for more)"
+        if raw.first == "-h" || raw.first == "--help" {
+            Out.line(Self.delegateHelp)
+            return
+        }
         var request = Delegates.Request(task: "", directory: FileManager.default.currentDirectoryPath)
         var words: [String] = []
         var i = 0

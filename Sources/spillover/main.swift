@@ -47,8 +47,10 @@ let help = """
       spillover mcp logout <name>             Forget its sign-in
       spillover mcp remove <name> [--forget]  Take it out (--forget deletes its sign-in too)
       spillover delegate [--tier quick|standard|heavy] "<task>" [-d DIR] [-m MODEL] [-w] [-x] [-t SECS]
-                                              Run a headless agent on another provider's model
-                                              (read-only unless -w Edit/Write, -x Bash)
+                                              Run a headless agent: on your switched-on Claude
+                                              accounts first (delegate accounts), else on another
+                                              provider's model (read-only unless -w Edit/Write,
+                                              -x Bash; spillover delegate --help)
       spillover delegate image "<prompt>" [-o PATH|DIR] [--size WxH] [-n N] [--image IN] [--model REF] [--json]
       spillover delegate video "<prompt>" [-o PATH|DIR] [--image START] [--seconds N] [--model REF] [-t SECS] [--json]
                                           Make images or a video; prints the saved files' paths

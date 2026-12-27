@@ -16,6 +16,8 @@
 - `spillover delegate usage`, `delegate accounts`, the Delegates screen and the MCP tools
   `delegates_status` and `delegate_spend` show runs per account, by name.
 - A delegated run (on an account or a provider) is no longer listed among running chats.
+- `spillover delegate --help` explains where a run goes (switched-on Claude accounts first, then the
+  providers) and lists the `delegate accounts` commands.
 - A folder set to a delegate tier chooses whether its chats use your Claude accounts: *Folder's own
   account* (the default, and what folders set earlier read as) starts a chat on the folder's account
   when it is switched on for delegates and under its cap; *Any account with the most limit left*
