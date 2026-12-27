@@ -36,6 +36,7 @@ second implementation appears.
 | Which account an Auto folder gets | `Routing/AutoPolicy.swift` (policy and `auto.json`), called only by the resolver | `AutoPolicyTests` |
 | Moving a conversation's history between accounts | `Sessions/Conversations.swift` (`ConversationStore`) | `ConversationTests` |
 | Ending another process (a chat being moved) | `Sessions/SessionControl.swift` | `testOnlySessionControlSignalsProcesses` |
+| Which of the owner's Claude accounts a delegated run goes to | `Delegate/ClaudeAccounts.swift` (`delegate/claude-accounts.json`), asked only by `Delegates.delegate` | `ClaudeDelegatesTests` |
 | Which gateway process is this home's | `Delegate/GatewayOwner.swift`, asked by `Delegates` before it stops or uses one | `GatewayOwnerTests`, `testOnlyDelegatesStopsAGateway` |
 | Keeping tests off the real services, port and processes | `Security/TestRunGuard.swift`, in the command runner and `SessionControl` | `testATestRunCannotReachTheRealServicesPortOrProcesses` |
 | Network | none — Spillover makes no requests | `testNoNetworkClients` |
@@ -106,12 +107,63 @@ by message id.
 
 `Sessions/SessionScanner.swift` lists the user's own `claude` processes with `proc_listallpids`,
 `proc_pidpath`, `sysctl(KERN_PROCARGS2)` and `proc_pidinfo(PROC_PIDVNODEPATHINFO)`. While parsing a
-process's arguments it keeps exactly four environment variables (`CLAUDE_CONFIG_DIR`,
-`SPILLOVER_PROFILE`, and Herdr's `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET`) and the conversation id
+process's arguments it keeps only the environment variables it needs (`CLAUDE_CONFIG_DIR`,
+`SPILLOVER_PROFILE`, the two below, and Herdr's and Orca's terminal and session ids) and the conversation id
 (`--resume`, or `--session-id`), and discards the rest. On Linux the same comes from
 `/proc/<pid>/cmdline` and `/proc/<pid>/environ`. Each session is compared with today's resolution
 of its folder to flag sessions that need moving after a reassignment (in Auto folders, only when
-their account ran low).
+their account ran low). A process with `SPILLOVER_DELEGATE_RUN` set is a delegated run, never a
+chat: it is not listed, so it is never moved, resumed or stopped (that variable is read too, and
+nothing else of it). A tier chat started on another account than its folder's (a folder set to
+*any account*) carries `SPILLOVER_CHAT_ACCOUNT=<account id>`; when that matches the account the chat
+runs on, the scanner takes it as that account's chat and never moves or stops it as misplaced.
+
+## Delegated runs on the owner's Claude accounts
+
+`spillover delegate` tries the owner's own signed-in Claude accounts before the gateway's
+providers (`Delegate/ClaudeAccounts.swift`). Every account is off until switched on (`delegate
+accounts on <name>`, or its switch on the Delegates screen). "Signed in" is the login fingerprint
+`AccountIdentity` reads from the account's state file; no credential is read. Each switched-on
+account has a cap, default 70% of its limit used. A run goes to the one, of the switched-on accounts
+under their cap, with the most limit left (the fullest of its 5-hour and weekly windows, as last
+read into `usage/`); at equal room, the one whose `PaceForecast` heads lower. An account with no
+reading, a reading taken on another login, at the cap set under Accounts, or close to running out
+(`AutoPolicy.isOutOfRoom`) is skipped: an unknown limit is never taken for room. With none left, the
+run goes to the providers exactly as before. A read-only run that fails because its account is out of room (its limit, a rate limit, Claude overloaded) moves on to the next account, then to the providers, and stderr names the account skipped (never its id or email); a timeout or a task's own failure returns as it is, and a run with `-w` or `-x` is never run again. A paused delegate refuses every run, as before. A run
+with `-m`, the model override, or started from inside a delegated run never takes an account.
+
+The run is `claude -p` with the account's own folder (`ProfileEnvironment`), the tier's Claude model
+(`Route.claude`; Quick: Haiku, Standard and Heavy: Sonnet, when unset) and the same tool rules as a
+gateway run (read-only unless `-w` or `-x`; a read-only run is also given only the read-only tools,
+`--tools`). Not `--bare`, which reads only an API key: instead an empty `--setting-sources` reads no
+settings file but Spillover's own (none of the run folder's project or local settings, which could
+point the run elsewhere or allow more tools; the login is not a setting), the account's own
+`permissions.deny` and `permissions.ask` rules from its `settings.json` go along as `--disallowedTools`
+(a file-path rule starting with one `/`, which a settings file reads against its own folder, is
+made absolute so it keeps that meaning; one that cannot be, such as a path with `..`, means the
+account is not used)
+(nothing else from that file; a file that cannot be read means the account is not used for the run,
+which goes on to the next account or the providers and says why in stderr),
+`--settings delegate/claude-child-settings.json` turns hooks off, `--strict-mcp-config` starts no MCP
+server, `--disable-slash-commands` loads no slash commands, and `--no-session-persistence` saves
+nothing among the account's chats. Its environment is what a shell needs, the account's folder and
+`SPILLOVER_DELEGATE_RUN=1`; no key, token or gateway address. It is not a move and touches no
+chat. Each run adds one line to `delegate/claude-runs.jsonl` (time, account id, tier, model, outcome,
+seconds; no task text), which `delegate usage`, `delegate accounts`, the Delegates screen and the
+MCP read tools (`delegates_status`, `delegate_spend`; account names only) count per account.
+
+A tier folder's chats can start on an account too, by the folder's choice (`accounts` in
+`folder-models.json`; `spillover folder model <dir> --accounts own|any|off`, or the *Accounts* chip
+beside the folder's model). *own* (the default, and what a folder set before the choice reads as):
+the chat starts on the folder's own account when that account is switched on for delegates and
+under its cap, on the tier's Claude model. *any*: it starts on the switched-on account under its cap
+with the most limit left, picked as for a delegated run; when that is not the folder's account,
+`LaunchPlanner` sets that account's folder and `SPILLOVER_CHAT_ACCOUNT`, and the chat's history stays
+on that account. *any* is for new chats only: a resumed or continued conversation is never given a
+newly picked account; it stays on the account that holds its history (marked as that account's
+chat when that is not the folder's) and is otherwise treated as *own*. *off*: folder chats run as before. In every case, a paused delegate, a named model
+(`SPILLOVER_MODEL`) or a chat started from inside a delegated run takes no account, and with no
+account available the chat goes to the providers as before.
 
 ## Herdr terminals
 
@@ -150,6 +202,8 @@ limit-resumes.json    chats stopped by a limit: room since, resumed or why not (
 awake.json            when to keep the Mac awake (off unless turned on)
 cap-pauses.json       chats paused at an account cap, until they are resumed (one week)
 tmp/                  short-lived Terminal scripts for login
+delegate/claude-accounts.json   which Claude accounts delegated runs may use, and their caps
+delegate/claude-runs.jsonl      one line per delegated run on a Claude account (no task text)
 ```
 
 

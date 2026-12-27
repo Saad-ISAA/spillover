@@ -1,7 +1,9 @@
 <script lang="ts">
   // What a folder's chats run on. A tier sends them to other providers, so it is asked about first.
   import { app } from "../lib/app.svelte";
-  import { modelChecked, modelHelp, modelLabel, offeredModels } from "../lib/folderModel";
+  import {
+    ACCOUNT_CHOICES, ANY_ACCOUNT_NOTE, accountsHelp, accountsLabel, accountsOf, modelChecked, modelHelp, modelLabel, offeredModels, showsAccounts,
+  } from "../lib/folderModel";
   import type { FolderModelChoice, RunsOn } from "../lib/types";
   import Dropdown, { action, divider, type DropdownItem } from "./Dropdown.svelte";
   import Modal from "./Modal.svelte";
@@ -18,6 +20,7 @@
 </script>
 
 {#if runsOn && choices.length}
+  <span class="fm">
   <Dropdown title={modelLabel(runsOn, choices)} look="chip" help={modelHelp(runsOn)} items={() => {
     const items: DropdownItem[] = [];
     for (const c of offeredModels(choices, runsOn)) {
@@ -27,6 +30,13 @@
     if (runsOn.setOn === folder) items.push(divider, action("Follow the folders above", () => void set(undefined)));
     return items;
   }} />
+  {#if showsAccounts(runsOn, folder)}
+    {@const r = runsOn}
+    <Dropdown title={accountsLabel(r)} look="chip" help={accountsHelp(r)}
+      items={() => ACCOUNT_CHOICES.map((a) => action(a.title, () => void app.setFolderAccounts(folder, a.id), accountsOf(r) === a.id))} />
+    {#if accountsOf(r) === "any"}<span class="t-meta c-faint note">{ANY_ACCOUNT_NOTE}</span>{/if}
+  {/if}
+  </span>
 {/if}
 
 {#if asking}
@@ -44,3 +54,8 @@
     </div>
   </Modal>
 {/if}
+
+<style>
+  .fm { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .note { max-width: 190px; text-align: right; }
+</style>

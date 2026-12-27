@@ -191,21 +191,23 @@ public struct SpilloverMcpTools {
     func delegates_status() -> McpServer.Tool {
         McpServer.Tool(
             name: "delegates_status",
-            description: "Are delegates on, and for which folders? Says whether delegating to other models is running or paused, whether the delegate gateway is up and answering, and which folders have a model or a delegate tier (quick, standard, heavy) set, and what each is. It only looks: it starts, stops and changes nothing.",
+            description: "Are delegates on, and for which folders? Says whether delegating is running or paused, which of the owner's Claude accounts are switched on for delegated runs (by name, with cap, limit left and whether a run could go there now), whether the delegate gateway is up and answering, and which folders have a model or a delegate tier (quick, standard, heavy) set, and what each is. It only looks: it starts, stops and changes nothing.",
             inputSchema: Self.schema()
         ) { raw in
             try McpArguments(raw).only([])
             let delegates = Delegates(env: env, runner: runner), models = FolderModels(env: env)
+            let ids = try accountIds()
             return Insights.delegatesNow(
                 paused: delegates.isPaused, gateway: delegates.gatewayStatus(),
-                folders: models.all().map { ($0, models.report(for: $0.folder, at: now())) }, problem: models.problem)
+                folders: models.all().map { ($0, models.report(for: $0.folder, at: now())) }, problem: models.problem,
+                accounts: Insights.claudeAccountsNow(Delegates.ClaudeAccounts(env: env).statuses(now: now()), name: ids.shown))
         }
     }
 
     func delegate_spend() -> McpServer.Tool {
         McpServer.Tool(
             name: "delegate_spend",
-            description: "How much work was delegated to other models through Spillover's gateway (tokens the Claude plan did not spend): calls and tokens, split into the day window and the night window, per model.",
+            description: "How much work was delegated to other models through Spillover's gateway (tokens the Claude plan did not spend): calls and tokens, split into the day window and the night window, per model; and the runs that went to the owner's own Claude accounts instead, per account name.",
             inputSchema: Self.schema(["days": ["type": "integer", "minimum": 1, "maximum": 90, "description": "How many days back, 1-90 (default 7)."]])
         ) { raw in
             let args = McpArguments(raw)
@@ -217,9 +219,13 @@ public struct SpilloverMcpTools {
             calendar.timeZone = zone
             let today = calendar.startOfDay(for: now())
             let since = calendar.date(byAdding: .day, value: 1 - days, to: today) ?? today
-            return Insights.spend(
+            var spend = Insights.spend(
                 ledger: delegates.readLedgerTail(maxBytes: 64 << 20), since: since, nightStart: config.nightStart, nightEnd: config.nightEnd,
                 timeZone: zone)
+            let ids = try accountIds()
+            spend.claudeAccounts = Insights.accountRuns(
+                Delegates.ClaudeAccounts(env: env).runs(since: Delegates.day(since, timeZone: zone)), name: ids.shown)
+            return spend
         }
     }
 

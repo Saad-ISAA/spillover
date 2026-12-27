@@ -18,6 +18,7 @@
   import Tabs from "../components/Tabs.svelte";
   import Dropdown, { action, note } from "../components/Dropdown.svelte";
   import DelegatesMedia from "./DelegatesMedia.svelte";
+  import { CAP_CHOICES, accountLine, accountsSummary } from "../lib/claudeAccounts";
 
   type Tab = "routing" | "media" | "providers" | "instructions" | "gateway";
   const tab = $derived(app.tab("delegates", "routing") as Tab);
@@ -301,7 +302,40 @@
     }
   });
   const providerOf = (m: string) => providers.find((p) => p.models.includes(m))?.name ?? "—";
+
+  // MARK: Claude accounts
+
+  const accounts = $derived(d?.claudeAccounts ?? []);
+  const setAccount = (id: string, name: string, on: boolean) =>
+    run(["accounts", on ? "on" : "off", id], on ? `Delegated runs may use ${name}.` : `Delegated runs no longer use ${name}.`);
+  const setCap = (id: string, name: string, pct: number) =>
+    run(["accounts", "cap", id, String(pct)], `${name} is used up to ${pct}% of its limit.`);
 </script>
+
+{#snippet accountsPanel()}
+  <div class="panel col" style="gap:10px">
+    <div class="col" style="gap:2px">
+      <span class="t-section">Claude accounts</span>
+      <span class="t-meta c-faint">Switched-on accounts take delegated runs first, on the tier's Claude model, the one with the most limit left. Past its cap, or with its limit not known, an account is skipped and runs go to the providers.</span>
+    </div>
+    {#if accounts.length === 0}
+      <span class="t-body c-muted">No account is signed in to Claude yet.</span>
+    {:else}
+      {#each accounts as a (a.id)}
+        <div class="row" style="gap:10px;align-items:center;min-width:0">
+          <div class="col" style="gap:2px;flex:1;min-width:0">
+            <span class="t-strong truncate">{a.name}</span>
+            <span class="t-meta truncate" class:c-faint={!a.on || a.available} class:c-muted={a.on && !a.available}>{accountLine(a)}</span>
+          </div>
+          <Dropdown title="Cap {Math.round(a.cap)}%" look="chip" help="Stop using this account past this much of its limit"
+            items={() => CAP_CHOICES.map((pct) => action(`${pct}%`, () => setCap(a.id, a.name, pct), Math.round(a.cap) === pct))} />
+          <Switch checked={a.on} label="Use {a.name} for delegated runs" onchange={(on) => setAccount(a.id, a.name, on)} />
+        </div>
+      {/each}
+      <span class="t-meta c-muted">{accountsSummary(accounts, !!d?.paused)}</span>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet modelList(t: DelegateTier, night: boolean)}
   {@const own = t.tier === "standard" || t.models.length > 0}
@@ -403,6 +437,7 @@
 
   {#if tab === "routing"}
     <span class="t-body c-muted">Each kind of work runs on the first working model in its list. Night models take over inside the night window.</span>
+    {@render accountsPanel()}
     {#if models.length === 0}
       <Notice icon="info" tone="neutral" text="Add a provider with models first, under Providers." />
     {/if}
