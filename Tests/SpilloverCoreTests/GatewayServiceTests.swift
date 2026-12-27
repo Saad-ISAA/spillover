@@ -413,7 +413,34 @@ final class GatewayServiceTests: XCTestCase {
 
         init(_ box: Sandbox, _ d: Delegates, python: String) {
             (self.box, self.d, self.python) = (box, d, python)
-            port = Int.random(in: 41000..<60000)
+            port = Self.freePort()
+        }
+
+        /// A port nothing listens on: the system picks one for a socket bound to port 0, which is
+        /// then closed and handed to the launcher. A random pick could land on a port in use.
+        static func freePort() -> Int {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            precondition(fd >= 0, "socket: \(errno)")
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            #if canImport(Darwin)
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = 0
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let bound = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr -> Bool in
+                    bind(fd, ptr, len) == 0 && getsockname(fd, ptr, &len) == 0
+                }
+            }
+            precondition(bound, "bind: \(errno)")
+            return Int(UInt16(bigEndian: addr.sin_port))
         }
 
         func start(_ extra: [String] = []) throws {
