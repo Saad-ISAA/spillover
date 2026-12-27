@@ -94,6 +94,25 @@ stored one, whatever its time, and that account's history starts again. The app 
 every 30 seconds, hides readings from another login and refreshes limits at once when a login
 changes. Two accounts with the same fingerprint hold one login, and Accounts says so.
 
+Every refresh of limits goes through `LimitsRefresh`, which records when it ran, what ran it (the
+Mac app, the Linux app, the background refresher or `spillover usage --refresh`) and one word per
+account (`refreshed`, `signed-out`, `rate-limited`, `no-reading`, `no-claude`, `failed`) in
+`usage/refresh.json` (0600), under a lock (`usage/refresh.lock`) so two refreshers never run at
+once. The apps refresh every 3 minutes while they run. On Linux the background refresher, a systemd
+user timer (`spillover-usage.timer`, set up by `spillover install` and removed by `spillover
+uninstall`), runs `spillover usage --refresh --if-due --by background` every 3 minutes; it does
+nothing when anyone refreshed within those 3 minutes, or within 4 when an app did (that app is about
+to check again), so it only takes over on a computer with no app running. The Linux app in turn
+skips its scheduled check when the background refresher or a command checked within the cadence.
+One account failing never stops the others; the journal gets counts only, no account names. The
+unit files hold no keys or environment settings. On macOS the app (which the cask always installs)
+does the refreshing and opens at login if asked, so no background refresher is installed there.
+
+The packaged Linux app (`/usr/bin/spillover-desktop`) turns on Start at login the first time it runs:
+an XDG autostart entry (`~/.config/autostart/spillover.desktop`, `Exec=... --hidden`) that starts it
+in the tray. The choice is remembered (`~/.spillover/login-start.json`), so an entry turned off in
+Setup or in the desktop's startup settings is not put back. `spillover uninstall` removes it.
+
 Optionally, in Terminal chats, Claude Code passes `rate_limits` (5-hour, 7-day, spend limit) to the statusline command on stdin.
 `spillover statusline` stores them per profile (`usage/<profile>.json`) and then runs the user's
 original statusline with the same input. Profile detection: `SPILLOVER_PROFILE` (set by the

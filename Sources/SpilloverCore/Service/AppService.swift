@@ -102,16 +102,19 @@ public final class AppService {
 
     // MARK: Usage
 
-    #if os(Linux)
-    /// Refresh plan usage for every account with a saved login, one at a time, the way the
-    /// menu-bar app does on macOS. Returns the ids of the accounts that reported usage.
+    /// Refresh plan usage for every account, one at a time, the way the apps do, and record when
+    /// and by what (`LimitsRefresh`). An account without a saved login is recorded as signed out
+    /// without running anything. With `ifDue`, nothing runs when someone refreshed recently.
     @discardableResult
-    public func refreshUsage() -> [String] {
-        ((try? profiles.all()) ?? [])
-            .filter(hasSavedLogin)
-            .compactMap { refreshLimits($0) == nil ? nil : $0.id }
+    public func refreshUsage(by: LimitsRefresh.Source = .command, ifDue: Bool = false) -> LimitsRefresh.RunResult {
+        LimitsRefresh(env: env, runner: runner, hasLogin: hasSavedLogin).run((try? profiles.all()) ?? [], by: by, ifDue: ifDue)
     }
-    #endif
+
+    /// One account's limits, recorded as a refresh by `by`. Nil when another refresher is
+    /// running right now (it covers this account too).
+    public func refreshLimits(_ profile: Profile, by: LimitsRefresh.Source) -> LimitsRefresh.Outcome? {
+        LimitsRefresh(env: env, runner: runner, hasLogin: hasSavedLogin).refreshOne(profile, by: by)
+    }
 
     /// Whether the account has a login to check limits with. On Linux the login is a file whose
     /// existence is enough (it is never read); elsewhere the check itself finds out.

@@ -8,8 +8,11 @@ let version = "0.1.30"
 let platformHelp = "\n" + """
 
     Linux:
-      spillover install --usage-timer         systemd user timer that refreshes usage every 15 min
-      spillover usage --refresh               Refresh usage for every account with a login now
+      spillover install --usage-timer         Background limits refresh (systemd user timer, every 3 min,
+                                              only when no app refreshed; plain install sets it up too)
+      spillover usage --refresh [--if-due]    Refresh limits for every account now (--if-due: skip
+                                              when anyone refreshed within 3 min)
+      spillover login-start [on|off|default] [--app <path>]  Start the desktop app at login
     """
 #else
 let platformHelp = ""
@@ -166,6 +169,10 @@ do {
         try commands.install(args)
     case "uninstall":
         try commands.uninstall(args)
+    #if os(Linux)
+    case "login-start":
+        try commands.loginStart(args)
+    #endif
     case "usage":
         if args.flag("json") { try commands.usageJSON(args) } else { try commands.usage(args) }
     case "sessions":

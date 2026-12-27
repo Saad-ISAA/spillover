@@ -13,11 +13,13 @@
   import AppIcon from "../components/AppIcon.svelte";
   import Modal from "../components/Modal.svelte";
   import Connections from "./Connections.svelte";
+  import { refreshSentence } from "../lib/limitsRefresh";
 
   let confirmUndo = $state(false);
   let replaceTarget = $state<EditorState | undefined>(undefined);
 
   const setup = $derived(app.state?.setup);
+  const accountNames = $derived(Object.fromEntries(app.accounts.map((a) => [a.id, a.name])));
   const policy = $derived(app.state?.policy);
   const editors = $derived((setup?.editors ?? []).filter((e) => e.status !== "notFound"));
   const shellFiles = $derived(fmt.list(setup?.shellFiles ?? ["~/.bashrc"]));
@@ -61,7 +63,7 @@
   {@render settingRow("Connections", "Whether Spillover reaches Herdr and Orca. It finds them by itself unless you change where it looks. Herdr chats can move into Orca here; set each folder's account in Folders & bots.", connections)}
 
   {#if setup?.usageTimer !== undefined}
-    {@render settingRow("Background refresh", "Keeps every account's limits fresh while this window is closed, the way /usage does. No message is sent.", timer)}
+    {@render settingRow("Background refresh", "Keeps every account's limits fresh when Spillover is not running, the way /usage does. It checks only when this app has not. No message is sent.", timer)}
   {/if}
 
   {@render settingRow("Limit tracking", "Each account records its limits through its Claude statusline. Your own statusline keeps working.", tracking)}
@@ -271,8 +273,9 @@
 {/snippet}
 
 {#snippet timer()}
-  {@render switchLine("Refresh limits every 15 minutes", setup?.usageTimer ?? false, (on) => app.setUsageTimer(on))}
-  <span class="t-meta c-faint">Installs a systemd user timer (spillover-usage.timer). Remove it here or with spillover uninstall.</span>
+  {@render switchLine("Refresh limits when this app is not running", setup?.usageTimer ?? false, (on) => app.setUsageTimer(on))}
+  <span class="t-meta c-faint">{refreshSentence(setup?.limitsRefresh, accountNames, (d) => fmt.relative(d, app.now))}</span>
+  <span class="t-meta c-faint">Installs a systemd user timer (spillover-usage.timer) that checks every 3 minutes. Remove it here or with spillover uninstall.</span>
 {/snippet}
 
 {#snippet tracking()}
@@ -298,6 +301,10 @@
     </div>
     <div class="rule"></div>
     {@render switchLine("Show the fullest limit next to the tray icon", app.showPercentInTray, (on) => app.setShowPercentInTray(on))}
+    {#if setup?.startAtLogin !== undefined && app.exe}
+      <div class="rule"></div>
+      {@render switchLine("Start Spillover at login", setup.startAtLogin, (on) => app.setStartAtLogin(on))}
+    {/if}
   </div>
 {/snippet}
 

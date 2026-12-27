@@ -67,8 +67,9 @@ public struct FrontEndCommands {
     /// One account's limits check: whether it ran, and the reading it now has.
     public struct LimitsRow: Encodable, Equatable {
         public let profileId: String
-        /// checked (Claude was asked), noLogin (nothing to check with) or noReading (asked, but no
-        /// limits came back: an API key account, or the Claude CLI is missing).
+        /// checked (Claude was asked), noLogin (nothing to check with), noReading (asked, but no
+        /// limits came back: an API key account, or the Claude CLI is missing), signedOut,
+        /// rateLimited, failed, or busy (another refresher is checking right now).
         public let outcome: String
         /// When the reading now on record was taken, if there is one.
         public let capturedAt: Date?
@@ -76,13 +77,23 @@ public struct FrontEndCommands {
 
     /// Asks Claude for the limits of every account with a login, or only `profileId`, one account
     /// at a time, the way the macOS app does. No message is sent and no login data is read.
-    public func refreshLimits(profileId: String? = nil) throws -> [LimitsRow] {
+    public func refreshLimits(profileId: String? = nil, by: LimitsRefresh.Source = .command) throws -> [LimitsRow] {
         try selected(profileId).map { p in
             guard service.hasSavedLogin(p) else {
                 return LimitsRow(profileId: p.id, outcome: "noLogin", capturedAt: UsageStore(env: env).load(profileId: p.id)?.capturedAt)
             }
-            let reading = service.refreshLimits(p)
-            return LimitsRow(profileId: p.id, outcome: reading == nil ? "noReading" : "checked", capturedAt: reading?.capturedAt)
+            let outcome = service.refreshLimits(p, by: by)
+            let reading = UsageStore(env: env).load(profileId: p.id)
+            let word: String
+            switch outcome {
+            case nil: word = "busy"
+            case .refreshed?: word = "checked"
+            case .signedOut?: word = "signedOut"
+            case .rateLimited?: word = "rateLimited"
+            case .noReading?, .noClaude?: word = "noReading"
+            case .failed?: word = "failed"
+            }
+            return LimitsRow(profileId: p.id, outcome: word, capturedAt: reading?.capturedAt)
         }
     }
 

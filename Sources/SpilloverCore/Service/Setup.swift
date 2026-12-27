@@ -110,6 +110,23 @@ public struct Setup {
     public func disconnectUsageTimer(runner: CommandRunning = SystemCommandRunner()) -> [Step] {
         UsageTimer(env: env, runner: runner).uninstall()
     }
+
+    /// After an update: an installed usage timer runs this version's fallback-only refresh.
+    public func refreshUsageTimer(runner: CommandRunning = SystemCommandRunner()) -> [Step] {
+        UsageTimer(env: env, runner: runner).refreshIfInstalled()
+    }
+
+    /// Linux: the desktop app starts at login (see `LoginStart`). With `ifUnset`, only the
+    /// packaged app's first run, and only when no choice is on record.
+    public func connectLoginStart(app: String, ifUnset: Bool = false) -> [Step] {
+        let start = LoginStart(env: env)
+        if ifUnset { return start.applyDefault(app: app).map { [$0] } ?? [] }
+        return [start.set(true, app: app)]
+    }
+
+    public func disconnectLoginStart() -> [Step] {
+        [LoginStart(env: env).set(false, app: LoginStart.packagedApp)]
+    }
     #endif
 
     /// After an update: the delegate gateway's service, when there is one, runs this version's
@@ -145,6 +162,7 @@ public struct Setup {
         }
         #if os(Linux)
         steps += disconnectUsageTimer()
+        steps += LoginStart(env: env).uninstall()
         #endif
         do {
             if try Delegates(env: env).uninstallGatewayService() {

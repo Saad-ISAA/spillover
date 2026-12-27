@@ -16,7 +16,9 @@ extension Commands {
     }
 
     func usageJSON(_ args: Args) throws {
-        if args.flag("refresh") { return try print(frontEnd.refreshLimits(profileId: args.option("profile"))) }
+        if args.flag("refresh") {
+            return try print(frontEnd.refreshLimits(profileId: args.option("profile"), by: try Commands.refreshSource(args)))
+        }
         if args.flag("follow") { return try print(frontEnd.followLimits()) }
         try print(frontEnd.usage(days: FrontEndCommands.days(args.option("days")), profileId: args.option("profile")))
     }

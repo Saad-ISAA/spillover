@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Limits stay fresh on a computer where no Spillover app is running. On Linux, `spillover install`
+  now sets up the background refresher (`spillover-usage.timer`), and an earlier one is updated: it
+  checks every 3 minutes, the app's cadence, and refreshes only when nothing else has (the app, or
+  `spillover usage --refresh`), so limits are never asked for twice. A lock keeps two refreshers
+  from running at once. A signed-out or rate-limited account is recorded as such and the others
+  still refresh; the journal gets counts only.
+- `spillover usage` says when limits were last refreshed, by what, and which accounts did not
+  refresh. Setup on Linux shows the same under Background refresh.
+- Linux: Start Spillover at login, in Setup > Preferences. The installed package turns it on the
+  first time it runs (hidden in the tray); turned off, it stays off. Until now nothing started the
+  app after a reboot, so its limits stopped updating. `spillover login-start on|off` does the same.
+
 ## 0.1.30 (2026-12-21)
 
 - Linux: on the MCP servers page each server is one row again, with its buttons on the right. A

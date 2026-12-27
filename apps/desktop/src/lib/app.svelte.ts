@@ -9,6 +9,7 @@ import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
 import { folderModelArgs } from "./folderModel";
+import { refreshedElsewhere } from "./limitsRefresh";
 import { askTab, dropTab, newTab, tabAnswer, tabArgs, tabFolders, takeTab, type FolderTabState } from "./folderTab";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, UsageSummary,
@@ -78,6 +79,8 @@ class AppState {
   appearance = $state<Appearance>((localStorage.getItem("appearance") as Appearance) ?? "system");
   showPercentInTray = $state(localStorage.getItem("showPercentInTray") === "true");
   platform = $state("linux");
+  /** This program's path (for the start-at-login entry). */
+  exe = $state<string | undefined>(undefined);
   /** Chats being moved, by pid: the target account. */
   moving = $state<Record<number, string>>({});
   /** Stopped chats whose account has had room long enough to continue now, by conversation id. */
@@ -316,10 +319,13 @@ class AppState {
   start(view: View = "main") {
     this.view = view;
     fmt.home = "";
-    void invoke<{ appearance?: Appearance; section?: Section; platform: string }>("launch_options").then((o) => {
+    void invoke<{ appearance?: Appearance; section?: Section; platform: string; exe?: string }>("launch_options").then((o) => {
       if (o.appearance) this.appearance = o.appearance;
       if (o.section) this.section = o.section;
       this.platform = o.platform;
+      this.exe = o.exe;
+      // The packaged app starts at login unless someone chose otherwise (asked once).
+      if (view === "main" && o.platform === "linux" && o.exe) void cli(["login-start", "default", "--app", o.exe]);
     }).catch(() => {});
     if (view === "main") {
       // A move to Orca cut off by a quit is marked failed, with how to pick the chat up.
@@ -343,7 +349,8 @@ class AppState {
       if (this.ticks % 20 === 0 && !this.scanning) void this.scanUsage();
       if (this.view === "main" && this.ticks % LIMITS_EVERY_TICKS === 0) {
         void this.refreshState();
-        void this.refreshLimits();
+        // The background refresher or a command may have just checked: not twice.
+        if (!refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
       } else if (this.view === "main") {
         void this.followSavedLimits().then(() => this.refreshState());
       } else {
@@ -365,7 +372,7 @@ class AppState {
     void this.checkStoppedChats();
     void this.refreshLogins();
     void this.scanUsage();
-    if (this.view === "main") void this.refreshLimits();
+    if (this.view === "main" && !refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
   }
 
   /** Asks Claude for every logged-in account's limits, one account at a time, in the
@@ -379,7 +386,7 @@ class AppState {
     this.checkingLimits = Object.fromEntries(targets.map((id) => [id, true as const]));
     void this.announceLimits();
     for (const id of targets) {
-      await cli(["usage", "--refresh", "--profile", id, "--json"]);
+      await cli(["usage", "--refresh", "--profile", id, "--by", "app", "--json"]);
       delete this.checkingLimits[id];
       void this.announceLimits();
       await this.refreshState();
@@ -869,8 +876,15 @@ class AppState {
 
   setUsageTimer(on: boolean) {
     return on
-      ? this.change(["install", "--usage-timer"], "Limits now refresh every 15 minutes, even while this window is closed.")
+      ? this.change(["install", "--usage-timer"], "Limits now refresh in the background whenever this app has not checked them.")
       : this.change(["uninstall", "--usage-timer"]);
+  }
+
+  setStartAtLogin(on: boolean) {
+    if (!this.exe) return Promise.resolve(false);
+    return on
+      ? this.change(["login-start", "on", "--app", this.exe], "Spillover will start in the tray when you log in.")
+      : this.change(["login-start", "off"]);
   }
 
   uninstallEverything() {

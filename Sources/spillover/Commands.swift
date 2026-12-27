@@ -1021,7 +1021,14 @@ struct Commands {
         for editor in editors { steps.append(setup.connectEditor(editor, force: args.flag("force"))) }
         if args.flag("shell") || wantsAll { steps += setup.connectShell() }
         #if os(Linux)
-        if args.flag("usage-timer") || wantsAll { steps += setup.connectUsageTimer() }
+        // The background refresher is a fallback that does nothing while an app refreshes, so a
+        // plain install sets it up too; a timer from an earlier version is brought up to date.
+        let plain = args.option("editor") == nil && !args.flag("shell") && !args.flag("statusline")
+        if args.flag("usage-timer") || wantsAll || plain {
+            steps += setup.connectUsageTimer()
+        } else {
+            steps += setup.refreshUsageTimer()
+        }
         #endif
         if args.flag("statusline") || wantsAll {
             var profiles = try service.allProfiles()
@@ -1063,21 +1070,51 @@ struct Commands {
         Out.line("Profiles, logins and folder assignments were kept. Delete ~/.spillover to remove them too.")
     }
 
+    #if os(Linux)
+    /// `spillover login-start [on|off|default] --app <path>`: the desktop app starts at login.
+    /// `default` is the packaged app's first run (on, unless a choice is on record).
+    func loginStart(_ args: Args) throws {
+        let setup = Setup(env: env)
+        let action = args.positionals.dropFirst().first
+        let app = args.option("app") ?? LoginStart.packagedApp
+        let steps: [Setup.Step]
+        switch action {
+        case nil:
+            Out.line(LoginStart(env: env).isOn ? "on" : "off")
+            return
+        case "on": steps = setup.connectLoginStart(app: app)
+        case "off": steps = setup.disconnectLoginStart()
+        case "default": steps = setup.connectLoginStart(app: app, ifUnset: true)
+        default: throw CLIError.usage("spillover login-start [on|off|default] [--app <path>]")
+        }
+        report(steps)
+        if steps.contains(where: { !$0.ok }) { exit(1) }
+    }
+    #endif
+
     private func report(_ steps: [Setup.Step]) {
         for s in steps { Out.line("\(s.ok ? "✓" : "✗") \(s.name): \(s.detail)") }
     }
 
     // MARK: usage
 
+    /// `--by app|mac-app|background|command` (default command): who is refreshing.
+    static func refreshSource(_ args: Args) throws -> LimitsRefresh.Source {
+        guard let by = args.option("by") else { return .command }
+        guard let source = LimitsRefresh.Source(rawValue: by) else {
+            throw CLIError.usage("Unknown --by '\(by)'. One of: \(LimitsRefresh.Source.allCases.map(\.rawValue).joined(separator: ", "))")
+        }
+        return source
+    }
+
     func usage(_ args: Args) throws {
-        #if os(Linux)
         if args.flag("refresh") {
-            // Run by the usage timer: refresh, print one line, no report.
-            let refreshed = service.refreshUsage()
-            Out.line("Refreshed usage for \(refreshed.count) account(s)\(refreshed.isEmpty ? "" : ": " + refreshed.joined(separator: ", ")).")
+            // `--if-due` is the background refresher (the usage timer): it skips when anyone
+            // refreshed within the cadence. One line, counts only: it goes to the journal.
+            let result = service.refreshUsage(by: try Self.refreshSource(args), ifDue: args.flag("if-due"))
+            Out.line(LimitsRefresh.logLine(result, now: Date()))
             return
         }
-        #endif
         let days = Int(args.option("days") ?? "7") ?? 7
         let since = Date().addingTimeInterval(-Double(days) * 86400)
         let prices = PriceTable.load(env: env)
@@ -1101,6 +1138,13 @@ struct Commands {
             Out.line(line)
             let top = report.byProject.sorted { $0.value.total > $1.value.total }.prefix(3)
             for (project, totals) in top { Out.line("    \(Out.tokens(totals.total))  \(project)") }
+        }
+        let names = Dictionary(try service.allProfiles().map { ($0.id, $0.displayName) }, uniquingKeysWith: { a, _ in a })
+        Out.line()
+        if let last = LimitsRefresh(env: env).last() {
+            Out.line("Limits last refreshed \(LimitsRefresh.summary(last, names: names, now: Date())).")
+        } else {
+            Out.line("Limits have not been refreshed on this computer yet (spillover usage --refresh).")
         }
         let ranked = HeadroomAdvisor.rank(profiles: try service.allProfiles(), snapshots: snapshots)
         if let best = ranked.first, best.peakPercentage != nil {

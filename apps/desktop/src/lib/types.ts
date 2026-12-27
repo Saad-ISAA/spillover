@@ -183,6 +183,18 @@ export interface SetupState {
   herdr?: { found: boolean; on: boolean };
   /** Orca: installed here, and Spillover's setup turned on (`spillover orca on`). */
   orca?: { found: boolean; on: boolean };
+  /** Linux: this app starts at login (an XDG autostart entry). */
+  startAtLogin?: boolean;
+  /** When limits were last refreshed on this computer, and by what. */
+  limitsRefresh?: LimitsRefreshState;
+}
+
+export interface LimitsRefreshState {
+  at: string;
+  /** app, mac-app, background or command. */
+  by: string;
+  /** Account id to signed-out, rate-limited, no-reading, no-claude or failed. */
+  problems?: Record<string, string>;
 }
 
 export interface Policy {
