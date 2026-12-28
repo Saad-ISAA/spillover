@@ -413,7 +413,50 @@ final class GatewayServiceTests: XCTestCase {
 
         init(_ box: Sandbox, _ d: Delegates, python: String) {
             (self.box, self.d, self.python) = (box, d, python)
-            port = Int.random(in: 41000..<60000)
+            port = Self.freePort()
+        }
+
+        /// A port nothing listens on: the system picks one for a socket bound to port 0, which is
+        /// then closed and handed to the launcher. A random pick could land on a port in use.
+        static func freePort() -> Int {
+            let fd = Sockets.socket()
+            precondition(fd >= 0, "socket: \(errno)")
+            defer { Sockets.close(fd) }
+            var addr = sockaddr_in()
+            #if canImport(Darwin)
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = 0
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let bound = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr -> Bool in
+                    Sockets.bind(fd, ptr, len) && Sockets.getsockname(fd, ptr, &len)
+                }
+            }
+            precondition(bound, "bind: \(errno)")
+            return Int(UInt16(bigEndian: addr.sin_port))
+        }
+
+        /// The C socket calls, named by their module: inside a type, Swift can take `bind` and
+        /// the like for methods of the same name (Apple's Swift does for `bind`).
+        enum Sockets {
+            #if canImport(Darwin)
+            static func socket() -> Int32 { Darwin.socket(AF_INET, SOCK_STREAM, 0) }
+            static func close(_ fd: Int32) { _ = Darwin.close(fd) }
+            static func bind(_ fd: Int32, _ a: UnsafePointer<sockaddr>, _ len: socklen_t) -> Bool { Darwin.bind(fd, a, len) == 0 }
+            static func getsockname(_ fd: Int32, _ a: UnsafeMutablePointer<sockaddr>, _ len: inout socklen_t) -> Bool {
+                Darwin.getsockname(fd, a, &len) == 0
+            }
+            #else
+            static func socket() -> Int32 { Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0) }
+            static func close(_ fd: Int32) { _ = Glibc.close(fd) }
+            static func bind(_ fd: Int32, _ a: UnsafePointer<sockaddr>, _ len: socklen_t) -> Bool { Glibc.bind(fd, a, len) == 0 }
+            static func getsockname(_ fd: Int32, _ a: UnsafeMutablePointer<sockaddr>, _ len: inout socklen_t) -> Bool {
+                Glibc.getsockname(fd, a, &len) == 0
+            }
+            #endif
         }
 
         func start(_ extra: [String] = []) throws {
