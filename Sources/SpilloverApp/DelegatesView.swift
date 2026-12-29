@@ -943,7 +943,7 @@ struct DelegatesView: View {
                                 .font(TypeScale.body.monospacedDigit()).foregroundStyle(h == nil ? Ink.faint : Ink.muted)
                             HStack(spacing: 5) {
                                 ModelHealthDot(state: state, model: m)
-                                Text(h == nil ? "Not checked" : (h!.ok ? "Answering" : "Not answering"))
+                                Text(h == nil ? "Not checked" : (h!.ok ? "Answering" : (h!.notServed != nil ? "Not in the gateway" : "Not answering")))
                                     .font(TypeScale.body).foregroundStyle(Ink.text)
                             }
                             Text(h?.answeredBy ?? "–").font(TypeScale.body).foregroundStyle(h?.answeredBy == nil ? Ink.faint : Ink.text)
@@ -977,6 +977,7 @@ struct ModelHealthDot: View {
         guard let h = state?.modelHealth.first(where: { $0.model == model }) else { return "Not checked yet" }
         let time = Date(timeIntervalSince1970: h.checkedAt).formatted(date: .omitted, time: .shortened)
         if h.ok { return "Answering, checked \(time)" }
+        if let why = h.notServed { return "\(why.prefix(1).uppercased())\(why.dropFirst()), checked \(time)" }
         let by = h.answeredBy.map { " (the gateway used \($0) instead)" } ?? ""
         return "Not answering\(by), checked \(time)"
     }

@@ -64,8 +64,11 @@
         return;
       }
       try {
-        const r = Object.values(JSON.parse(out) as Record<string, { ok: boolean }>);
-        checkResult = `${r.filter((x) => x.ok).length} of ${r.length} models answering`;
+        const all = Object.values(JSON.parse(out) as Record<string, { ok: boolean; notServed?: string }>);
+        const r = all.filter((x) => !x.notServed);
+        const skipped = all.length - r.length;
+        checkResult = `${r.filter((x) => x.ok).length} of ${r.length} models answering`
+          + (skipped ? `, ${skipped} not in the gateway (no key)` : "");
       } catch {
         checkResult = "Checked";
       }
@@ -104,9 +107,10 @@
     const h = health(m);
     if (!h) return "Not checked yet";
     if (h.ok) return `Answering, checked ${clock(h.checkedAt)}`;
+    if (h.notServed) return `${h.notServed[0].toUpperCase()}${h.notServed.slice(1)}, checked ${clock(h.checkedAt)}`;
     return `Not answering${h.answeredBy ? ` (the gateway used ${h.answeredBy} instead)` : ""}, checked ${clock(h.checkedAt)}`;
   }
-  const healthTone = (m: string) => { const h = health(m); return !h ? "grey" : h.ok ? "ok" : "bad"; };
+  const healthTone = (m: string) => { const h = health(m); return !h || h.notServed ? "grey" : h.ok ? "ok" : "bad"; };
 
   async function saveKey(p: DelegateProvider) {
     const k = key;
@@ -679,7 +683,7 @@
                 <td>
                   <span class="row" style="gap:6px">
                     <StatusDot tone={!h ? "neutral" : h.ok ? "positive" : "negative"} />
-                    <span>{!h ? "Not checked" : h.ok ? "Answering" : h.answeredBy ? `Answered by ${h.answeredBy}` : "Not answering"}</span>
+                    <span>{!h ? "Not checked" : h.ok ? "Answering" : h.notServed ? "Not in the gateway" : h.answeredBy ? `Answered by ${h.answeredBy}` : "Not answering"}</span>
                   </span>
                 </td>
                 <td style="text-align:right">

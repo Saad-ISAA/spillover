@@ -151,6 +151,9 @@ public struct Delegates {
         public var checkedAt: Double
         /// The model that really answered, when the gateway handed the request to another one.
         public var answeredBy: String?
+        /// Why the gateway does not serve this model (its provider has no key, or no provider has
+        /// it); the check then sends nothing.
+        public var notServed: String?
     }
 
     public struct Config: Codable, Equatable, Sendable {
@@ -387,6 +390,7 @@ public struct Delegates {
         public let ok: Bool
         public let checkedAt: Double
         public let answeredBy: String?
+        public var notServed: String?
     }
 
     public struct Request: Sendable {
@@ -583,7 +587,9 @@ public struct Delegates {
             usageByModel: Self.byModel(rows.filter { $0.day >= weekStart }),
             usageByDay: Self.byDay(rows, days: (0..<7).reversed().map { Self.day(now.addingTimeInterval(-Double($0) * 86400)) }),
             modelHealth: health.keys.sorted().map {
-                ModelHealthStatus(model: $0, ok: health[$0]!.ok, checkedAt: health[$0]!.checkedAt, answeredBy: health[$0]!.answeredBy)
+                ModelHealthStatus(
+                    model: $0, ok: health[$0]!.ok, checkedAt: health[$0]!.checkedAt, answeredBy: health[$0]!.answeredBy,
+                    notServed: health[$0]!.notServed)
             })
         state.media = mediaState(config: config, ledger: ledgerText, since: weekStart)
         state.paused = isPaused
@@ -1184,7 +1190,13 @@ public struct Delegates {
 
     private func probe(_ model: String) -> ModelHealth {
         let now = Date().timeIntervalSince1970
-        guard !model.isEmpty, look().up, let curl = tool("curl"), let key = loadKeys()[Self.gatewayKeyName] else {
+        let keys = loadKeys()
+        // A model the gateway's configuration does not list would only come back as an error (and
+        // a traceback in its log): say why instead, and send nothing.
+        if !model.isEmpty, let why = Self.notServed(model, config: load(), keyed: Self.keyed(load(), keys: keys)) {
+            return ModelHealth(ok: false, checkedAt: now, notServed: why)
+        }
+        guard !model.isEmpty, look().up, let curl = tool("curl"), let key = keys[Self.gatewayKeyName] else {
             return ModelHealth(ok: false, checkedAt: now)
         }
         let body = Self.json(["model": model, "max_tokens": 8, "messages": [["role": "user", "content": "hi"]]] as [String: Any])
@@ -1702,10 +1714,34 @@ public struct Delegates {
         return lines.joined(separator: "\n")
     }
 
-    /// Settings the agents start with: every gateway model in the model picker.
-    static func childSettings(_ config: Config) -> Data {
+    /// The providers that have a key: only these are in the gateway's configuration.
+    static func keyed(_ config: Config, keys: [String: String]) -> Set<String> {
+        Set(config.providers.map(\.name).filter { !(keys[keyName(for: $0)] ?? "").isEmpty })
+    }
+
+    /// The model names `litellmYAML` lists for the same configuration and keys.
+    static func servedModels(_ config: Config, keyed: Set<String>) -> [String] {
+        let usable = config.providers.filter { keyed.contains($0.name) && $0.kind != .comfyui }
+        var served = usable.flatMap { $0.models.map { split($0).name } }
+        let target = config.defaultModel.flatMap { d in usable.isEmpty ? nil : config.provider(serving: d) }
+            .flatMap { keyed.contains($0.0.name) ? $0 : nil }
+        if target != nil { served += aliasIds.filter { !served.contains($0) } }
+        return served
+    }
+
+    /// Why the gateway does not serve `model`; nil when it does.
+    static func notServed(_ model: String, config: Config, keyed: Set<String>) -> String? {
+        if servedModels(config, keyed: keyed).contains(model) { return nil }
+        if let (p, _) = config.provider(serving: model), !keyed.contains(p.name), p.kind != .comfyui {
+            return "not in the gateway: '\(p.name)' has no key (set one: spillover delegate key \(p.name))"
+        }
+        return "not in the gateway: no provider with a key serves it"
+    }
+
+    /// Settings the agents start with: every model the gateway serves in the model picker.
+    static func childSettings(_ config: Config, keyed: Set<String>) -> Data {
         var options: [[String: Any]] = []
-        for p in config.providers {
+        for p in config.providers where keyed.contains(p.name) && p.kind != .comfyui {
             for m in p.models {
                 options.append([
                     "model": split(m).name, "label": split(m).name,
@@ -2133,10 +2169,10 @@ public struct Delegates {
 
     private func writeGenerated(_ config: Config, keys: [String: String]) throws {
         try SafeFS.ensureDir(folder)
-        let keyed = Set(config.providers.map(\.name).filter { !(keys[Self.keyName(for: $0)] ?? "").isEmpty })
+        let keyed = Self.keyed(config, keys: keys)
         let files: [(URL, Data)] = [
             (gatewayConfig, Data(Self.litellmYAML(config, keyed: keyed).utf8)),
-            (childSettingsFile, Self.childSettings(config)),
+            (childSettingsFile, Self.childSettings(config, keyed: keyed)),
             (loggerFile, Data(Self.usageLogger.utf8)),
         ]
         for (url, data) in files where (try? Data(contentsOf: url)) != data {

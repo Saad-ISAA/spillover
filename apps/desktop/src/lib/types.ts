@@ -447,6 +447,8 @@ export interface DelegateModelHealth {
   checkedAt: number;
   /** The model that really answered, when the gateway handed the request to another one. */
   answeredBy?: string;
+  /** Why the gateway does not serve this model (its provider has no key); the check sent nothing. */
+  notServed?: string;
 }
 
 export type DelegateTierName = "quick" | "standard" | "heavy";

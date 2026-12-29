@@ -906,6 +906,7 @@ struct Commands {
             }
             Out.table([["MODEL", "RESULT"]] + found.keys.sorted().map { m in
                 let h = found[m]!
+                if let why = h.notServed { return [m, "SKIPPED (\(why))"] }
                 return [m, h.ok ? "OK" : (h.answeredBy.map { "FAIL (the gateway answered with \($0))" } ?? "FAIL")]
             })
             if found.values.contains(where: { !$0.ok }) {
@@ -917,6 +918,7 @@ struct Commands {
             if ok {
                 Out.line("OK   gateway and provider reachable (\(model))")
             } else {
+                if let why = d.loadHealth()[model]?.notServed { throw CLIError.failed("SKIPPED \(model): \(why)") }
                 if let other = d.loadHealth()[model]?.answeredBy {
                     throw CLIError.failed("FAIL \(model) is not answering; the gateway answered with \(other) instead")
                 }
