@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.32 (2026-12-29)
 
 - On Linux, chats stopped by a usage limit now resume by themselves in Orca when Orca is on,
   even with Herdr off. Before, the app only resumed them when Herdr was on.
