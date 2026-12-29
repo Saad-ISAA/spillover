@@ -10,6 +10,7 @@ import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
 import { folderAccountsArgs, folderModelArgs } from "./folderModel";
 import { refreshedElsewhere } from "./limitsRefresh";
+import { resumesAutomatically, resumesDueChats } from "./autoResume";
 import { askTab, dropTab, newTab, tabAnswer, tabArgs, tabFolders, takeTab, type FolderTabState } from "./folderTab";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, TierAccounts, UsageSummary,
@@ -127,7 +128,11 @@ class AppState {
   /** Chats stopped by a limit are resumed without a click: on macOS by typing into their editor
    *  panel, elsewhere in their Herdr terminal or through Orca. */
   get resumesAutomatically(): boolean {
-    return !!this.state?.policy.resumeChats && (!this.linux || this.herdrOn || this.orcaOn);
+    return resumesAutomatically({ ...this.resumeHosts, linux: this.linux });
+  }
+
+  private get resumeHosts() {
+    return { resumeChats: !!this.state?.policy.resumeChats, herdrOn: this.herdrOn, orcaOn: this.orcaOn };
   }
 
   /** What `spillover orca status --json` said last (Setup shows it). */
@@ -766,16 +771,16 @@ class AppState {
     if (!out.ok) return;
     const check = JSON.parse(out.stdout) as ResumeCheck;
     this.dueChats = Object.fromEntries(check.due.map((d) => [d.conversationId, true as const]));
-    if (this.view === "main" && this.state?.policy.resumeChats && this.herdrOn && check.due.length) {
-      await this.resumeInHerdr(check.due.map((d) => d.conversationId));
+    if (this.view === "main" && resumesDueChats(this.resumeHosts) && check.due.length) {
+      await this.resumeDue(check.due.map((d) => d.conversationId));
     }
   }
 
   private resuming = false;
 
-  /** Due chats that run in Herdr terminals are resumed there, one at a time. The others keep
-   *  their Continue button. */
-  private async resumeInHerdr(ids: string[]) {
+  /** Due chats that run in Herdr terminals or in Orca are resumed there, one at a time. The
+   *  others keep their Continue button. */
+  private async resumeDue(ids: string[]) {
     if (this.resuming) return;
     this.resuming = true;
     try {

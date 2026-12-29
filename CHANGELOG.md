@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- On Linux, chats stopped by a usage limit now resume by themselves in Orca when Orca is on,
+  even with Herdr off. Before, the app only resumed them when Herdr was on.
+
 ## 0.1.31 (2026-12-28)
 
 - Delegated runs can go to your own signed-in Claude accounts first. Each account is off until
