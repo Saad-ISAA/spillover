@@ -192,7 +192,9 @@ block "Let Claude delegate" writes for these settings; `instructionsConflict` is
 `~/.claude/CLAUDE.md` also has a delegation section of its own. `usageByModel` (most requests
 first) and `usageByDay` (oldest first, each `day`, `requests` and `tokens`) cover the last 7 days.
 `modelHealth` lists what the last check or run found per model: `model`, `ok`, `checkedAt` (epoch
-seconds) and `answeredBy` (set when the gateway quietly answered with another model). A run uses
+seconds), `answeredBy` (set when the gateway quietly answered with another model) and `notServed`
+(set when the gateway does not have the model, for instance because its provider has no key; the
+check then sends nothing, and the text says why). A run uses
 the first model of its list that is not failing.
 
 A provider's `kind` can also be `comfyui`: a ComfyUI server, with no key and no chat models; its

@@ -488,6 +488,61 @@ final class DelegatesTests: XCTestCase {
         XCTAssertTrue(String(decoding: call.stdin ?? Data(), as: UTF8.self).contains("x-api-key: sk-spillover-"))
     }
 
+    func testAProviderWithoutAKeyIsInNeitherTheGatewayNorThePicker() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.addProvider(name: "lab-box", kind: .openai, baseURL: "https://lab.example/v1", models: ["vision-7"])
+
+        let served = { Delegates.parseLiteLLM(box.read(d.gatewayConfig)).models.map(\.name) }
+        XCTAssertFalse(served().contains("vision-7"))
+        XCTAssertFalse(box.read(d.childSettingsFile).contains("vision-7"), "the picker offers only what the gateway serves")
+        XCTAssertTrue(box.read(d.childSettingsFile).contains("alpha-1"))
+        let keyed = Delegates.keyed(d.config(), keys: d.loadKeys())
+        XCTAssertEqual(Delegates.servedModels(d.config(), keyed: keyed), served())
+        XCTAssertEqual(
+            Delegates.notServed("vision-7", config: d.config(), keyed: keyed),
+            "not in the gateway: 'lab-box' has no key (set one: spillover delegate key lab-box)")
+        XCTAssertNil(Delegates.notServed("alpha-1", config: d.config(), keyed: keyed))
+        XCTAssertNil(Delegates.notServed("claude-sonnet-5", config: d.config(), keyed: keyed), "the picker's alias is served")
+
+        try d.setKey("lab-box", key: "lb-test-key-000")
+        XCTAssertTrue(served().contains("vision-7"))
+        XCTAssertTrue(box.read(d.childSettingsFile).contains("vision-7"))
+        XCTAssertEqual(Delegates.servedModels(d.config(), keyed: Delegates.keyed(d.config(), keys: d.loadKeys())), served())
+    }
+
+    func testCheckSendsNothingForAModelTheGatewayDoesNotServe() throws {
+        let (box, env, runner, _) = try setup()
+        defer { withExtendedLifetime(box) {} }
+        let d = Delegates(env: env, runner: runner)
+        try configured(d)
+        try d.addProvider(name: "lab-box", kind: .openai, baseURL: "https://lab.example/v1", models: ["vision-7"])
+        _ = try d.delegate(.init(task: "t", directory: box.home.path))  // makes the gateway key
+        runner.handler = { exe, args in
+            guard exe.hasSuffix("/curl") else { return CommandResult(status: 0) }
+            let asked = ["alpha-1", "alpha-2", "auto-pick"].first { m in args.contains { $0.contains("\"model\":\"\(m)\"") } }
+            return CommandResult(status: 0, stdout: asked.map { self.reply($0) } ?? "")
+        }
+        let found = d.checkModels()
+        XCTAssertEqual(found["alpha-1"]?.ok, true)
+        XCTAssertEqual(found["vision-7"]?.ok, false)
+        XCTAssertEqual(found["vision-7"]?.notServed?.contains("'lab-box' has no key"), true)
+        XCTAssertNil(found["alpha-1"]?.notServed)
+        let sent = runner.calls.filter { $0.executable.hasSuffix("/curl") }.flatMap(\.args).joined(separator: " ")
+        XCTAssertTrue(sent.contains("\"model\":\"alpha-1\""))
+        XCTAssertFalse(sent.contains("vision-7"), "nothing is sent for a model the gateway does not have")
+
+        let one = d.checkGateway(model: "vision-7")
+        XCTAssertFalse(one.ok)
+        XCTAssertNotNil(d.loadHealth()["vision-7"]?.notServed)
+        XCTAssertEqual(d.state().modelHealth.first { $0.model == "vision-7" }?.notServed, d.loadHealth()["vision-7"]?.notServed)
+        // An older health file without the field still reads.
+        let old = try JSONDecoder().decode([String: Delegates.ModelHealth].self, from: Data(#"{"m":{"ok":true,"checkedAt":1}}"#.utf8))
+        XCTAssertNil(old["m"]?.notServed)
+    }
+
     func testInstallPinsLiteLLMAndPrisma() throws {
         let (box, env, runner, _) = try setup()
         defer { withExtendedLifetime(box) {} }

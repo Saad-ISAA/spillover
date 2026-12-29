@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A provider with no key is no longer offered in the delegated agents' model picker; the gateway
+  never served it. `spillover delegate gateway check` and the app's Check no longer send a request
+  for such a model (which left an "Invalid model name" error in the gateway log): they show it as
+  not in the gateway and name the provider that needs a key.
+
 ## 0.1.32 (2026-12-29)
 
 - On Linux, chats stopped by a usage limit now resume by themselves in Orca when Orca is on,
