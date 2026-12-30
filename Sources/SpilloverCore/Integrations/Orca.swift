@@ -399,13 +399,41 @@ public struct Orca: Sendable {
 
     // MARK: Which bot
 
-    /// Orca's key for a bot's tools (`hostMcpWorkspaceKey`, unique per bot). With a name, the bot
-    /// of that name, asked as an outside caller. Without one, the bot whose chat started this
-    /// process: Orca's command finds it from the chat's session (its id and spawn token, checked
-    /// by Orca's server), so a process outside a bot's chat gets no key, whatever folder it is in.
-    /// The token values are passed on to Orca's own command, never read.
-    public func botKey(named name: String?) throws -> String {
-        let out = try run(["bot", "tools", "--json"] + (name.map { ["--bot", $0] } ?? []), asCaller: name == nil)
+    /// The name of the bot whose chat started this process. Orca's command finds it from the
+    /// chat's session, so a process outside a bot's chat gets no name, whatever folder it is in.
+    /// The session's values are passed on to Orca's own command, never read. `bot chats` because
+    /// `bot tools`, which finds the bot the same way, first starts a Claude in the bot's folder to
+    /// try its tools: many seconds, and no answer at all when that Claude is slow to end. The
+    /// answer also lists the bot's chats; only the bot's name is taken from it.
+    public func callingBot() throws -> String {
+        let out = try run(["bot", "chats", "--json"], asCaller: true)
+        guard let name = Self.parseCallingBot(out) else { throw Failure.failed("Orca did not name the chat's bot") }
+        return name
+    }
+
+    /// Pure rule (tested): `result.bot` of `bot chats --json`.
+    static func parseCallingBot(_ json: String) -> String? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            obj["ok"] as? Bool != false, let result = obj["result"] as? [String: Any],
+            let name = result["bot"] as? String, !name.isEmpty
+        else { return nil }
+        return name
+    }
+
+    /// The id of this computer's bot of that name: a new bot given an old one's name has another.
+    /// Throws when more than one has the name (in any case, as Orca reads names), since the name
+    /// Orca gives for a chat would then not say which bot it is.
+    public func botId(named name: String) throws -> String {
+        let named = try bots().filter { $0.server == nil && $0.name.lowercased() == name.lowercased() }
+        guard let bot = named.first else { throw Failure.failed("No bot named \(name)") }
+        guard named.count == 1 else { throw Failure.failed("More than one bot is named \(name)") }
+        return bot.id
+    }
+
+    /// Orca's key for the tools of the bot of that name (`hostMcpWorkspaceKey`, unique per bot).
+    /// Slow, and it can fail on a busy computer (see `callingBot`), so not for a server's start.
+    public func botKey(named name: String) throws -> String {
+        let out = try run(["bot", "tools", "--json", "--bot", name])
         guard let key = Self.parseBotKey(out) else { throw Failure.failed("Orca did not name the bot's tools") }
         return key
     }

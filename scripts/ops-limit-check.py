@@ -81,8 +81,15 @@ write(home + "/plug/.mcp.json", {"mcpServers": {"plugin": server("plugin")}})
 write(home + "/plug/hooks/hooks.json", {"modules": ["./register.ts"]})
 write(home + "/plug/hooks/register.ts", MOD % ran)
 write(home + "/shared.json", {"mcpServers": {"shared": server("shared")}})
-write(home + "/.spillover/mcp-server.json", {"opsBot": {"name": "Ops Bot", "key": "folder:ops", "setAt": "2026-01-01T00:00:00Z", "folder": bot}})
-write(home + "/bin/orca-ide", "#!/bin/sh\necho '{\"ok\":true,\"result\":{\"own\":[],\"hostMcpWorkspaceKey\":\"folder:ops\"}}'\n", 0o700)
+write(home + "/.spillover/mcp-server.json", {"opsBot": {"name": "Ops Bot", "key": "folder:ops", "botId": "id-ops", "setAt": "2026-01-01T00:00:00Z", "folder": bot}})
+# Orca on a busy computer: what tries the bot's tools first fails, the rest answers.
+write(home + "/bin/orca-ide", """#!/bin/sh
+case "$1 $2" in
+  "bot chats") echo '{"ok":true,"result":{"bot":"Ops Bot","chats":[]}}' ;;
+  "bot list") echo '{"ok":true,"result":{"bots":[{"id":"id-ops","name":"Ops Bot"}]}}' ;;
+  *) echo '{"ok":false,"error":{"code":"x","message":"Claude Code tool check is still closing. Try again once it stops."}}'; exit 1 ;;
+esac
+""", 0o700)
 os.makedirs(home + "/shims", mode=0o700)
 shutil.copy(build + "/spillover-launch", home + "/shims/claude")
 for folder in [home, home + "/.spillover", home + "/.orca", home + "/.orca/bots", bot]:

@@ -6,6 +6,11 @@
   never served it. `spillover delegate gateway check` and the app's Check no longer send a request
   for such a model (which left an "Invalid model name" error in the gateway log): they show it as
   not in the gateway and name the provider that needs a key.
+- The ops bot's chats no longer start without their tools on a busy computer. The act server asked
+  Orca which bot it was started by with a command that first tries out all of the bot's tools, twice,
+  and that could take longer than the 30 seconds a chat waits, or fail. It now uses quick ones. For an
+  ops bot set before this version, run `spillover mcp-server ops-bot <bot name>` once more; otherwise
+  the first start does the slow check one last time.
 - After an update, the copies of `spillover` and `spillover-launch` in `~/.spillover/bin`, which chats,
   editors and MCP servers start, follow by themselves. On Linux they stayed on the old version until
   `spillover install` was run; on a Mac, `spillover` did when `spillover-launch` had not changed.

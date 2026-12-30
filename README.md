@@ -185,7 +185,7 @@ spillover mcp-server call limit_forecast   # run one read tool in the terminal
 spillover mcp-server ops-bot "Ops Bot"  # prints the exact `orca bot tools add …` line to run
 ```
 
-Before it starts, the server checks four things: the chat has the limit described below, the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, which its server checks, not from the folder or anything in a config. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
+Before it starts, the server checks four things: the chat has the limit described below, the ops bot is set, `--bot` names it, and Orca confirms that the chat which started the server belongs to that bot. Orca's own command answers from the chat's session, not from the folder or anything in a config, and the bot must be the very one you set, not a new one with its name. So a copied config in another bot's tools, or a run from a terminal, gets no act tools.
 
 **The ops bot can use only Spillover's tools.** Every chat that starts in its folder, resumed and moved ones too, has the tools of its own act server and nothing else: no shell, files, web, subagents, browser, memory, other MCP servers or anything else Claude offers, whatever the account, a plugin or Orca adds, and also with permissions skipped. Calls to anything else are refused. The act server serves only chats that run with this limit, so after naming the ops bot, or updating from a version without the limit, restart its open chats. A chat started with `SPILLOVER_BYPASS=1` is not limited and gets no act tools.
 
