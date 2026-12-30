@@ -109,6 +109,10 @@ One account failing never stops the others; the journal gets counts only, no acc
 unit files hold no keys or environment settings. On macOS the app (which the cask always installs)
 does the refreshing and opens at login if asked, so no background refresher is installed there.
 
+After an update the copies in `~/.spillover/bin` follow the installed programs
+(`Setup.refreshCopies`): the Mac app checks when it starts, and on Linux every `spillover` command run
+from the package or from the copy itself does. The launcher does not check, so a chat's start stays quick.
+
 The packaged Linux app (`/usr/bin/spillover-desktop`) turns on Start at login the first time it runs:
 an XDG autostart entry (`~/.config/autostart/spillover.desktop`, `Exec=... --hidden`) that starts it
 in the tray. The choice is remembered (`~/.spillover/login-start.json`), so an entry turned off in

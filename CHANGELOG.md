@@ -6,6 +6,9 @@
   never served it. `spillover delegate gateway check` and the app's Check no longer send a request
   for such a model (which left an "Invalid model name" error in the gateway log): they show it as
   not in the gateway and name the provider that needs a key.
+- After an update, the copies of `spillover` and `spillover-launch` in `~/.spillover/bin`, which chats,
+  editors and MCP servers start, follow by themselves. On Linux they stayed on the old version until
+  `spillover install` was run; on a Mac, `spillover` did when `spillover-launch` had not changed.
 
 ## 0.1.32 (2026-12-29)
 

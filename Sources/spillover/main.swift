@@ -155,6 +155,15 @@ let env = SBEnvironment.live()
 let args = Args(Array(CommandLine.arguments.dropFirst()))
 let commands = Commands(env: env)
 
+#if os(Linux)
+// A package update replaces the programs in /usr/bin only (it never touches a home folder), so
+// the copies in ~/.spillover/bin follow here. Silent: stdout may be JSON or an MCP server's.
+if let running = Bundle.main.executableURL {
+    let setup = Setup(env: env)
+    if let package = setup.packageDir(running: running) { setup.refreshCopies(from: package, onlyOlder: true) }
+}
+#endif
+
 do {
     switch args.positional(0) {
     case nil, "help", "-h", "--help":
