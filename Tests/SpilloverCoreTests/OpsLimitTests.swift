@@ -171,9 +171,9 @@ final class OpsLimitTests: XCTestCase {
     func testTheGuardAsksForTheLimitAfterTheIdentity() {
         let setting = OpsBot.Setting(name: "Ops", key: "k", setAt: Date(), folder: "/b")
         let check = { (caller: String) in
-            ActGuard.check(bot: "Ops", setting: setting, callerKey: { caller }, keyOfBot: { _ in "k" }, limit: { .notLimited })
+            ActGuard.check(bot: "Ops", setting: setting, callingBot: { caller }, idOfBot: { _ in "id" }, keyOfBot: { _ in "k" }, limit: { .notLimited })
         }
-        XCTAssertEqual(check("k"), .notLimited)
+        XCTAssertEqual(check("Ops"), .notLimited)
         XCTAssertEqual(check("other"), .otherBot)
     }
 }

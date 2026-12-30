@@ -40,11 +40,13 @@ extension Commands {
         let act = args.flag("act")
         if act && args.flag("read-only") { throw CLIError.usage("Choose --read-only or --act, not both.") }
         if act {
-            _ = try? OpsBot(env: env).migrate()
+            let ops = OpsBot(env: env)
+            _ = try? ops.migrate()
             let orca = Orca(env: env)
             if let refusal = ActGuard.check(
-                bot: args.option("bot"), setting: OpsBot(env: env).current(),
-                callerKey: { try orca.botKey(named: nil) }, keyOfBot: { try orca.botKey(named: $0) },
+                bot: args.option("bot"), setting: ops.current(),
+                callingBot: { try orca.callingBot() }, idOfBot: { try orca.botId(named: $0) }, keyOfBot: { try orca.botKey(named: $0) },
+                remember: { try? ops.remember(botId: $0, for: $1) },
                 limit: { OpsLimit.problem(env: env) })
             {
                 Out.err("spillover mcp-server: \(refusal.localizedDescription)\n")
@@ -105,7 +107,11 @@ extension Commands {
             return
         }
         let key: String
-        do { key = try Orca(env: env).botKey(named: name) } catch {
+        let botId: String
+        do {
+            botId = try Orca(env: env).botId(named: name)
+            key = try Orca(env: env).botKey(named: name)
+        } catch {
             throw CLIError.failed("Orca does not confirm a bot named '\(name)': \(error.localizedDescription)")
         }
         let folder = ops.botFolder(name)
@@ -113,7 +119,7 @@ extension Commands {
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
             throw CLIError.failed("The bot's folder \(folder.path) is not there yet. Start one chat with the bot, then run this again.")
         }
-        let (setting, model) = try ops.set(name: name, key: key, folder: folder.path)
+        let (setting, model) = try ops.set(name: name, key: key, botId: botId, folder: folder.path)
         Out.line("Ops bot: \(setting.name). Its chats can use only Spillover's tools. Restart the ones already open: the act server refuses them until then.")
         switch model {
         case .set:

@@ -8,9 +8,9 @@ import Foundation
 /// 2. the server was started with `--bot <name>` naming that bot (the line the owner gives
 ///    `orca bot tools add`);
 /// 3. Orca confirms that the chat which started this process belongs to that bot: Orca's own
-///    command answers for the calling chat from its session id and spawn token, checked by
-///    Orca's server (not from the folder or anything a copied config carries), and its key
-///    must equal the key Orca gives for the named bot, and the key saved when it was set.
+///    command answers for the calling chat from its session (not from the folder or anything a
+///    copied config carries), it must name this bot, only one bot may have that name, and that
+///    bot's id must be the one saved when it was set.
 /// 4. the chat runs with the ops bot's limit, which the launcher gives it (`OpsLimit`).
 /// A config copied into another bot's tools runs in that bot's chat, so Orca names that bot
 /// and the server refuses. Run outside any bot's chat, Orca names no bot and it refuses.
@@ -19,15 +19,19 @@ public struct OpsBot {
         public let name: String
         /// Orca's key for the bot's tools when it was set (unique per bot).
         public let key: String
+        /// Orca's id for the bot. Nil when it was set before ids were kept: the act server adds
+        /// it the first time Orca confirms the key (`remember`).
+        public var botId: String?
         public let setAt: Date
         /// The folder the bot's chats run in (Orca's bots folder, named after the bot).
         public var folder: String?
         /// The bot's folder was given its model (see `set` and `migrate`), so it is not given again.
         var modelGiven: Bool?
 
-        public init(name: String, key: String, setAt: Date, folder: String?) {
+        public init(name: String, key: String, botId: String? = nil, setAt: Date, folder: String?) {
             self.name = name
             self.key = key
+            self.botId = botId
             self.setAt = setAt
             self.folder = folder
         }
@@ -63,17 +67,27 @@ public struct OpsBot {
 
     public func current() -> Setting? { load().opsBot }
 
-    /// Names the ops bot, after Orca confirms a bot of that name exists (`key` from Orca), and has
+    /// Names the ops bot, after Orca confirms a bot of that name exists (`key` and `botId` from Orca), and has
     /// its folder run on Claude Haiku unless the folder has a setting of its own.
     @discardableResult
-    public func set(name: String, key: String, folder: String?, now: Date = Date()) throws -> (setting: Setting, model: ModelOutcome) {
-        var setting = Setting(name: name, key: key, setAt: now, folder: folder)
+    public func set(
+        name: String, key: String, botId: String? = nil, folder: String?, now: Date = Date()
+    ) throws -> (setting: Setting, model: ModelOutcome) {
+        var setting = Setting(name: name, key: key, botId: botId, setAt: now, folder: folder)
         let model = try giveModel(folder)
         // Another bot was the ops bot: its folder goes back to what it was.
         try FolderModels(env: env).giveBack(owner: Self.owner, keeping: folder)
         setting.modelGiven = true
         try save(File(opsBot: setting))
         return (setting, model)
+    }
+
+    /// Keeps the bot's id with a setting that has none, once its key is confirmed. Not when the
+    /// ops bot was changed meanwhile.
+    public func remember(botId: String, for confirmed: Setting) throws {
+        guard var setting = current(), setting.botId == nil, setting.name == confirmed.name, setting.key == confirmed.key else { return }
+        setting.botId = botId
+        try save(File(opsBot: setting))
     }
 
     /// Forgets the ops bot and takes back the model `set` gave its folder; a setting the person
@@ -130,8 +144,9 @@ public struct OpsBot {
     }
 }
 
-/// Whether `spillover mcp-server --act` may start (see `OpsBot`). Pure: the two answers from
-/// Orca come in as closures, so tests give their own.
+/// Whether `spillover mcp-server --act` may start (see `OpsBot`). Pure: the answers from
+/// Orca come in as closures, so tests give their own. A chat waits 30 seconds for a server and
+/// does not try again, so these must be quick.
 public enum ActGuard {
     public enum Refusal: Error, Equatable, LocalizedError {
         case noOpsBot
@@ -171,22 +186,29 @@ public enum ActGuard {
     /// - Parameters:
     ///   - bot: the `--bot` value the server was started with.
     ///   - setting: the ops bot as set.
-    ///   - callerKey: asks Orca for the key of the bot whose chat started this process.
-    ///   - keyOfBot: asks Orca for the key of a bot by name.
+    ///   - callingBot: asks Orca for the name of the bot whose chat started this process.
+    ///   - idOfBot: asks Orca for the id of the only bot with a name.
+    ///   - keyOfBot: asks Orca for the key of a bot by name; slow, so only for a setting without an id.
+    ///   - remember: keeps the id with such a setting, its key confirmed.
     ///   - limit: why the chat's limit is not in place (`OpsLimit.problem`), asked last.
     public static func check(
-        bot: String?, setting: OpsBot.Setting?, callerKey: () throws -> String, keyOfBot: (String) throws -> String,
-        limit: () -> Refusal?
+        bot: String?, setting: OpsBot.Setting?, callingBot: () throws -> String, idOfBot: (String) throws -> String,
+        keyOfBot: (String) throws -> String, remember: (String, OpsBot.Setting) -> Void = { _, _ in }, limit: () -> Refusal?
     ) -> Refusal? {
         guard let setting else { return .noOpsBot }
         guard let bot, !bot.isEmpty else { return .noBotGiven }
         guard bot == setting.name else { return .notTheOpsBot(given: bot, opsBot: setting.name) }
-        let caller: String
-        do { caller = try callerKey() } catch { return .orcaCannotConfirm(reason(error)) }
-        let named: String
-        do { named = try keyOfBot(setting.name) } catch { return .orcaCannotConfirm(reason(error)) }
-        guard named == setting.key else { return .opsBotChanged }
-        guard caller == named else { return .otherBot }
+        do {
+            // In any case, as Orca reads names: no two bots have it (`idOfBot`).
+            guard try callingBot().lowercased() == setting.name.lowercased() else { return .otherBot }
+            let id = try idOfBot(setting.name)
+            if let saved = setting.botId {
+                guard id == saved else { return .opsBotChanged }
+            } else {
+                guard try keyOfBot(setting.name) == setting.key else { return .opsBotChanged }
+                remember(id, setting)
+            }
+        } catch { return .orcaCannotConfirm(reason(error)) }
         return limit()
     }
 

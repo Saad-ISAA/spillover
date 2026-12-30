@@ -801,46 +801,81 @@ final class McpServerTests: XCTestCase {
     // MARK: Act guard
 
     func testTheActGuardRefusesEveryoneButTheOpsBotsOwnChat() throws {
-        let setting = OpsBot.Setting(name: "Ops", key: "folder:ops", setAt: Date(), folder: "/b/ops")
-        let ops = { () throws -> String in "folder:ops" }
-        let named = { (_: String) throws -> String in "folder:ops" }
         struct NoChat: Error, LocalizedError { var errorDescription: String? { "Name the bot with --bot, or run this from the bot's chat." } }
+        struct Slow: Error {}
+        let setting = OpsBot.Setting(name: "Ops", key: "folder:ops", botId: "id-ops", setAt: Date(), folder: "/b/ops")
+        func check(
+            bot: String? = "Ops", setting: OpsBot.Setting?, caller: () throws -> String = { "Ops" }, id: () throws -> String = { "id-ops" }
+        ) -> ActGuard.Refusal? {
+            // The slow lookup is never made for a setting with an id.
+            ActGuard.check(bot: bot, setting: setting, callingBot: caller, idOfBot: { _ in try id() }, keyOfBot: { _ in throw Slow() }, limit: { nil })
+        }
 
-        XCTAssertNil(ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }))
-        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: nil, callerKey: ops, keyOfBot: named, limit: { nil }), .noOpsBot)
-        XCTAssertEqual(ActGuard.check(bot: nil, setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }), .noBotGiven)
-        XCTAssertEqual(
-            ActGuard.check(bot: "Helper", setting: setting, callerKey: ops, keyOfBot: named, limit: { nil }), .notTheOpsBot(given: "Helper", opsBot: "Ops"))
+        XCTAssertNil(check(setting: setting))
+        XCTAssertEqual(check(setting: nil), .noOpsBot)
+        XCTAssertEqual(check(bot: nil, setting: setting), .noBotGiven)
+        XCTAssertEqual(check(bot: "Helper", setting: setting), .notTheOpsBot(given: "Helper", opsBot: "Ops"))
         // A config copied into another bot's tools, naming the ops bot: Orca says the chat is that other bot's.
-        XCTAssertEqual(ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:helper" }, keyOfBot: named, limit: { nil }), .otherBot)
+        XCTAssertEqual(check(setting: setting, caller: { "Helper" }), .otherBot)
         // Run outside any bot's chat (a terminal, a script): Orca cannot name a bot.
-        guard case .orcaCannotConfirm(let why)? = ActGuard.check(bot: "Ops", setting: setting, callerKey: { throw NoChat() }, keyOfBot: named, limit: { nil })
-        else { return XCTFail() }
+        guard case .orcaCannotConfirm(let why)? = check(setting: setting, caller: { throw NoChat() }) else { return XCTFail() }
         XCTAssertTrue(why.contains("run this from the bot"))
         // Orca not answering at all.
-        XCTAssertEqual(
-            ActGuard.check(bot: "Ops", setting: setting, callerKey: ops, keyOfBot: { _ in throw Orca.Failure.notFound }, limit: { nil }),
-            .orcaCannotConfirm(ActGuard.reason(Orca.Failure.notFound)))
+        XCTAssertEqual(check(setting: setting, id: { throw Orca.Failure.notFound }), .orcaCannotConfirm(ActGuard.reason(Orca.Failure.notFound)))
         // A new bot given the old one's name is not the ops bot that was set.
-        XCTAssertEqual(
-            ActGuard.check(bot: "Ops", setting: setting, callerKey: { "folder:new" }, keyOfBot: { _ in "folder:new" }, limit: { nil }), .opsBotChanged)
+        XCTAssertEqual(check(setting: setting, id: { "id-new" }), .opsBotChanged)
+        // Set in another case than Orca has the name in.
+        let typed = OpsBot.Setting(name: "ops", key: "folder:ops", botId: "id-ops", setAt: Date(), folder: "/b/ops")
+        XCTAssertNil(check(bot: "ops", setting: typed))
     }
 
-    /// Fake `orca-ide`: `bot tools --json` answers for the calling chat only when it carries a
-    /// session id (`FAKE_SESSION_KEY` names its bot), and for `--bot <name>` from `FAKE_KEY_<name>`.
+    /// Set before ids were kept: the key decides once, and only a confirmed key gets the id kept.
+    func testAnOpsBotSetWithoutAnIdIsConfirmedByItsKeyOnce() throws {
+        let box = try Sandbox()
+        let ops = OpsBot(env: box.env)
+        try ops.set(name: "Ops", key: "folder:ops", folder: nil)
+        func check(key: String) -> ActGuard.Refusal? {
+            ActGuard.check(
+                bot: "Ops", setting: ops.current(), callingBot: { "Ops" }, idOfBot: { _ in "id-ops" }, keyOfBot: { _ in key },
+                remember: { try? ops.remember(botId: $0, for: $1) }, limit: { nil })
+        }
+        XCTAssertEqual(check(key: "folder:new"), .opsBotChanged)
+        XCTAssertNil(ops.current()?.botId)
+        XCTAssertNil(check(key: "folder:ops"))
+        XCTAssertEqual(ops.current()?.botId, "id-ops")
+        XCTAssertNil(check(key: "not asked for any more"))
+        // Another bot was set while the first was being confirmed: it does not get the first one's id.
+        let old = try XCTUnwrap(ops.current())
+        try ops.set(name: "Second", key: "k2", folder: nil)
+        try ops.remember(botId: "id-ops", for: old)
+        XCTAssertNil(ops.current()?.botId)
+    }
+
+    /// Fake `orca-ide`: `bot chats --json` answers for the calling chat only when it carries a
+    /// session id (`FAKE_SESSION_BOT` names its bot). `bot tools` gives a bot's key, or, with
+    /// `FAKE_TOOLS_BUSY`, fails as Orca does when the Claude it tries the tools with is slow to end.
     static let fakeOrca = """
         #!/bin/sh
         echo "$*" >> "$ORCA_LOG"
         [ -n "$ORCA_AGENT_SESSION_ID$ORCA_BOT_TOOLS_TOKEN" ] && echo "caller-env" >> "$ORCA_LOG"
         if [ "$1 $2" = "bot tools" ]; then
-          if [ "$4" = "--bot" ]; then
-            case "$5" in
-              Ops) echo '{"ok":true,"result":{"own":[],"hostMcpWorkspaceKey":"folder:ops"}}' ;;
-              Helper) echo '{"ok":true,"result":{"own":[],"hostMcpWorkspaceKey":"folder:helper"}}' ;;
-              *) echo '{"ok":false,"error":{"code":"invalid_argument","message":"No bot named that"}}'; exit 1 ;;
-            esac
-          elif [ -n "$ORCA_AGENT_SESSION_ID" ]; then
-            echo "{\\"ok\\":true,\\"result\\":{\\"own\\":[],\\"hostMcpWorkspaceKey\\":\\"$FAKE_SESSION_KEY\\"}}"
+          if [ -n "$FAKE_TOOLS_BUSY" ]; then
+            echo '{"ok":false,"error":{"code":"x","message":"Claude Code tool check is still closing. Try again once it stops."}}'; exit 1
+          fi
+          case "$5" in
+            Ops) echo '{"ok":true,"result":{"own":[],"hostMcpWorkspaceKey":"folder:ops"}}' ;;
+            Helper) echo '{"ok":true,"result":{"own":[],"hostMcpWorkspaceKey":"folder:helper"}}' ;;
+            *) echo '{"ok":false,"error":{"code":"invalid_argument","message":"No bot named that"}}'; exit 1 ;;
+          esac
+          exit 0
+        fi
+        if [ "$1 $2" = "bot list" ]; then
+          echo '{"ok":true,"result":{"bots":[{"id":"id-ops","name":"Ops"},{"id":"id-helper","name":"Helper"},{"id":"1","name":"Twin"},{"id":"2","name":"twin"}]}}'
+          exit 0
+        fi
+        if [ "$1 $2" = "bot chats" ]; then
+          if [ -n "$ORCA_AGENT_SESSION_ID" ]; then
+            echo "{\\"ok\\":true,\\"result\\":{\\"bot\\":\\"$FAKE_SESSION_BOT\\",\\"chats\\":[]}}"
           else
             echo '{"ok":false,"error":{"code":"invalid_argument","message":"Name the bot with --bot, or run this from the bot’s chat."}}'; exit 1
           fi
@@ -850,13 +885,14 @@ final class McpServerTests: XCTestCase {
         """
 
     /// A home with the fake `orca-ide` on PATH, as the chat `session` (nil: outside any chat).
-    private func orcaBox(session: String?, sessionKey: String = "folder:ops") throws -> (box: Sandbox, env: SBEnvironment) {
+    private func orcaBox(session: String?, sessionBot: String = "Ops", toolsBusy: Bool = false) throws -> (box: Sandbox, env: SBEnvironment) {
         let box = try Sandbox()
         try box.write("tools/orca-ide", Self.fakeOrca, mode: 0o755)
         var vars = [
             "PATH": box.home.appendingPathComponent("tools").path + ":/usr/bin:/bin",
-            "ORCA_LOG": box.root.appendingPathComponent("orca.log").path, "FAKE_SESSION_KEY": sessionKey,
+            "ORCA_LOG": box.root.appendingPathComponent("orca.log").path, "FAKE_SESSION_BOT": sessionBot,
         ]
+        if toolsBusy { vars["FAKE_TOOLS_BUSY"] = "1" }
         if let session {
             vars["ORCA_AGENT_SESSION_ID"] = session
             vars["ORCA_AGENT_SESSION_SPAWN_TOKEN"] = "spawn-secret"
@@ -868,15 +904,20 @@ final class McpServerTests: XCTestCase {
     func testOrcaNamesTheCallingChatsBotFromItsSessionOnly() throws {
         let inOps = try orcaBox(session: "s1")
         let orca = Orca(env: inOps.env)
-        XCTAssertEqual(try orca.botKey(named: nil), "folder:ops")
+        XCTAssertEqual(try orca.callingBot(), "Ops")
         XCTAssertEqual(try orca.botKey(named: "Helper"), "folder:helper")
+        XCTAssertEqual(try orca.botId(named: "helper"), "id-helper")
+        XCTAssertThrowsError(try orca.botId(named: "Nobody"))
+        XCTAssertThrowsError(try orca.botId(named: "Twin"), "a chat of either would be named the same")
         let log = inOps.box.read(inOps.box.root.appendingPathComponent("orca.log"))
-        // The named lookup is made as an outside caller: the chat's session is not passed on.
+        // The named lookups are made as an outside caller: the chat's session is not passed on.
         XCTAssertEqual(log.components(separatedBy: "caller-env").count - 1, 1)
         XCTAssertTrue(log.contains("bot tools --json --bot Helper"))
 
         let noChat = try orcaBox(session: nil)
-        XCTAssertThrowsError(try Orca(env: noChat.env).botKey(named: nil))
+        XCTAssertThrowsError(try Orca(env: noChat.env).callingBot())
+        XCTAssertNil(Orca.parseCallingBot(#"{"ok":false,"result":{"bot":"x"}}"#))
+        XCTAssertNil(Orca.parseCallingBot(#"{"ok":true,"result":{"chats":[]}}"#))
         XCTAssertNil(Orca.parseBotKey(#"{"ok":false,"result":{"hostMcpWorkspaceKey":"x"}}"#))
         XCTAssertNil(Orca.parseBotKey("not json"))
         XCTAssertEqual(Orca.parseBotKey(#"{"ok":true,"result":{"hostMcpWorkspaceKey":"folder:a"}}"#), "folder:a")
@@ -886,8 +927,8 @@ final class McpServerTests: XCTestCase {
         func refusal(_ home: (box: Sandbox, env: SBEnvironment), bot: String?) -> ActGuard.Refusal? {
             let orca = Orca(env: home.env)
             return ActGuard.check(
-                bot: bot, setting: OpsBot(env: home.env).current(), callerKey: { try orca.botKey(named: nil) },
-                keyOfBot: { try orca.botKey(named: $0) }, limit: { nil })
+                bot: bot, setting: OpsBot(env: home.env).current(), callingBot: { try orca.callingBot() },
+                idOfBot: { try orca.botId(named: $0) }, keyOfBot: { try orca.botKey(named: $0) }, limit: { nil })
         }
         // The ops bot's own chat.
         let ops = try orcaBox(session: "s1")
@@ -897,8 +938,14 @@ final class McpServerTests: XCTestCase {
         XCTAssertEqual(refusal(ops, bot: "Helper"), .notTheOpsBot(given: "Helper", opsBot: "Ops"))
         XCTAssertEqual(refusal(ops, bot: nil), .noBotGiven)
 
+        // Orca can't try the bot's tools just now (a busy computer): the server starts all the same.
+        let busy = try orcaBox(session: "s1", toolsBusy: true)
+        _ = try OpsBot(env: busy.env).set(name: "Ops", key: "folder:ops", botId: "id-ops", folder: nil)
+        XCTAssertNil(refusal(busy, bot: "Ops"))
+        XCTAssertFalse(busy.box.read(busy.box.root.appendingPathComponent("orca.log")).contains("bot tools"))
+
         // The same line copied into the Helper bot's tools.
-        let copied = try orcaBox(session: "s2", sessionKey: "folder:helper")
+        let copied = try orcaBox(session: "s2", sessionBot: "Helper")
         _ = try OpsBot(env: copied.env).set(name: "Ops", key: "folder:ops", folder: nil)
         XCTAssertEqual(refusal(copied, bot: "Ops"), .otherBot)
 
