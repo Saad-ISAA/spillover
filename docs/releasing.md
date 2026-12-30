@@ -83,6 +83,23 @@ dpkg-deb -x dist/spillover_<version>_amd64.deb /tmp/spillover-deb
 /tmp/spillover-deb/usr/bin/spillover-desktop      # finds the CLI next to itself
 ```
 
+After installing one, the copies in `~/.spillover/bin` (what chats, editors, MCP servers and the
+usage timer start) follow by themselves: the first `spillover` command run from `/usr/bin`, by a
+person or the desktop app, updates any copy older than the installed package, and so does the usage
+timer's next run. To confirm it, run any command and compare; each pair must have one checksum:
+
+```sh
+/usr/bin/spillover --version
+sha256sum /usr/bin/spillover ~/.spillover/bin/spillover
+sha256sum /usr/bin/spillover-launch ~/.spillover/bin/spillover-launch
+```
+
+A copy made after the package was installed (by `spillover install` from another build) is left
+alone; `/usr/bin/spillover install` puts the package's back. Programs already running, such as a chat's MCP
+server, stay on the old version until they are started again. The update does not restart the gateway
+or change settings. Upgrading from 0.1.32 or earlier, the first command must be the one in `/usr/bin`:
+the old copy cannot update itself.
+
 Attach the `.deb` to the GitHub release with its checksum added to `SHA256SUMS`.
 
 ## Signing and notarization

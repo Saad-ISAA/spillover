@@ -887,12 +887,9 @@ final class AppModel: ObservableObject {
         // The delegate gateway's service too; off the main thread, as it may restart the gateway.
         let env = env
         Task.detached(priority: .utility) { _ = Setup(env: env).refreshGateway() + Setup(env: env).updateOpsBot() }
-        guard let dir = executablesDir, ShellShim(env: env).isLauncherInstalled else { return }
-        let bundled = dir.appendingPathComponent("spillover-launch")
-        guard let new = try? Data(contentsOf: bundled), let old = try? Data(contentsOf: env.paths.launcher),
-            new != old
-        else { return }
-        _ = Setup(env: env).installBinaries(from: dir)
+        guard let dir = executablesDir else { return }
+        // Any difference counts: a new app may have been unpacked before it was first opened.
+        Setup(env: env).refreshCopies(from: dir, onlyOlder: false)
     }
 
     func installBinariesIfNeeded() -> Bool {
