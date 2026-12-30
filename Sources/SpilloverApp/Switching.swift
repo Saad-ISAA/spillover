@@ -80,7 +80,7 @@ extension AppModel {
 
     // MARK: The move itself
 
-    private func moveStaleChats(inside folder: String) {
+    func moveStaleChats(inside folder: String) {
         let env = self.env
         Task.detached(priority: .userInitiated) {
             let scanner = SessionScanner(env: env)

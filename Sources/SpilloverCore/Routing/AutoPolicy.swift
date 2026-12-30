@@ -111,6 +111,15 @@ public struct AutoPolicy: Codable, Equatable, Sendable {
         return snapshot.peakPercentage(at: now) >= threshold || capReached(snapshot, now: now) != nil
     }
 
+    /// When a full account is expected to have room: every window at the threshold or the cap has
+    /// reset. Nil when it is not full.
+    func roomAt(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Date? {
+        guard let snapshot else { return nil }
+        return snapshot.windows.filter {
+            $0.effectivePercentage(at: now) >= min(threshold, caps[snapshot.profileId]?.limit(for: $0.kind) ?? 100)
+        }.map(\.resetsAt).max()
+    }
+
     /// True when the account should not be picked for new work: full, or forecast to run out soon.
     public func isOutOfRoom(_ snapshot: UsageSnapshot?, now: Date = Date()) -> Bool {
         guard let snapshot else { return false }
@@ -255,13 +264,23 @@ public struct AutoChoices {
         load().folders[folder]
     }
 
+    /// Drops the folder's account, so the next launch picks one again.
+    public func forget(folder: String) {
+        guard current(folder: folder) != nil else { return }
+        change { $0.folders[folder] = nil }
+    }
+
     /// Records the folder's account when it changed. Failures are ignored (the choice is redone).
     public func record(folder: String, profileId: String) {
         guard current(folder: folder) != profileId else { return }
+        change { $0.folders[folder] = profileId }
+    }
+
+    private func change(_ body: (inout File) -> Void) {
         try? SafeFS.ensureDir(env.paths.root)
         try? SafeFS.withLock(root: env.paths.root) {
             var file = load()
-            file.folders[folder] = profileId
+            body(&file)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try SafeFS.writeAtomic(try encoder.encode(file), to: env.paths.autoChoicesFile)

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A folder on Auto can be limited to the accounts you choose, for example the two accounts of one
+  organization. Choose *Auto (most room)…* in the folder's account menu and untick the accounts it
+  must not use, or run `spillover route set <folder> auto --accounts <id,id,...>` (`all` clears the
+  limit). New chats, moves of open chats, resuming after a limit, and a delegate tier's *any
+  account* all stay within the chosen accounts there. When all of them are full, chats wait for
+  one of them. Open chats on other accounts move when they are idle. Choosing an organization
+  account does not allow automatic moves into it: the picker, `route list`, `route which` and
+  Health say when a chosen account can't take them, is signed out or was removed. Folders without
+  a choice work as before.
+- The choice is the folder's until you change it or clear it with `all`: it stays while the folder
+  is on one account or has none, and when an account is removed. It has a file of its own, so an
+  older Spillover cannot erase it. `status` and Health say when the installed launcher is too old to
+  respect it. Plain `route set <subfolder> auto` below a limited folder takes that folder's accounts.
+  `route set` prints how to go back to a choice, and refuses `--accounts` without a value and words
+  it does not expect. `route list`, `route which` and `route unset` say when a choice is kept, and
+  the account picker says where the accounts it ticks come from. Changing a choice names the folders
+  below with their own copy of the earlier one, which stay as they are.
+- A chat you move to another account stays there, also when the account it left is listed first. A
+  move that waits for a chat to be idle stops if its account is no longer among the chosen ones.
+- The act server's `set_folder_account` takes the accounts too, always says which ones are in play,
+  and its undo restores exactly the earlier choice. `where_am_i` reports the chosen accounts and
+  what is wrong with them, without account ids or emails.
 - A provider with no key is no longer offered in the delegated agents' model picker; the gateway
   never served it. `spillover delegate gateway check` and the app's Check no longer send a request
   for such a model (which left an "Invalid model name" error in the gateway log): they show it as

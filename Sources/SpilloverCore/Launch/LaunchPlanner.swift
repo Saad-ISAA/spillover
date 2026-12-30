@@ -88,7 +88,7 @@ public struct LaunchPlanner {
         let profiles = (try? ProfileStore(env: env).all()) ?? [Profile.builtInDefault()]
         // A resumed chat in an Auto folder stays on the account that already has it, while it has room.
         let holder = conversation.flatMap {
-            ConversationStore(env: env).holders(id: $0, cwd: request.cwd, among: profiles).first?.profile.id
+            ConversationStore(env: env).home(id: $0, cwd: request.cwd, among: profiles)?.id
         }
         let resolution: Resolution = bypass ? .unrouted : resolver.resolve(cwd: request.cwd, preferring: holder)
 
@@ -145,13 +145,16 @@ public struct LaunchPlanner {
         // *Any account* applies to new chats only: a resumed or continued conversation is never
         // given a newly picked account. It stays on the account that holds its history (marked as
         // that account's chat when that is not the folder's), and otherwise reads as *own*.
+        // In a folder whose Auto is limited to some accounts, neither goes outside them.
+        var limit: [String]?
+        if case .routed(_, let route) = resolution { limit = route.autoAccounts }
         let folderChoice = bypass ? nil : FolderModels(env: env).choice(for: request.cwd)
         var tierAccount: Profile?
         var accountsChoice = folderChoice?.accounts ?? .own
         if accountsChoice == .any, Self.picksUpConversation(request.args, holder: holder) {
             accountsChoice = .own
             if Self.isChat(claudeArgs, mode: request.mode), case .tier? = folderChoice?.model,
-                let holder, holder != target.id, let held = profiles.first(where: { $0.id == holder })
+                let holder, holder != target.id, limit?.contains(holder) != false, let held = profiles.first(where: { $0.id == holder })
             {
                 environment = ProfileEnvironment.apply(held, to: environment)
                 environment[Delegates.chatAccountKey] = held.id
@@ -161,7 +164,7 @@ public struct LaunchPlanner {
         }
         if !bypass, Self.isChat(claudeArgs, mode: request.mode), case .tier(let tier)? = folderChoice?.model,
             let picked = Delegates(env: env, runner: runner).chatAccount(
-                tier: tier, folderAccount: target, accounts: accountsChoice, environment: request.environment)
+                tier: tier, folderAccount: target, accounts: accountsChoice, environment: request.environment, limit: limit)
         {
             tierAccount = picked
             if picked.id != target.id {

@@ -263,7 +263,8 @@ public struct SessionScanner {
             }
             // A tier chat started on the account it names is that account's chat, wherever its
             // folder points: never moved back as misplaced.
-            if let pinned = s.chatAccount, pinned == actual {
+            // Except in a folder whose Auto is limited to other accounts.
+            if let pinned = s.chatAccount, pinned == actual, resolver.autoAccounts(cwd: cwd)?.accounts.contains(where: { $0.id == pinned }) != false {
                 return SessionAssessment(session: s, actualProfileId: actual, state: .matches)
             }
             let expected: String
@@ -273,13 +274,14 @@ public struct SessionScanner {
             case .unrouted:
                 expected = Profile.defaultID
             case .routed(let p, let route):
-                // Auto folders: a chat stays where it is until its account is full.
-                if route.profileId == Profile.autoID, let actual,
+                // Auto folders: a chat stays where it is until its account is full, unless the
+                // folder's Auto does not use that account: then it is misplaced now.
+                if route.profileId == Profile.autoID, let actual, route.autoAccounts?.contains(actual) != false,
                     !policy.isFull(usage.load(profileId: actual))
                 {
                     return SessionAssessment(session: s, actualProfileId: actual, state: .matches)
                 }
-                expected = p.id
+                expected = limitedTarget(route, actual: actual, cwd: cwd, resolver: resolver) ?? p.id
             }
             guard let actual else {
                 return SessionAssessment(session: s, actualProfileId: nil, state: .unknownAccount)
@@ -287,6 +289,15 @@ public struct SessionScanner {
             return SessionAssessment(
                 session: s, actualProfileId: actual, state: actual == expected ? .matches : .stale(expected: expected))
         }
+    }
+
+    /// In a folder whose Auto is limited to some accounts, the one this chat itself may move to: the
+    /// folder's own may be an organization account that takes new chats only. Nil: no such account.
+    private func limitedTarget(_ route: Route, actual: String?, cwd: String, resolver: Resolver) -> String? {
+        guard route.autoAccounts != nil, let actual,
+            case .routed(let p, _) = resolver.resolve(cwd: cwd, preferring: actual, record: false)
+        else { return nil }
+        return p.id
     }
 
     /// Claude processes that are not chats: the Chrome extension's native host, commands such as

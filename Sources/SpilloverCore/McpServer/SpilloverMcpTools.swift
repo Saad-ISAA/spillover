@@ -56,9 +56,9 @@ public struct SpilloverMcpTools {
     func accountIds() throws -> Insights.AccountIds { try accountIds(try service.allProfiles()) }
 
     private func accountIds(_ profiles: [Profile]) throws -> Insights.AccountIds {
-        let routed = ((try? service.routes.routes()) ?? []).map(\.profileId)
+        let routed = ((try? service.routes.routes()) ?? []).flatMap { [$0.profileId] + ($0.accounts ?? []) }.filter { $0 != Profile.autoID }
         return Insights.AccountIds(
-            profiles: profiles, removed: routed.filter { id in !profiles.contains { $0.id == id } },
+            profiles: profiles, removed: Array(Set(routed.filter { id in !profiles.contains { $0.id == id } })),
             key: try Insights.AccountIds.key(home: env.home))
     }
 
@@ -114,19 +114,21 @@ public struct SpilloverMcpTools {
     func where_am_i() -> McpServer.Tool {
         McpServer.Tool(
             name: "where_am_i",
-            description: "Which computer and system this is (its name, Linux or macOS, and the version), and which Spillover account a folder's chats run on (default: the calling chat's folder), why, how much is left on that account's limits and when they reset, what model the folder is set to run on, and the chats running there.",
+            description: "Which computer and system this is (its name, Linux or macOS, and the version), and which Spillover account a folder's chats run on (default: the calling chat's folder), why, which accounts Auto is limited to there and what is wrong with them, how much is left on that account's limits and when they reset, what model the folder is set to run on, and the chats running there.",
             inputSchema: Self.schema(["folder": ["type": "string", "description": "An absolute folder path. Leave out for the calling chat's folder."]])
         ) { raw in
             let args = McpArguments(raw)
             try args.only(["folder"])
             let folder = try args.string("folder") ?? callerFolder
             guard folder.hasPrefix("/") else { throw McpServer.BadInput("folder must be an absolute path") }
-            let explained = Resolver(env: env).explain(cwd: folder, record: false)
+            let ids = try accountIds()
+            let resolver = Resolver(env: env, name: ids.shown)
+            let explained = resolver.explain(cwd: folder, record: false)
             let routes = (try? service.routes.routes()) ?? []
             let resolved = StateReport.resolved(explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository)
             return Insights.here(
                 computer: computer(), folder: folder, resolved: resolved, runsOn: FolderModels(env: env).report(for: folder, at: now()),
-                report: frontEnd.state(now: now()), ids: try accountIds(), now: now())
+                report: frontEnd.state(now: now()), ids: ids, now: now(), autoAccounts: resolver.autoAccounts(cwd: folder, now: now()))
         }
     }
 
@@ -298,55 +300,134 @@ public struct SpilloverMcpTools {
     func set_folder_account() -> McpServer.Tool {
         McpServer.Tool(
             name: "set_folder_account",
-            description: "Choose the account a folder's new chats start on (an account by its name, auto, or none to follow parent folders and the default). Running chats keep theirs until moved.",
+            description: "Choose the account a folder's new chats start on (an account by its name, auto, or none to follow parent folders and the default). With auto, accounts limits Auto to some accounts there; without it a limit the folder has stays. Running chats keep theirs until moved.",
             inputSchema: Self.schema([
                 "folder": ["type": "string", "description": "Absolute folder path."],
                 "account": ["type": "string", "description": "The account's name, as the other tools show it; or auto, or none."],
+                "accounts": [
+                    "type": "array", "items": ["type": "string"], "minItems": 1,
+                    "description": "Only with account auto: the names of the only accounts Auto may use in this folder, or [\"all\"] for every account.",
+                ],
             ], required: ["folder", "account"])
         ) { raw in
             let args = McpArguments(raw)
-            try args.only(["folder", "account"])
+            try args.only(["folder", "account", "accounts"])
             let folder = try args.required("folder")
             guard folder.hasPrefix("/") else { throw McpServer.BadInput("folder must be an absolute path") }
             let ids = try accountIds()
             let given = try args.required("account")
             let account = given == "none" ? given : try ids.id(given: given)
-            let shown = { (id: String) in ids.shown(id) }
+            let accounts = try chosen(try args.strings("accounts"), account: account, ids: ids)
             let store = service.routes
             let key = McpLogins.place(folder, env: env).key
-            let before = (try store.routes()).first { McpLogins.place($0.folder, env: env).key == key }?.profileId
+            let onFolder = { try store.routes().first { McpLogins.place($0.folder, env: env).key == key } }
+            let before = try onFolder(), choice = try store.choice(on: folder), above = try store.limitAbove(folder)
+            let start = try store.autoChoice(for: folder)
+            // Chosen accounts that wait for the folder to be on auto again.
+            func waiting(_ accounts: [String]?) -> String {
+                guard let accounts, !accounts.isEmpty else { return "" }
+                return " Back on auto, it uses only \(accounts.map(ids.shown).joined(separator: ", ")) again."
+            }
             if account == "none" {
-                guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.", undo: nil) }
+                guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.\(waiting(choice))", undo: nil) }
                 try service.unassign(folder: folder)
             } else {
-                guard before != account else { return Change(changed: false, summary: "\(folder) already uses \(shown(account)).", undo: nil) }
-                _ = try service.assign(folder: folder, to: account)
+                if let before, before.profileId == account, Self.sameChoice(before, accounts) {
+                    return Change(changed: false, summary: "\(folder) already uses \(Self.described(before, ids)).\(inPlay(folder, before, ids))", undo: nil)
+                }
+                _ = try service.assign(folder: folder, to: account, accounts: accounts)
             }
-            let was = before.map(shown) ?? "none"
-            let now = account == "none" ? account : shown(account)
-            let summary: String
+            let after = try onFolder()
+            let was = before.map { Self.described($0, ids) } ?? "none"
+            let now = after.map { Self.described($0, ids) } ?? "none"
+            var summary: String
             switch account {
-            case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, shown))"
-            case Profile.autoID: summary = "\(folder): \(was) → \(now). Spillover picks the account for new chats there."
-            default: summary = "\(folder): \(was) → \(now). New chats there start on it."
+            case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, ids))\(waiting(choice))"
+            case Profile.autoID:
+                summary = "\(folder): \(was) → \(now). Spillover picks the account for new chats there.\(after.map { inPlay(folder, $0, ids) } ?? "")"
+                if accounts == .keep, let start { summary += " \(start.note) With accounts=[\"all\"] it may use every account." }
+            default:
+                summary = "\(folder): \(was) → \(now). New chats there start on it.\(waiting(after?.accounts))"
             }
-            // An account removed since can't be set again.
-            let canUndo = before.map { id in id == Profile.autoID || ids.profiles.contains { $0.id == id } } ?? true
+            if account != "none", let copies = start?.copiesNote, after?.accounts.map(Set.init) != choice.map(Set.init) { summary += " \(copies)" }
             return Change(
-                changed: true, summary: summary, undo: canUndo ? "set_folder_account folder=\(folder) account=\(["none", Profile.autoID].contains(was) ? was : "\"\(was)\"")" : nil,
+                changed: true, summary: summary, undo: Self.undo(folder: folder, before: before, choice: choice, choiceNow: try store.choice(on: folder), limitedAbove: above != nil, ids: ids),
                 detail: ["before": was, "after": now])
         }
     }
 
+    /// The `accounts` argument: names (or `["all"]`) for a folder on Auto; left out, the folder's
+    /// own choice stays.
+    private func chosen(_ given: [String]?, account: String, ids: Insights.AccountIds) throws -> AutoAccountsChange {
+        guard let given else { return .keep }
+        guard account == Profile.autoID else { throw McpServer.BadInput("accounts only goes with account auto") }
+        guard !given.isEmpty else { throw McpServer.BadInput("accounts must name at least one account, or [\"all\"] for every account") }
+        if given == ["all"] { return .all }
+        return .only(try given.map { name in
+            let id = try ids.id(given: name)
+            guard id != Profile.autoID else { throw McpServer.BadInput("accounts takes account names, not auto") }
+            return id
+        })
+    }
+
+    private static func sameChoice(_ route: Route, _ change: AutoAccountsChange) -> Bool {
+        switch change {
+        case .keep: return true
+        case .all: return route.autoAccounts == nil
+        case .only(let ids): return route.autoAccounts.map(Set.init) == Set(ids)
+        }
+    }
+
+    /// A route's account in words, with the accounts its Auto is limited to.
+    private static func described(_ route: Route, _ ids: Insights.AccountIds) -> String {
+        guard let chosen = route.autoAccounts else { return ids.shown(route.profileId) }
+        return "auto, only \(chosen.map(ids.shown).joined(separator: ", "))"
+    }
+
+    /// Which accounts Auto may use in the folder, and what is wrong with them.
+    private func inPlay(_ folder: String, _ route: Route, _ ids: Insights.AccountIds) -> String {
+        guard route.profileId == Profile.autoID else { return "" }
+        guard route.autoAccounts != nil else { return " Auto may use every account." }
+        guard let limit = Resolver(env: env, name: ids.shown).autoAccounts(cwd: route.folder, now: now()) else {
+            return " Auto uses no other account there. Spillover can't read its Auto settings or accounts, so Claude does not start there until that is fixed: see `spillover doctor`."
+        }
+        return ([" Auto uses no other account there."] + limit.notes).joined(separator: " ")
+    }
+
+    /// The call (or two) that puts back the folder's account and the accounts chosen for its Auto,
+    /// which it can also have while it is on one account or none. Nil when no call can: they were
+    /// removed since.
+    private static func undo(
+        folder: String, before: Route?, choice: [String]?, choiceNow: [String]?, limitedAbove: Bool, ids: Insights.AccountIds
+    ) -> String? {
+        let call = "set_folder_account folder=\(folder) account="
+        let exists = { (id: String) in ids.profiles.contains { $0.id == id } }
+        let left = choice?.filter(exists)
+        let list = left.map { $0.map(ids.shown) } ?? ["all"]
+        let limited = list.isEmpty ? nil : call + "auto accounts=[\(list.map { "\"\($0)\"" }.joined(separator: ","))]"
+        let unchanged = choice == choiceNow
+        if let before, before.profileId == Profile.autoID {
+            // Plain auto takes the folder's choice as it is, else the one of the folder above.
+            if unchanged, choice == nil ? !limitedAbove : left != choice { return call + "auto" }
+            return limited
+        }
+        if let before, !exists(before.profileId) { return nil }
+        let account = call + (before.map { "\"\(ids.shown($0.profileId))\"" } ?? "none")
+        guard !unchanged, let limited else { return account }
+        return "\(limited), then \(account)"
+    }
+
     /// What new chats in a folder without an account of its own start on.
-    private func followed(by folder: String, _ shown: (String) -> String) -> String {
-        let explained = Resolver(env: env).explain(cwd: folder, record: false)
+    private func followed(by folder: String, _ ids: Insights.AccountIds) -> String {
+        let resolver = Resolver(env: env, name: ids.shown)
+        let explained = resolver.explain(cwd: folder, record: false)
         let r = StateReport.resolved(
             explained.resolution, routes: (try? service.routes.routes()) ?? [], viaMainRepository: explained.viaMainRepository)
         guard let id = r.profileId else {
             return r.message.map { "New chats there can't start: \($0)" } ?? "New chats there use the default account."
         }
-        let account = r.auto ? "auto, now \(shown(id))" : shown(id)
+        let limit = resolver.autoAccounts(cwd: folder).map { ", only \($0.accounts.map(\.name).joined(separator: ", "))" } ?? ""
+        let account = r.auto ? "auto\(limit), now \(ids.shown(id))" : ids.shown(id)
         if r.fromUnassignedChoice { return "New chats there start on the account for folders without one: \(account)." }
         return "New chats there follow \(r.via ?? "a parent folder"): \(account)."
     }

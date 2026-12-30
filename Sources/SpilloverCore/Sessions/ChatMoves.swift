@@ -59,6 +59,8 @@ public enum MoveFailure: Error, Equatable, LocalizedError {
     case notEnded
     /// Another move of the same conversation is under way (Auto, the app or the command line).
     case alreadyMoving
+    /// While the move waited, its account was taken out of the ones chosen for the folder's Auto.
+    case noLongerChosen
 
     public var errorDescription: String? {
         switch self {
@@ -70,6 +72,8 @@ public enum MoveFailure: Error, Equatable, LocalizedError {
             return "its process could not be ended, so it was left running on its current account."
         case .alreadyMoving:
             return "another move of this chat is under way, so this one was not started."
+        case .noLongerChosen:
+            return "while it waited, the chosen accounts of its folder changed and no longer include the one it was going to. It keeps its current account; move it again to use one of them."
         }
     }
 }
@@ -344,6 +348,10 @@ public struct ChatMover {
     /// `stillBehind` is asked on every poll of an automatic move; once it says no, the move is
     /// dropped. `switching` is called just before the process is ended.
     ///
+    /// The folder's chosen accounts may change while a move waits: they are read again right before
+    /// anything is copied, and before the process is ended. A move to an account no longer among
+    /// them stops (an automatic one is dropped, and the next check picks a new target).
+    ///
     /// `force` ends the chat without waiting for its turn to end (the person asked for that);
     /// `alsoReady` is one more condition checked with the turn boundary, both times. `end` ends the
     /// process (tests stand in for it). The conversation's move lock is taken for the whole move
@@ -371,6 +379,8 @@ public struct ChatMover {
             else { return false }
             return await alsoReady()
         }
+        let resolver = Resolver(env: env)
+        let stillChosen = { request.target.id == request.source.id || resolver.allowsAuto(request.target.id, in: cwd) }
         let deadline = Date().addingTimeInterval(maxWait)
         while Date() < deadline {
             if automatic, !(await stillBehind()) { return .dropped }
@@ -381,8 +391,13 @@ public struct ChatMover {
             // Copy, and check again right before ending the process: a prompt sent during the copy
             // would otherwise be cut off.
             if await readyNow(transcript, waitsForTasks) {
-                try conversations.ensure(id: id, cwd: cwd, target: request.target, among: profiles)
-                if await readyNow(transcript, waitsForTasks) {
+                if stillChosen() { try conversations.ensure(id: id, cwd: cwd, target: request.target, among: profiles) }
+                let readyStill = await readyNow(transcript, waitsForTasks)
+                guard stillChosen() else {
+                    if automatic { return .dropped }
+                    throw MoveFailure.noLongerChosen
+                }
+                if readyStill {
                     try MoveConsents(env: env).grant(id, to: request.target.id)
                     hadBackgroundWork = !ConversationActivity.pendingBackgroundTasks(
                         transcript: transcript, since: session.startedAt
@@ -401,8 +416,10 @@ public struct ChatMover {
         } catch SessionControl.EndError.notTheSameSession {
             // Closed meanwhile, if it is really gone; a process still running was not moved.
             guard SessionControl.isGone(session) else { throw MoveFailure.notEnded }
+            conversations.settle(id: id, cwd: cwd, on: request.target, among: profiles)
             return .closed
         }
+        conversations.settle(id: id, cwd: cwd, on: request.target, among: profiles)
         // Nothing is opened in the editor: a chat ended this way keeps its conversation in its
         // panel, and its next message starts it again through the launcher on the folder's
         // account. (Opening the folder or a session link could open a second window or a second

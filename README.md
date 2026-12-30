@@ -115,6 +115,7 @@ or space runs in.
 ### Auto, caps and resuming
 
 - **Auto** starts each chat on the account with the most room and moves open chats on at a threshold (90% by default).
+- **Auto with only some accounts:** untick the others in the folder's account menu (*Auto (most room)…*), or run `spillover route set <folder> auto --accounts <id,id,...>`. Auto never uses another account in that folder, even when the chosen ones are full. Moving chats into an organization account still needs your permission, under Accounts.
 - Chats with background work (subagents, background commands) finish it before they move.
 - **Account caps** stop using an account at a share of its week or 5-hour window, such as 70%.
 - **Resume after limits** (opt-in): chats stopped by a limit continue by themselves once there is room.
@@ -164,7 +165,7 @@ An http server Spillover can sign in once moves into its MCP servers and still g
 
 | Tool | What it answers |
 | --- | --- |
-| `where_am_i` | which computer this is (its name, Linux or macOS, and the version); which account the chat's folder (or a given folder) uses and why, which model its chats run on and where that is set, what is left on that account's limits, when they reset, and the chats running there |
+| `where_am_i` | which computer this is (its name, Linux or macOS, and the version); which account the chat's folder (or a given folder) uses and why, which accounts Auto is limited to there and what is wrong with them, which model its chats run on and where that is set, what is left on that account's limits, when they reset, and the chats running there |
 | `usage` | tokens per account and per Orca bot (a bot's chats run in its folder) over 1-90 days |
 | `limit_forecast` | per account and window: used, left, burn rate, when the limit is reached at that rate or what is used at the reset, and how that is computed |
 | `moves_timeline` | moves between accounts, Herdr-to-Orca moves, limit stops, resumes and cap refusals, newest first (`limit`, `since`) |
@@ -179,7 +180,7 @@ spillover mcp-server status             # installed or not, and the ops bot
 spillover mcp-server call limit_forecast   # run one read tool in the terminal
 ```
 
-**Act tools for one bot.** `spillover mcp-server --act --bot <name>` adds `move_chat`, `move_chat_to_orca`, `set_folder_account`, `pause_delegates` and `switch_mcp_server`. Each goes through the same code as its CLI command and says how to undo it. There are no sign-in, account, key or secret tools. The act server starts only for the bot set as the **ops bot**:
+**Act tools for one bot.** `spillover mcp-server --act --bot <name>` adds `move_chat`, `move_chat_to_orca`, `set_folder_account`, `pause_delegates` and `switch_mcp_server`. Each goes through the same code as its CLI command and says how to undo it. `set_folder_account` can limit Auto to some accounts, and its undo restores the earlier ones. There are no sign-in, account, key or secret tools. The act server starts only for the bot set as the **ops bot**:
 
 ```bash
 spillover mcp-server ops-bot "Ops Bot"  # prints the exact `orca bot tools add …` line to run

@@ -69,7 +69,7 @@ public struct Doctor {
             ]
         }
         var out: [HealthCheck] = []
-        let sensitive = [paths.root, paths.routesFile, paths.profilesFile, paths.binDir, paths.launcher]
+        let sensitive = [paths.root, paths.routesFile, paths.chosenAccountsFile, paths.profilesFile, paths.binDir, paths.launcher]
         for url in sensitive where fm.fileExists(atPath: url.path) {
             let name = url.lastPathComponent
             if !SafeFS.isOwnedByCurrentUser(url) {
@@ -131,9 +131,16 @@ public struct Doctor {
         guard routes.contains(where: { $0.profileId == Profile.autoID }) else { return [] }
         switch AutoPolicyStore(env: env).load() {
         case .loaded(let p):
+            let resolver = Resolver(env: env)
             return [HealthCheck(
                 id: "auto", title: "Auto", status: .ok,
                 detail: "Auto folders move on at \(Int(p.threshold))%; open chats \(p.moveOpenChats ? "move" : "stay") when an account runs low.")]
+                + routes.filter { $0.autoAccounts != nil }.compactMap { resolver.autoAccounts(cwd: $0.folder) }
+                .filter { !$0.notes.isEmpty }.map {
+                    HealthCheck(
+                        id: "auto-accounts:\($0.folder)", title: "Auto in \($0.folder)", status: $0.usable.isEmpty ? .failure : .warning,
+                        detail: $0.notes.joined(separator: " "))
+                }
         case .corrupt(let why), .insecure(let why):
             return [HealthCheck(
                 id: "auto", title: "Auto", status: .failure,
@@ -164,6 +171,9 @@ public struct Doctor {
                     id: "routes", title: "Routes", status: .ok, detail: "\(routes.count) folder(s) assigned.")
             ]
             out += autoChecks(routes: routes)
+            if let note = ShellShim(env: env).outdatedLauncherNote() {
+                out.append(HealthCheck(id: "launcher-outdated", title: "Launcher", status: .failure, detail: note))
+            }
             for r in routes where !ids.contains(r.profileId) && r.profileId != Profile.autoID {
                 out.append(
                     HealthCheck(

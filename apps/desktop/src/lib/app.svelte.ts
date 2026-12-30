@@ -8,6 +8,7 @@ import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
+import { autoArgs } from "./autoAccounts";
 import { folderAccountsArgs, folderModelArgs } from "./folderModel";
 import { refreshedElsewhere } from "./limitsRefresh";
 import { resumesAutomatically, resumesDueChats } from "./autoResume";
@@ -687,8 +688,20 @@ class AppState {
   /** Gives a folder another account. Open chats there keep their account until restarted. */
   async switchWindow(folder: string, profileId: string) {
     await this.assign(folder, profileId);
+    this.moveStale(folder);
+  }
+
+  private moveStale(folder: string) {
     const stale = this.staleSessions.filter((s) => s.cwd && (s.cwd === folder || s.cwd.startsWith(folder + "/")));
     for (const s of stale) this.restartOnAssignedAccount(s.pid);
+  }
+
+  /** Puts a folder on Auto with every account (`all`) or only some. Limited, its open chats on
+   *  other accounts move like any automatic move: when idle, once a chosen account has room. */
+  async setAuto(folder: string, accounts: "all" | string[], moveOpen = true) {
+    const names = accounts === "all" ? "Auto" : `Auto, only ${accounts.map((id) => this.account(id)?.name ?? id).join(", ")}`;
+    await this.change(autoArgs(folder, accounts), `${fmt.folderName(folder)} → ${names}. New Claude chats there use it.`);
+    if (accounts === "all" && moveOpen) this.moveStale(folder);
   }
 
   unassign(folder: string) { return this.change(["route", "unset", folder]); }

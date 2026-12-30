@@ -52,6 +52,10 @@ extension Commands {
         }
     }
 
+    func routeListJSON() throws {
+        try print(frontEnd.routeList())
+    }
+
     func whichJSON(folder: String) throws {
         try print(frontEnd.which(folder: folder))
     }

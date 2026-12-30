@@ -110,7 +110,7 @@ struct ResumeStatePill: View {
                 Pill(text: "Not resumed", tone: .negative).help(outcome)
             }
         } else if chat.targetProfileId == nil {
-            Pill(text: "Folder refused", tone: .negative)
+            Pill(text: "Folder refused", tone: .negative).help(chat.problem ?? "Claude refuses to start in its folder.")
         } else if LimitResumeLog.isMissed(chat.entry, now: model.now) {
             Pill(text: "Left as it is")
                 .help("Its account has had room for more than \(Int(LimitStops.resumeWindow / 3600)) hours, so it was not resumed. Send it a message to continue.")

@@ -349,15 +349,17 @@ extension Delegates {
 
     /// The Claude account a chat in a folder set to `tier` starts on, or nil when it goes to the
     /// providers as before. `own`: the folder's account, when it is switched on and under its cap.
-    /// `any`: the switched-on account under its cap with the most limit left. Nothing while
+    /// `any`: the switched-on account under its cap with the most limit left, among `limit` when the
+    /// folder's Auto is limited to some accounts (`Route.autoAccounts`). Nothing while
     /// delegating is paused, with the model override, or for a chat started inside a delegated run.
     public func chatAccount(
-        tier: Tier, folderAccount: Profile, accounts: TierAccounts, environment: [String: String], at date: Date = Date()
+        tier: Tier, folderAccount: Profile, accounts: TierAccounts, environment: [String: String],
+        limit: [String]? = nil, at date: Date = Date()
     ) -> Profile? {
         guard accounts != .off, !isPaused, environment[Self.runMarker] == nil,
             (environment[Self.modelOverride] ?? "").isEmpty, (env.processEnv[Self.modelOverride] ?? "").isEmpty
         else { return nil }
-        let ranked = ClaudeAccounts(env: env).ranked(now: date)
+        let ranked = ClaudeAccounts(env: env).ranked(now: date).filter { limit?.contains($0.id) != false }
         switch accounts {
         case .own: return ranked.first { $0.id == folderAccount.id }
         case .any: return ranked.first

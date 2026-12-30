@@ -82,6 +82,30 @@ export interface Folder {
   openIn: string[];
   /** What its chats run on (older cores leave it out). */
   runsOn?: RunsOn;
+  /** The accounts Auto is limited to here; missing when Auto may use every account. */
+  autoAccounts?: AutoAccounts;
+}
+
+export interface AutoAccounts {
+  /** The assigned folder the choice is set on (this one or one above it). */
+  folder: string;
+  accounts: AutoAccount[];
+  /** Every chosen account Auto can use is full. */
+  allFull: boolean;
+  roomAt?: string;
+  /** What the person should know, in the core's words. */
+  notes: string[];
+}
+
+export interface AutoAccount {
+  id: string;
+  name: string;
+  /** Why Auto ignores it. */
+  problem?: "removed" | "signedOut" | "folderMissing" | "notInOrder";
+  organization: boolean;
+  /** Auto may move chats into it. */
+  receivesMoves: boolean;
+  full: boolean;
 }
 
 /** own: the folder's account; any: the switched-on one with the most limit left; off: none. */
@@ -221,6 +245,8 @@ export interface StoppedChat {
   stoppedAt: string;
   profileId: string;
   targetProfileId?: string;
+  /** Why its folder is refused, and what to do about it. */
+  problem?: string;
   pausedAtCap: boolean;
   expected?: string;
   roomSince?: string;
@@ -583,6 +609,16 @@ export interface SharingItem {
 export interface Resolution {
   folder: string;
   resolution: Resolved;
+  /** The accounts the folder starts from when it goes to Auto (missing: every account). */
+  autoChoice?: AutoChoice;
+}
+
+export interface AutoChoice {
+  accounts: string[];
+  /** Where they come from. */
+  note: string;
+  /** The folders below with their own copy, for when these are changed. */
+  copiesNote?: string;
 }
 
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";

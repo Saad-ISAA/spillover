@@ -819,6 +819,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Puts a folder on Auto with every account, or only some. Limited, its open chats on other
+    /// accounts move like any automatic move: when idle, once a chosen account has room.
+    func setAuto(folder: String, accounts: AutoAccountsChange, moveOpen: Bool = true) {
+        do {
+            let route = try service.assign(folder: folder, to: Profile.autoID, accounts: accounts)
+            refreshLocal()
+            let only = route.autoAccounts.map { ids in ", only " + ids.map { profile(id: $0)?.displayName ?? $0 }.joined(separator: ", ") } ?? ""
+            show(.success, "\((route.folder as NSString).lastPathComponent) → Auto\(only). New Claude chats there use it.")
+            if route.autoAccounts != nil {
+                refreshSessions()
+            } else if moveOpen {
+                moveStaleChats(inside: folder)
+            }
+        } catch {
+            show(.error, error.localizedDescription)
+        }
+    }
+
     func unassign(folder: String) {
         do {
             try service.unassign(folder: folder)

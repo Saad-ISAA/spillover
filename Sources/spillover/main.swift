@@ -87,8 +87,9 @@ let help = """
       spillover profile remove <id> [--unassign] [--delete-dir]
       spillover profile share <id> <item...> [--from <id>] [--replace]
       spillover profile unshare <id> <item...>
-      spillover route list
+      spillover route list [--json]
       spillover route set <folder> <profile>  Folder (and below) uses that profile
+      spillover route set <folder> auto --accounts <id,id,...>|all  Auto, using only these accounts
       spillover route unset <folder>
       spillover route which [folder] [--json] What would Claude use here?
       spillover folder model [<folder>] [--json]  What chats in a folder run on, and where that is set

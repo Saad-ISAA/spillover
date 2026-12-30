@@ -2,6 +2,7 @@
   import { app } from "../lib/app.svelte";
   import { fmt, windowOf } from "../lib/fmt";
   import { FolderProbe } from "../lib/folderProbe.svelte";
+  import { limitLine } from "../lib/autoAccounts";
   import { listedFolders } from "../lib/folderModel";
   import type { ConnectionTool } from "../lib/types";
   import Page from "../components/Page.svelte";
@@ -135,11 +136,13 @@
 {#snippet folderRow(path: string, isAssigned: boolean)}
   {@const pid = assignedProfile(path)}
   {@const f = app.folder(path)}
+  {@const limit = limitLine(f, app.now)}
   <div class="frow">
     {#if pid}<Monogram id={pid} size={22} />{:else}<span class="ficon"><Icon name="folder" size={14} stroke={1.7} color="var(--faint)" /></span>{/if}
     <div class="col" style="gap:1px;min-width:0;flex:1">
       <span class="t-body truncate">{fmt.folderName(path)}</span>
       <span class="t-meta c-faint truncate">{fmt.parentFolder(path)}</span>
+      {#if limit}<span class="t-meta truncate" style="color:var({limit.warn ? '--warning' : '--muted'})" title={[limit.text, ...(f?.autoAccounts?.notes ?? [])].join("\n")}>{limit.text}</span>{/if}
     </div>
     <div class="openin">{#each f?.openIn ?? [] as e}<AppIcon editor={e} size={16} />{/each}</div>
     {#if pid}
