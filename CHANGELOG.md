@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.33 (2026-12-30)
 
 - A folder on Auto can be limited to the accounts you choose, for example the two accounts of one
   organization. Choose *Auto (most room)…* in the folder's account menu and untick the accounts it
