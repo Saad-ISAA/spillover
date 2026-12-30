@@ -88,7 +88,7 @@ public struct LaunchPlanner {
         let profiles = (try? ProfileStore(env: env).all()) ?? [Profile.builtInDefault()]
         // A resumed chat in an Auto folder stays on the account that already has it, while it has room.
         let holder = conversation.flatMap {
-            ConversationStore(env: env).holders(id: $0, cwd: request.cwd, among: profiles).first?.profile.id
+            ConversationStore(env: env).home(id: $0, cwd: request.cwd, among: profiles)?.id
         }
         let resolution: Resolution = bypass ? .unrouted : resolver.resolve(cwd: request.cwd, preferring: holder)
 

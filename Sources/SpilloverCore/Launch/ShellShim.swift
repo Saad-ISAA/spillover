@@ -32,6 +32,18 @@ public struct ShellShim {
         try fm.createSymbolicLink(at: shim, withDestinationURL: paths.launcher)
     }
 
+    /// What to say when the launcher in `<root>/bin` is from a version before chosen accounts, while
+    /// some folder has them: chats started through it could use any account there. Nil when all is
+    /// well. The launcher takes Claude's arguments, so it can't be asked for its version; one that
+    /// knows the choices holds the name of their file.
+    public func outdatedLauncherNote() -> String? {
+        guard ((try? RouteStore(env: env).routes()) ?? []).contains(where: { $0.autoAccounts != nil }),
+            let data = try? Data(contentsOf: env.paths.launcher, options: .mappedIfSafe),
+            data.range(of: Data(SBPaths.chosenAccountsName.utf8)) == nil
+        else { return nil }
+        return "\(env.paths.launcher.path) is from an older version that ignores the accounts chosen for Auto, so chats started through it can use any account. To replace it, open the current Spillover app, or run `spillover install` from the installed version (on Linux: /usr/bin/spillover install)."
+    }
+
     public func removeLauncher() {
         let paths = env.paths
         let fm = FileManager.default

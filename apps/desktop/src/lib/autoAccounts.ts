@@ -3,8 +3,10 @@
 import { fmt } from "./fmt";
 import type { Account, AutoAccounts, Folder } from "./types";
 
+/** Every account is `*`. A list keeps a comma at its end, so an account whose id is `all` is not
+ *  read as every account. */
 export function autoArgs(folder: string, accounts: "all" | string[]): string[] {
-  return ["route", "set", folder, "auto", "--accounts", accounts === "all" ? "all" : accounts.join(",")];
+  return ["route", "set", folder, "auto", "--accounts", accounts === "all" ? "*" : `${accounts.join(",")},`];
 }
 
 /** The accounts ticked when the picker opens: the folder's choice (also the one from before it

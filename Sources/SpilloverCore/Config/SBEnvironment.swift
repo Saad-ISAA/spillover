@@ -98,6 +98,9 @@ public struct SBPaths: Sendable {
     public var root: URL { env.appRoot }
     public var profilesFile: URL { root.appendingPathComponent("profiles.json") }
     public var routesFile: URL { root.appendingPathComponent("routes.json") }
+    /// The accounts chosen for Auto, by folder (`RouteStore`).
+    public var chosenAccountsFile: URL { root.appendingPathComponent(Self.chosenAccountsName) }
+    static let chosenAccountsName = "auto-accounts.json"
     /// Where isolated Claude config dirs are created by default.
     public var profilesDir: URL { root.appendingPathComponent("profiles", isDirectory: true) }
     public var binDir: URL { root.appendingPathComponent("bin", isDirectory: true) }

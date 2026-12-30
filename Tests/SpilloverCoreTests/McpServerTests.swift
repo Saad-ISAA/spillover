@@ -677,11 +677,12 @@ final class McpServerTests: XCTestCase {
         for start in starts {
             for keptOnOneAccount in [false, true] {
                 for (account, accounts) in calls {
-                    if try l.route() != nil { try l.service.unassign(folder: l.folder) }
+                    try l.service.assign(folder: l.folder, to: auto, accounts: .all)
+                    try l.service.unassign(folder: l.folder)
                     if let start { try l.service.assign(folder: l.folder, to: start.0, accounts: start.1 == .all && start.0 != auto ? .keep : start.1) }
                     // A choice that waits on a folder that is on one account.
                     if keptOnOneAccount, start != nil { try l.service.assign(folder: l.folder, to: c) }
-                    let before = try l.route()
+                    let before = try l.route(), choice = try l.service.routes.choice(on: l.folder)
                     let answer = try await set(l, account, accounts)
                     let after = try l.route()
                     let what = "\(before?.profileId ?? "none") \(before?.accounts ?? []) → \(account) \(accounts ?? "")"
@@ -689,7 +690,7 @@ final class McpServerTests: XCTestCase {
                     guard answer["changed"] as? Bool == true else { continue }
                     try await run(undo: answer["undo"], l)
                     XCTAssertEqual(try l.route()?.profileId, before?.profileId, what)
-                    XCTAssertEqual(try l.route()?.accounts, before?.accounts, what)
+                    XCTAssertEqual(try l.service.routes.choice(on: l.folder), choice, what)
                 }
             }
         }
@@ -733,17 +734,51 @@ final class McpServerTests: XCTestCase {
         }
     }
 
+    func testAnUnreadableAutoFileIsNotReadAsEveryAccount() async throws {
+        let l = try limited()
+        _ = try await set(l, "auto", ["Org A"])
+        try l.box.write(".spillover/auto.json", "{ not json", mode: 0o600)
+        for answer in [try await set(l, "auto"), try await set(l, "auto", ["Org B"])] {
+            let summary = try XCTUnwrap(answer["summary"] as? String)
+            XCTAssertFalse(summary.contains("every account"), summary)
+            XCTAssertTrue(summary.contains("Claude does not start there"), summary)
+        }
+    }
+
     func testAnUndoLeavesOutAccountsRemovedSince() async throws {
         let l = try limited()
         _ = try await set(l, "auto", ["Org A", "Org B"])
         try l.service.removeProfile(id: l.one.id, unassign: false, deleteDirectory: false)
         let some = try await set(l, "none")
-        XCTAssertEqual(some["undo"] as? String, "set_folder_account folder=\(l.folder) account=auto accounts=[\"Org B\"]")
+        // The choice is still the folder's, with the removed account in it.
+        XCTAssertEqual(some["undo"] as? String, "set_folder_account folder=\(l.folder) account=auto")
         try await run(undo: some["undo"], l)
+        XCTAssertEqual(try l.route()?.autoAccounts, [l.one.id, l.two.id])
+        let other = try await set(l, "auto", ["Third"])
+        XCTAssertEqual(other["undo"] as? String, "set_folder_account folder=\(l.folder) account=auto accounts=[\"Org B\"]")
+        try await run(undo: other["undo"], l)
         try l.service.removeProfile(id: l.two.id, unassign: false, deleteDirectory: false)
         // Never offered as an auto that may use every account.
-        let none = try await set(l, "none")
+        let none = try await set(l, "auto", ["Third"])
         XCTAssertNil(none["undo"] as? String)
+    }
+
+    func testPlainAutoBelowALimitedFolderSaysWhoseAccountsItTakesAndUndoIsExact() async throws {
+        let l = try limited()
+        let sub = try l.box.mkdir("bots/sub").path
+        _ = try await set(l, "auto", ["Org A"])
+        func call(_ account: String, _ accounts: [String]? = nil) async throws -> [String: Any] {
+            var arguments: [String: Any] = ["folder": sub, "account": account]
+            arguments["accounts"] = accounts
+            return try await tool(l.server, "set_folder_account", arguments).json
+        }
+        let taken = try await call("auto")
+        XCTAssertTrue((taken["summary"] as? String ?? "").contains("none → auto, only Org A."), "\(taken)")
+        XCTAssertTrue((taken["summary"] as? String ?? "").hasSuffix("They are the accounts chosen for \(l.folder)."), "\(taken)")
+        // One given every account gets every account back, not the parent's.
+        _ = try await call("auto", ["all"])
+        let fixed = try await call("Third")
+        XCTAssertEqual(fixed["undo"] as? String, "set_folder_account folder=\(sub) account=auto accounts=[\"all\"]")
     }
 
     func testWhereAmIReportsTheChosenAccountsAndTheirNotes() async throws {

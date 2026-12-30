@@ -40,7 +40,7 @@ public final class ProfileStore {
         guard !name.isEmpty else { throw ProfileError.invalidName }
         return try locked {
             var stored = try load()
-            let id = uniqueID(base: ProfileID.slug(from: name), taken: Set(stored.map(\.id)))
+            let id = try uniqueID(base: ProfileID.slug(from: name), taken: Set(stored.map(\.id)))
             let dir = paths.profilesDir.appendingPathComponent(id, isDirectory: true)
             try SafeFS.ensureDir(paths.profilesDir)
             try SafeFS.ensureDir(dir)
@@ -71,7 +71,7 @@ public final class ProfileStore {
             if let clash = stored.first(where: { $0.configDir.map(comparisonKey) == key }) {
                 throw ProfileError.directoryAlreadyUsed(directory, by: clash.id)
             }
-            let id = uniqueID(base: ProfileID.slug(from: name), taken: Set(stored.map(\.id)))
+            let id = try uniqueID(base: ProfileID.slug(from: name), taken: Set(stored.map(\.id)))
             // Keep the path string exactly as the user logged in with it (minus trailing slashes):
             // Claude Code derives the Keychain item from this exact string, so canonicalising it
             // (e.g. resolving symlinks) could point the profile at an empty login.
@@ -123,7 +123,10 @@ public final class ProfileStore {
         try SafeFS.withLock(root: paths.root, body)
     }
 
-    private func uniqueID(base: String, taken: Set<String>) -> String {
+    /// Never `all` (what `--accounts` calls every account), nor the id of a removed account that a
+    /// folder's Auto still names: the new account would be among the chosen ones by itself.
+    private func uniqueID(base: String, taken: Set<String>) throws -> String {
+        let taken = taken.union(try RouteStore(env: env).chosenIds()).union(["all"])
         var candidate = base
         var n = 2
         while taken.contains(candidate) || candidate == Profile.defaultID || candidate == Profile.autoID

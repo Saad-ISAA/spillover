@@ -29,8 +29,9 @@ describe("the picker", () => {
   it("saves every account as no limit, and some as their ids", () => {
     expect(choice(all, ["c", "b", "a"])).toBe("all");
     expect(choice(all, ["b", "a"])).toEqual(["a", "b"]);
-    expect(autoArgs("/p", "all")).toEqual(["route", "set", "/p", "auto", "--accounts", "all"]);
-    expect(autoArgs("/p", ["a", "b"])).toEqual(["route", "set", "/p", "auto", "--accounts", "a,b"]);
+    expect(autoArgs("/p", "all")).toEqual(["route", "set", "/p", "auto", "--accounts", "*"]);
+    expect(autoArgs("/p", ["a", "b"])).toEqual(["route", "set", "/p", "auto", "--accounts", "a,b,"]);
+    expect(autoArgs("/p", ["all"])).toEqual(["route", "set", "/p", "auto", "--accounts", "all,"]);
   });
 
   it("says which chosen accounts cannot take automatic moves", () => {

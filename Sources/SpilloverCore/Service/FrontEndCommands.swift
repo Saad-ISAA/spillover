@@ -231,28 +231,71 @@ public struct FrontEndCommands {
         }
     }
 
-    /// Said after a `route` command took away or replaced the accounts a folder's Auto was limited
-    /// to: how to have exactly them back. Nil when nothing was lost.
-    public func wayBack(to before: Route?) throws -> String? {
-        guard let before, let chosen = before.accounts, !chosen.isEmpty else { return nil }
-        let after = try service.routes.route(on: before.folder)
-        if after?.accounts == chosen {
-            guard before.autoAccounts != nil, after?.autoAccounts == nil else { return nil }
-            return "Its chosen accounts for Auto are kept. To go back to them: spillover route set \"\(before.folder)\" auto"
-        }
-        let known = Set(try service.allProfiles().map(\.id))
-        let left = chosen.filter(known.contains)
-        guard !left.isEmpty else { return nil }
-        let was = before.autoAccounts == nil ? "The folder also had chosen accounts for Auto" : "Auto was limited to chosen accounts here"
-        return "\(was). To go back to them: spillover route set \"\(before.folder)\" auto --accounts \(AutoAccounts.list(left))"
+    /// What `route set` was asked for.
+    public struct RouteSet: Equatable, Sendable {
+        public let folder: String
+        public let account: String
+        public let accounts: AutoAccountsChange
     }
 
-    /// `route set … --accounts`: `all`, or account ids separated by commas. Not given keeps the
-    /// folder's choice.
-    public static func accounts(_ text: String?) -> AutoAccountsChange {
-        guard let text else { return .keep }
-        if text.trimmingCharacters(in: .whitespaces) == "all" { return .all }
+    public static let routeSetUsage = "spillover route set <folder> <profile-id|auto> [--accounts <id,id,...>|all]"
+
+    /// The words after `route set`. Anything it does not know is refused: a slip in `--accounts`
+    /// must not leave a folder with every account.
+    public func routeSet(_ words: [String]) throws -> RouteSet {
+        var names: [String] = [], accounts: String?
+        var rest = words[...]
+        while let word = rest.popFirst() {
+            if word == "--accounts" {
+                guard let value = rest.popFirst(), !value.hasPrefix("--") else {
+                    throw UsageError("--accounts needs account ids separated by commas, or all. usage: \(Self.routeSetUsage)")
+                }
+                accounts = value
+            } else if word.hasPrefix("--accounts=") {
+                accounts = String(word.dropFirst("--accounts=".count))
+            } else if word.hasPrefix("--") {
+                throw UsageError("route set has no option \(word). usage: \(Self.routeSetUsage)")
+            } else {
+                names.append(word)
+            }
+        }
+        guard names.count >= 2 else { throw UsageError("usage: \(Self.routeSetUsage)") }
+        guard names.count == 2 else {
+            throw UsageError("Did not expect: \(names.dropFirst(2).joined(separator: " ")). Accounts for Auto go after --accounts, with commas and no spaces between them; a folder with spaces needs quotes. usage: \(Self.routeSetUsage)")
+        }
+        return RouteSet(folder: names[0], account: names[1], accounts: try chosen(accounts))
+    }
+
+    /// `--accounts`: `all` (or `*`), or account ids separated by commas. Not given keeps the
+    /// folder's choice. An account made by an older version can have the id `all`: then the bare
+    /// word is refused, and `all,` (as in a list) is that account.
+    private func chosen(_ text: String?) throws -> AutoAccountsChange {
+        guard let text = text?.trimmingCharacters(in: .whitespaces) else { return .keep }
+        if text == "*" { return .all }
+        if text == "all" {
+            guard try !service.allProfiles().contains(where: { $0.id == "all" }) else {
+                throw UsageError("An account has the id 'all'. Use --accounts '*' for every account, or --accounts all, (with the comma) for only that one.")
+            }
+            return .all
+        }
         return .only(text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+
+    /// Said after a `route` command: how to go back to the accounts the folder's Auto was limited
+    /// to, when it is no longer. `route` and `choice` are the folder's from before.
+    public func wayBack(on folder: String, route: Route?, choice: [String]?) throws -> String? {
+        guard let choice, !choice.isEmpty else { return nil }
+        let set = "spillover route set \"\(folder)\" auto"
+        let after = try service.routes.choice(on: folder)
+        if after == choice {
+            guard route?.autoAccounts != nil, try service.routes.route(on: folder)?.autoAccounts == nil else { return nil }
+            return "Its chosen accounts for Auto are kept. To go back to them: \(set)"
+        }
+        let known = Set(try service.allProfiles().map(\.id))
+        let left = choice.filter(known.contains)
+        guard !left.isEmpty else { return nil }
+        let was = route?.autoAccounts == nil ? "The folder also had chosen accounts for Auto" : "Auto was limited to chosen accounts here"
+        return "\(was). To go back to them: \(set) --accounts \(AutoAccounts.list(left))"
     }
 
     public func which(folder: String) -> WhichRow {

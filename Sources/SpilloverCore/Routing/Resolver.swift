@@ -103,6 +103,15 @@ public struct Resolver {
         return AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env, now: now, name: name)
     }
 
+    /// False when Auto is limited in `cwd` to accounts without this one, or the routes can't be read.
+    public func allowsAuto(_ profileId: String, in cwd: String) -> Bool {
+        switch routeStore.load() {
+        case .missing: return true
+        case .corrupt, .insecure: return false
+        case .loaded: return route(covering: cwd)?.autoAccounts?.contains(profileId) ?? true
+        }
+    }
+
     private func route(covering cwd: String) -> Route? {
         guard case .loaded(let routes) = routeStore.load(),
             let path = PathNormalizer.normalize(cwd, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)

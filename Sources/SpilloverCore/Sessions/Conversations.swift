@@ -122,6 +122,28 @@ public struct ConversationStore {
         return found.sorted { $0.modified > $1.modified }
     }
 
+    /// The account the conversation lives on: the newest copy's, or the one the person's (or
+    /// Auto's) last move put it on, unless it was continued elsewhere since.
+    public func home(id: String, cwd: String?, among profiles: [Profile], now: Date = Date()) -> Profile? {
+        let all = holders(id: id, cwd: cwd, among: profiles)
+        if let moved = MoveConsents(env: env).latest(id, now: now), let copy = all.first(where: { $0.profile.id == moved.profileId }),
+            // The old process may still write its last lines while it ends.
+            let newest = all.first, newest.modified <= moved.at.addingTimeInterval(60)
+        {
+            return copy.profile
+        }
+        return all.first?.profile
+    }
+
+    /// After a move ended the chat's process: its last lines come along, and the copy it continues
+    /// from is the newest one from now on. (Copies keep their date, so without this the account it
+    /// left could still pass for the one it lives on.)
+    func settle(id: String, cwd: String?, on target: Profile, among profiles: [Profile]) {
+        _ = try? ensure(id: id, cwd: cwd, target: target, among: profiles)
+        guard let file = transcript(id: id, cwd: cwd, in: target) else { return }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+    }
+
     /// Make sure `target` holds the newest copy of conversation `id` among `profiles`.
     @discardableResult
     public func ensure(id: String, cwd: String?, target: Profile, among profiles: [Profile]) throws -> Handoff {

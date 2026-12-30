@@ -481,7 +481,7 @@ struct AutoAccountsSheet: View {
         .background(Ink.sheet)
         .onAppear {
             // Also the choice from before the folder went to one account.
-            let limit = model.exactRoute(for: folder)?.accounts ?? Resolver(env: model.env).autoAccounts(cwd: folder)?.accounts.map(\.id)
+            let limit = ((try? RouteStore(env: model.env).choice(on: folder)) ?? nil) ?? Resolver(env: model.env).autoAccounts(cwd: folder)?.accounts.map(\.id)
             ticked = Set(model.profiles.map(\.id).filter { limit?.contains($0) ?? true })
         }
     }

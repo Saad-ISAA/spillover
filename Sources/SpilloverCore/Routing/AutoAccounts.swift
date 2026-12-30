@@ -149,7 +149,8 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
 
     /// Ids as `--accounts` takes them. In quotes, as in every message that names an id, so an
     /// answer that must not show ids can find and hide them.
-    static func list(_ ids: [String]) -> String { ids.map { "'\($0)'" }.joined(separator: ",") }
+    /// A comma after an account whose id is the word `all`, which alone means every account.
+    static func list(_ ids: [String]) -> String { ids == ["all"] ? "'all'," : ids.map { "'\($0)'" }.joined(separator: ",") }
 
     private static func hasFolder(_ p: Profile) -> Bool {
         guard let dir = p.configDir else { return true }

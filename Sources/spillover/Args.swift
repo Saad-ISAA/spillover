@@ -2,6 +2,7 @@ import Foundation
 
 /// Tiny argument reader: positionals, `--flag`, and `--option value`.
 struct Args {
+    let raw: [String]
     private(set) var positionals: [String] = []
     private var flags: Set<String> = []
     private var options: [String: String] = [:]
@@ -12,6 +13,7 @@ struct Args {
     ]
 
     init(_ raw: [String]) {
+        self.raw = raw
         var i = 0
         while i < raw.count {
             let a = raw[i]

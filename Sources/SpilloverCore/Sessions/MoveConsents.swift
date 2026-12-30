@@ -48,6 +48,12 @@ public struct MoveConsents {
         return entry.profileId == profileId && entry.until > now
     }
 
+    /// The account the latest decision moved conversation `id` to, and when, while it counts.
+    func latest(_ id: String, now: Date = Date()) -> (profileId: String, at: Date)? {
+        guard let entry = load()[id], entry.until > now else { return nil }
+        return (entry.profileId, entry.until.addingTimeInterval(-Self.lifetime))
+    }
+
     private func load() -> [String: Entry] {
         guard SafeFS.trustProblem(file, name: "moved-chats.json") == nil, let data = try? Data(contentsOf: file) else { return [:] }
         let decoder = JSONDecoder()

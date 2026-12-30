@@ -69,7 +69,7 @@ public struct Doctor {
             ]
         }
         var out: [HealthCheck] = []
-        let sensitive = [paths.root, paths.routesFile, paths.profilesFile, paths.binDir, paths.launcher]
+        let sensitive = [paths.root, paths.routesFile, paths.chosenAccountsFile, paths.profilesFile, paths.binDir, paths.launcher]
         for url in sensitive where fm.fileExists(atPath: url.path) {
             let name = url.lastPathComponent
             if !SafeFS.isOwnedByCurrentUser(url) {
@@ -171,6 +171,9 @@ public struct Doctor {
                     id: "routes", title: "Routes", status: .ok, detail: "\(routes.count) folder(s) assigned.")
             ]
             out += autoChecks(routes: routes)
+            if let note = ShellShim(env: env).outdatedLauncherNote() {
+                out.append(HealthCheck(id: "launcher-outdated", title: "Launcher", status: .failure, detail: note))
+            }
             for r in routes where !ids.contains(r.profileId) && r.profileId != Profile.autoID {
                 out.append(
                     HealthCheck(

@@ -8,6 +8,7 @@ public struct Route: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// A folder on Auto: the only accounts Auto may use there (ids). Nil, and absent from the
     /// file, means every account. An empty list allows none; it is never read as every account.
     /// It stays while the folder is on one account, so going back to Auto does not widen it.
+    /// `RouteStore` keeps the choice in a file of its own; the one in routes.json is a second copy.
     public var accounts: [String]?
     public var id: String { folder }
 

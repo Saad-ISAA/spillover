@@ -102,10 +102,12 @@ final class AutoAccountsTests: XCTestCase {
         fails("auto", ["auto"], .unknownProfile("auto"))
         fails(h.orgA.id, [h.orgA.id], .accountsNeedAuto)
         XCTAssertTrue(try h.service.routes.routes().isEmpty)
-        XCTAssertEqual(FrontEndCommands.accounts(nil), .keep)
-        XCTAssertEqual(FrontEndCommands.accounts("all"), .all)
-        XCTAssertEqual(FrontEndCommands.accounts(" a, b ,"), .only(["a", "b"]))
-        XCTAssertEqual(FrontEndCommands.accounts(","), .only([]))
+        let commands = FrontEndCommands(service: h.service)
+        func parsed(_ words: String...) throws -> AutoAccountsChange { try commands.routeSet(["/f", "auto"] + words).accounts }
+        XCTAssertEqual(try parsed(), .keep)
+        XCTAssertEqual(try parsed("--accounts", "all"), .all)
+        XCTAssertEqual(try parsed("--accounts=*"), .all)
+        XCTAssertEqual(try parsed("--accounts", " a, b ,"), .only(["a", "b"]))
     }
 
     func testAutoAgainKeepsTheChoiceAndAllClearsIt() throws {
@@ -143,9 +145,9 @@ final class AutoAccountsTests: XCTestCase {
         let set = "spillover route set \"\(h.folder)\" auto"
         let exact = "\(set) --accounts '\(h.orgA.id)','\(h.orgB.id)'"
         func back(_ change: () throws -> Void) throws -> String? {
-            let before = try h.service.routes.route(on: h.folder)
+            let route = try h.service.routes.route(on: h.folder), choice = try h.service.routes.choice(on: h.folder)
             try change()
-            return try commands.wayBack(to: before)
+            return try commands.wayBack(on: h.folder, route: route, choice: choice)
         }
         func assign(_ id: String, _ accounts: AutoAccountsChange = .keep) throws { try h.service.assign(folder: h.folder, to: id, accounts: accounts) }
 
@@ -153,15 +155,19 @@ final class AutoAccountsTests: XCTestCase {
         XCTAssertNil(try back { try assign(Profile.autoID) }, "nothing was lost")
         XCTAssertEqual(try back { try assign(Profile.autoID, .all) }?.hasSuffix(exact), true)
         try limit(h, [h.orgA, h.orgB])
-        // On one account the choice stays, so plain auto is enough.
+        // On one account, or none, the choice stays, so plain auto is enough.
         XCTAssertEqual(try back { try assign(h.third.id) }?.hasSuffix(set), true)
-        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(exact), true)
+        XCTAssertNil(try back { try h.service.unassign(folder: h.folder) }, "it was not limited just before")
+        try assign(Profile.autoID)
+        XCTAssertEqual(try h.service.routes.route(on: h.folder)?.autoAccounts, [h.orgA.id, h.orgB.id])
+        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(set), true)
         try limit(h, [h.orgA, h.orgB])
-        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(exact), true)
+        try assign(h.third.id)
+        XCTAssertEqual(try back { try assign(Profile.autoID, .all) }?.hasSuffix(exact), true)
         // An account removed since can't be named.
         try limit(h, [h.orgA, h.orgB])
         try h.service.removeProfile(id: h.orgA.id, unassign: false, deleteDirectory: false)
-        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix("--accounts '\(h.orgB.id)'"), true)
+        XCTAssertEqual(try back { try assign(Profile.autoID, .all) }?.hasSuffix("--accounts '\(h.orgB.id)'"), true)
         XCTAssertNil(try back { try assign(h.third.id) }, "no choice, nothing to say")
     }
 

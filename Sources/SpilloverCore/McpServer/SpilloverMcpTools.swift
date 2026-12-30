@@ -321,7 +321,7 @@ public struct SpilloverMcpTools {
             let store = service.routes
             let key = McpLogins.place(folder, env: env).key
             let onFolder = { try store.routes().first { McpLogins.place($0.folder, env: env).key == key } }
-            let before = try onFolder()
+            let before = try onFolder(), choice = try store.choice(on: folder), above = try store.limitAbove(folder)
             if account == "none" {
                 guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.", undo: nil) }
                 try service.unassign(folder: folder)
@@ -334,17 +334,18 @@ public struct SpilloverMcpTools {
             let after = try onFolder()
             let was = before.map { Self.described($0, ids) } ?? "none"
             let now = after.map { Self.described($0, ids) } ?? "none"
-            let summary: String
+            var summary: String
             switch account {
             case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, ids))"
             case Profile.autoID:
                 summary = "\(folder): \(was) → \(now). Spillover picks the account for new chats there.\(after.map { inPlay(folder, $0, ids) } ?? "")"
+                if accounts == .keep, choice == nil, after?.autoAccounts != nil, let above { summary += " They are the accounts chosen for \(above.folder)." }
             default:
                 let kept = (after?.accounts ?? []).map(ids.shown).joined(separator: ", ")
                 summary = "\(folder): \(was) → \(now). New chats there start on it.\(kept.isEmpty ? "" : " Back on auto, it uses only \(kept) again.")"
             }
             return Change(
-                changed: true, summary: summary, undo: Self.undo(folder: folder, before: before, after: after, ids: ids),
+                changed: true, summary: summary, undo: Self.undo(folder: folder, before: before, choice: choice, choiceNow: try store.choice(on: folder), limitedAbove: above != nil, ids: ids),
                 detail: ["before": was, "after": now])
         }
     }
@@ -380,29 +381,34 @@ public struct SpilloverMcpTools {
     /// Which accounts Auto may use in the folder, and what is wrong with them.
     private func inPlay(_ folder: String, _ route: Route, _ ids: Insights.AccountIds) -> String {
         guard route.profileId == Profile.autoID else { return "" }
-        guard let limit = Resolver(env: env, name: ids.shown).autoAccounts(cwd: route.folder, now: now()) else { return " Auto may use every account." }
+        guard route.autoAccounts != nil else { return " Auto may use every account." }
+        guard let limit = Resolver(env: env, name: ids.shown).autoAccounts(cwd: route.folder, now: now()) else {
+            return " Auto uses no other account there. Spillover can't read its Auto settings or accounts, so Claude does not start there until that is fixed: see `spillover doctor`."
+        }
         return ([" Auto uses no other account there."] + limit.notes).joined(separator: " ")
     }
 
-    /// The call that puts `before` back, with the accounts its Auto was limited to. Nil when no call
-    /// can: its account (or every chosen one) was removed since.
-    private static func undo(folder: String, before: Route?, after: Route?, ids: Insights.AccountIds) -> String? {
+    /// The call (or two) that puts back the folder's account and the accounts chosen for its Auto,
+    /// which it can also have while it is on one account or none. Nil when no call can: they were
+    /// removed since.
+    private static func undo(
+        folder: String, before: Route?, choice: [String]?, choiceNow: [String]?, limitedAbove: Bool, ids: Insights.AccountIds
+    ) -> String? {
         let call = "set_folder_account folder=\(folder) account="
-        guard let before else { return call + "none" }
         let exists = { (id: String) in ids.profiles.contains { $0.id == id } }
-        // The call that puts the choice itself back: plain auto would keep one made since.
-        let left = before.accounts?.filter(exists)
+        let left = choice?.filter(exists)
         let list = left.map { $0.map(ids.shown) } ?? ["all"]
         let limited = list.isEmpty ? nil : call + "auto accounts=[\(list.map { "\"\($0)\"" }.joined(separator: ","))]"
-        let choiceChanged = after?.accounts != before.accounts
-        guard before.profileId == Profile.autoID else {
-            guard exists(before.profileId) else { return nil }
-            let account = call + "\"\(ids.shown(before.profileId))\""
-            // A folder on one account can hold a choice for when it goes back to auto.
-            guard choiceChanged, let limited else { return account }
-            return "\(limited), then \(account)"
+        let unchanged = choice == choiceNow
+        if let before, before.profileId == Profile.autoID {
+            // Plain auto takes the folder's choice as it is, else the one of the folder above.
+            if unchanged, choice == nil ? !limitedAbove : left != choice { return call + "auto" }
+            return limited
         }
-        return before.accounts == nil && !choiceChanged ? call + "auto" : limited
+        if let before, !exists(before.profileId) { return nil }
+        let account = call + (before.map { "\"\(ids.shown($0.profileId))\"" } ?? "none")
+        guard !unchanged, let limited else { return account }
+        return "\(limited), then \(account)"
     }
 
     /// What new chats in a folder without an account of its own start on.

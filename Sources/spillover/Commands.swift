@@ -101,6 +101,7 @@ struct Commands {
         let shim = ShellShim(env: env)
         let rcConnected = shim.defaultRCFiles().contains(where: RCFile.hasBlock(at:))
         Out.line("  Launcher: \(shim.isLauncherInstalled ? "installed" : "not installed")")
+        if let note = shim.outdatedLauncherNote() { Out.line("  ! \(note)") }
         Out.line("  Terminals: \(rcConnected ? "connected" : "not connected")")
         let delegates = Delegates(env: env)
         let models = delegates.config().models.count
@@ -1070,26 +1071,30 @@ struct Commands {
             if try service.routes.routes().isEmpty { Out.line("No folders assigned. Every folder uses the Default account.") }
             try printRoutes()
         case "set", "assign":
-            guard let folder = args.positional(2), let id = args.positional(3) else {
-                throw CLIError.usage("spillover route set <folder> <profile-id|auto> [--accounts <id,id,...>|all]")
-            }
-            let before = try service.routes.route(on: absolute(folder))
-            defer { if let back = try? FrontEndCommands(service: service).wayBack(to: before) { Out.line(back) } }
-            let route = try service.assign(folder: absolute(folder), to: id, accounts: FrontEndCommands.accounts(args.option("accounts")))
+            let commands = FrontEndCommands(service: service)
+            let asked = try commands.routeSet(Array(args.raw.dropFirst(2)))
+            let folder = absolute(asked.folder), id = asked.account
+            let before = try service.routes.route(on: folder), choice = try service.routes.choice(on: folder)
+            let route = try service.assign(folder: folder, to: id, accounts: asked.accounts)
+            defer { if let back = try? commands.wayBack(on: folder, route: before, choice: choice) { Out.line(back) } }
             Out.line("\(route.folder) → \(id)")
             if let limited = Resolver(env: env).autoAccounts(cwd: route.folder) {
                 Out.line("Auto uses only \(limited.accounts.map(\.name).joined(separator: ", ")) here.")
+                if choice == nil, asked.accounts == .keep, let above = try service.routes.limitAbove(folder) {
+                    Out.line("They are the accounts chosen for \(above.folder). For every account: spillover route set \"\(folder)\" auto --accounts all")
+                }
                 if let note = limited.openChatsNote(movesOpenChats: AutoPolicyStore(env: env).current().moveOpenChats) { Out.line(note) }
                 for note in limited.notes { Out.line(note) }
                 return
             }
             Out.line("New Claude sessions in this folder (and below) use '\(id)'. Running sessions keep their account until restarted.")
         case "unset", "unassign":
-            guard let folder = args.positional(2) else { throw CLIError.usage("spillover route unset <folder>") }
-            let before = try service.routes.route(on: absolute(folder))
-            try service.unassign(folder: absolute(folder))
+            guard let given = args.positional(2), args.raw.count == 3 else { throw CLIError.usage("spillover route unset <folder>") }
+            let folder = absolute(given)
+            let before = try service.routes.route(on: folder), choice = try service.routes.choice(on: folder)
+            try service.unassign(folder: folder)
             Out.line("Unassigned. The folder now uses the Default account (or a parent folder's route).")
-            if let back = try FrontEndCommands(service: service).wayBack(to: before) { Out.line(back) }
+            if let back = try FrontEndCommands(service: service).wayBack(on: folder, route: before, choice: choice) { Out.line(back) }
         case "which":
             let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
             if args.flag("json") { return try whichJSON(folder: folder) }

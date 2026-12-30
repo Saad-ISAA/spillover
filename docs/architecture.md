@@ -259,14 +259,26 @@ window, its chats and the extension's own account check agree and do not switch 
 Open chats move only when their account reaches the threshold; the run-out forecast only steers
 which account is picked next.
 
-A folder's route can limit Auto to some accounts (`accounts` in `routes.json`; absent means every
-account, an empty list means none). `AutoAccounts` reads that choice as it is now: which chosen
+A folder's route can limit Auto to some accounts (`Route.accounts`; nil means every account, an
+empty list means none). `AutoAccounts` reads that choice as it is now: which chosen
 accounts can be used, which may receive automatic moves, and the sentences every front end shows.
 `Resolver` hands only the usable ones to `AutoPolicy.choose`, so the order, threshold, caps and
 organization permission apply on top, and refuses (`noChosenAccounts`) rather than widen the choice.
-The choice stays in the route, without effect, while the folder is on one account, so going back to
-Auto does not widen it; only `--accounts all` or removing the route drops it.
-In such a folder:
+The choice belongs to the folder: it stays, without effect, while the folder is on one account or
+has no route, so going back to Auto does not widen it; only `--accounts all` drops it. Going to Auto
+below a limited folder without a choice of its own copies the one above.
+
+`RouteStore` keeps the choices in `auto-accounts.json`, not only in `routes.json`: a version from
+before them reads `routes.json` without `accounts` and writes it back so. Both files are written
+under the same lock, a choice before the route that needs it, and it is taken away only after the
+route. A write cut off in between therefore leaves the folder limited (to the old accounts or the
+new ones), never open. `routes.json` keeps a copy, used only when `auto-accounts.json` does not name
+the folder. A choices file that can't be read or trusted refuses, like `routes.json`. An older
+launcher still starts chats without looking at the choices; `ShellShim.outdatedLauncherNote` finds
+one, and `status` and Health show it. The ids of removed accounts that a choice still names are not
+given to new accounts.
+
+In a limited folder:
 
 - a kept account outside the choice is dropped from `auto-choices.json`;
 - an open chat on another account counts as misplaced even while that account has room, and moves
