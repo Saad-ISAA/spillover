@@ -41,6 +41,69 @@ public struct Setup {
         return steps
     }
 
+    // MARK: After an update
+
+    /// Where the Linux package puts its programs.
+    public static let packageDir = URL(fileURLWithPath: "/usr/bin", isDirectory: true)
+
+    /// The package's folder when `executable` is the package's own `spillover` or the copy of it in
+    /// `<root>/bin` (which chats, editors and the usage timer start). Nil for any other build, so
+    /// running one from a source folder changes nothing.
+    public func packageDir(running executable: URL, package: URL = Setup.packageDir) -> URL? {
+        let own = [package.appendingPathComponent("spillover"), env.paths.binDir.appendingPathComponent("spillover")]
+        return own.contains { $0.resolvingSymlinksInPath().path == executable.resolvingSymlinksInPath().path } ? package : nil
+    }
+
+    /// Bring the copies in `<root>/bin` in line with the programs in `executablesDir`, each on its
+    /// own. Only copies that are there and differ; it installs nothing new and touches no setting,
+    /// service or running chat. A copy that is a link, or another user's (`sudo spillover`), stays.
+    ///
+    /// `onlyOlder` also leaves a copy made after the programs were put in place, such as one from a
+    /// newer build. That is their change time, which unpacking sets: their modification time is when
+    /// they were built, which can be before an older version was copied.
+    @discardableResult
+    public func refreshCopies(from executablesDir: URL, onlyOlder: Bool) -> [Step] {
+        let fm = FileManager.default
+        return ["spillover-launch", "spillover"].compactMap { name -> Step? in
+            let source = executablesDir.appendingPathComponent(name)
+            let copy = env.paths.binDir.appendingPathComponent(name)
+            var from = stat()
+            var to = stat()
+            guard stat(source.path, &from) == 0, lstat(copy.path, &to) == 0, to.st_mode & S_IFMT == S_IFREG,
+                to.st_uid == getuid(), from.st_dev != to.st_dev || from.st_ino != to.st_ino
+            else { return nil }
+            if onlyOlder, Self.changed(from) <= Self.modified(to) { return nil }
+            guard let new = try? Data(contentsOf: source), !new.isEmpty else { return nil }
+            if from.st_size == to.st_size, new == (try? Data(contentsOf: copy)) {
+                // The same program: dated now, so the next start need not read both again.
+                if onlyOlder { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: copy.path) }
+                return nil
+            }
+            do {
+                try SafeFS.writeAtomic(new, to: copy, mode: 0o755)
+                return Step(name: name, ok: true, detail: "updated \(copy.path)")
+            } catch {
+                return Step(name: name, ok: false, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func changed(_ s: stat) -> Double {
+        #if os(Linux)
+        Double(s.st_ctim.tv_sec) + Double(s.st_ctim.tv_nsec) / 1e9
+        #else
+        Double(s.st_ctimespec.tv_sec) + Double(s.st_ctimespec.tv_nsec) / 1e9
+        #endif
+    }
+
+    private static func modified(_ s: stat) -> Double {
+        #if os(Linux)
+        Double(s.st_mtim.tv_sec) + Double(s.st_mtim.tv_nsec) / 1e9
+        #else
+        Double(s.st_mtimespec.tv_sec) + Double(s.st_mtimespec.tv_nsec) / 1e9
+        #endif
+    }
+
     public func connectEditor(_ editor: Editor, force: Bool = false) -> Step {
         do {
             let record = try VSCodeInstaller(env: env).install(editor: editor, force: force)

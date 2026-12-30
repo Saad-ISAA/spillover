@@ -11,6 +11,9 @@
   and that could take longer than the 30 seconds a chat waits, or fail. It now uses quick ones. For an
   ops bot set before this version, run `spillover mcp-server ops-bot <bot name>` once more; otherwise
   the first start does the slow check one last time.
+- After an update, the copies of `spillover` and `spillover-launch` in `~/.spillover/bin`, which chats,
+  editors and MCP servers start, follow by themselves. On Linux they stayed on the old version until
+  `spillover install` was run; on a Mac, `spillover` did when `spillover-launch` had not changed.
 
 ## 0.1.32 (2026-12-29)
 
