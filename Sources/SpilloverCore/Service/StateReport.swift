@@ -122,9 +122,6 @@ public struct StateReport: Encodable, Sendable {
         /// The accounts Auto is limited to here (set on this folder or one above it); nil when Auto
         /// may use every account, or the folder is not on Auto.
         public var autoAccounts: AutoAccounts? = nil
-        /// The accounts chosen for Auto on exactly this folder (ids), also while it is on one
-        /// account or has none: what going back to Auto uses again.
-        public var chosenAccounts: [String]? = nil
     }
 
     public struct Session: Encodable, Sendable {
@@ -360,7 +357,7 @@ extension StateReport {
                 resolution: resolved(resolver.resolve(cwd: path, record: false), routes: routes),
                 assigned: exact != nil, recent: recent.contains(path),
                 openIn: editors(openIn: path, assessed), runsOn: models.report(for: path, at: now),
-                autoAccounts: resolver.autoAccounts(cwd: path, now: now), chosenAccounts: (try? RouteStore(env: env).choice(on: path)) ?? nil)
+                autoAccounts: resolver.autoAccounts(cwd: path, now: now))
         }
 
         let ranked = HeadroomAdvisor.rank(profiles: profiles, snapshots: snapshots, now: now)

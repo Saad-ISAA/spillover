@@ -128,9 +128,9 @@ final class AutoAccountsTests: XCTestCase {
         XCTAssertNil(fixed.autoAccounts, "no limit applies to a folder on one account")
         XCTAssertEqual(pick(h), h.third.id)
         // The apps read the kept choice, to tick it again.
-        let row = try XCTUnwrap(FrontEndCommands(service: h.service).state(now: now).folders.first { $0.path == h.folder })
+        let row = FrontEndCommands(service: h.service).which(folder: h.folder)
         XCTAssertNil(row.autoAccounts)
-        XCTAssertEqual(row.chosenAccounts, [h.orgA.id, h.orgB.id])
+        XCTAssertEqual(row.autoChoice?.accounts, [h.orgA.id, h.orgB.id])
 
         try h.service.assign(folder: h.folder, to: Profile.autoID)
         XCTAssertEqual(try h.service.routes.route(on: h.folder)?.autoAccounts, [h.orgA.id, h.orgB.id])
@@ -157,7 +157,7 @@ final class AutoAccountsTests: XCTestCase {
         try limit(h, [h.orgA, h.orgB])
         // On one account, or none, the choice stays, so plain auto is enough.
         XCTAssertEqual(try back { try assign(h.third.id) }?.hasSuffix(set), true)
-        XCTAssertNil(try back { try h.service.unassign(folder: h.folder) }, "it was not limited just before")
+        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(set), true)
         try assign(Profile.autoID)
         XCTAssertEqual(try h.service.routes.route(on: h.folder)?.autoAccounts, [h.orgA.id, h.orgB.id])
         XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(set), true)

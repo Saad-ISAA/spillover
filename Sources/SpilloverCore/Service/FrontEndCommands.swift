@@ -212,6 +212,8 @@ public struct FrontEndCommands {
         public let resolution: StateReport.Resolved
         /// The accounts Auto is limited to in this folder; nil when it is not limited.
         public var autoAccounts: AutoAccounts? = nil
+        /// The accounts the folder starts from when it goes to Auto; nil: every account.
+        public var autoChoice: RouteStore.AutoChoice? = nil
     }
 
     // MARK: route list
@@ -288,7 +290,7 @@ public struct FrontEndCommands {
         let set = "spillover route set \"\(folder)\" auto"
         let after = try service.routes.choice(on: folder)
         if after == choice {
-            guard route?.autoAccounts != nil, try service.routes.route(on: folder)?.autoAccounts == nil else { return nil }
+            guard try service.routes.route(on: folder)?.autoAccounts == nil else { return nil }
             return "Its chosen accounts for Auto are kept. To go back to them: \(set)"
         }
         let known = Set(try service.allProfiles().map(\.id))
@@ -305,7 +307,23 @@ public struct FrontEndCommands {
             folder: folder,
             resolution: StateReport.resolved(
                 explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository),
-            autoAccounts: Resolver(env: env).autoAccounts(cwd: folder))
+            autoAccounts: Resolver(env: env).autoAccounts(cwd: folder),
+            autoChoice: (try? service.routes.autoChoice(for: folder)) ?? nil)
+    }
+
+    /// `route list` and `route which`: the chosen accounts that wait for their folder to be on Auto
+    /// again (of `folder` only, if given), a sentence each.
+    public func waitingChoices(on folder: String? = nil) throws -> [String] {
+        let only = folder.flatMap { PathNormalizer.normalize($0, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)?.key }
+        return try service.routes.waitingChoices().filter {
+            folder == nil || PathNormalizer.normalize($0.folder, caseInsensitive: env.caseInsensitivePaths)?.key == only
+        }.map { "\($0.folder) keeps the accounts chosen for Auto, for when it is on Auto again: \($0.accounts.joined(separator: ", "))." }
+    }
+
+    /// Said after `route set <folder> auto` without `--accounts`: whose accounts the folder got.
+    /// `start` is what `autoChoice` said before.
+    public static func taken(_ start: RouteStore.AutoChoice, on folder: String) -> String {
+        "\(start.note) For every account: spillover route set \"\(folder)\" auto --accounts all"
     }
 
     // MARK: policy

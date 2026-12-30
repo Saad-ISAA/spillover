@@ -84,8 +84,6 @@ export interface Folder {
   runsOn?: RunsOn;
   /** The accounts Auto is limited to here; missing when Auto may use every account. */
   autoAccounts?: AutoAccounts;
-  /** The accounts chosen for Auto on this folder, also while it is on one account. */
-  chosenAccounts?: string[];
 }
 
 export interface AutoAccounts {
@@ -611,6 +609,16 @@ export interface SharingItem {
 export interface Resolution {
   folder: string;
   resolution: Resolved;
+  /** The accounts the folder starts from when it goes to Auto (missing: every account). */
+  autoChoice?: AutoChoice;
+}
+
+export interface AutoChoice {
+  accounts: string[];
+  /** Where they come from. */
+  note: string;
+  /** The folders below with their own copy, for when these are changed. */
+  copiesNote?: string;
 }
 
 export type Tone = "neutral" | "positive" | "warning" | "negative" | "data";

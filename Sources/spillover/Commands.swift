@@ -1061,6 +1061,7 @@ struct Commands {
         for limited in rows.compactMap(\.autoAccounts) {
             for note in limited.notes { Out.line("\(indent)\(limited.folder): \(note)") }
         }
+        for note in try FrontEndCommands(service: service).waitingChoices() { Out.line(indent + note) }
     }
 
     func route(_ args: Args) throws {
@@ -1075,14 +1076,14 @@ struct Commands {
             let asked = try commands.routeSet(Array(args.raw.dropFirst(2)))
             let folder = absolute(asked.folder), id = asked.account
             let before = try service.routes.route(on: folder), choice = try service.routes.choice(on: folder)
+            let start = try service.routes.autoChoice(for: folder)
             let route = try service.assign(folder: folder, to: id, accounts: asked.accounts)
+            defer { if let copies = start?.copiesNote, route.accounts.map(Set.init) != choice.map(Set.init) { Out.line(copies) } }
             defer { if let back = try? commands.wayBack(on: folder, route: before, choice: choice) { Out.line(back) } }
             Out.line("\(route.folder) → \(id)")
             if let limited = Resolver(env: env).autoAccounts(cwd: route.folder) {
                 Out.line("Auto uses only \(limited.accounts.map(\.name).joined(separator: ", ")) here.")
-                if choice == nil, asked.accounts == .keep, let above = try service.routes.limitAbove(folder) {
-                    Out.line("They are the accounts chosen for \(above.folder). For every account: spillover route set \"\(folder)\" auto --accounts all")
-                }
+                if asked.accounts == .keep, let start { Out.line(FrontEndCommands.taken(start, on: folder)) }
                 if let note = limited.openChatsNote(movesOpenChats: AutoPolicyStore(env: env).current().moveOpenChats) { Out.line(note) }
                 for note in limited.notes { Out.line(note) }
                 return
@@ -1099,6 +1100,7 @@ struct Commands {
             let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
             if args.flag("json") { return try whichJSON(folder: folder) }
             let explained = Resolver(env: env).explain(cwd: folder)
+            defer { for note in (try? FrontEndCommands(service: service).waitingChoices(on: folder)) ?? [] { Out.line("  \(note)") } }
             switch explained.resolution {
             case .unrouted:
                 Out.line("\(folder): no route — Claude runs with your normal (Default) account.")

@@ -276,4 +276,110 @@ final class AutoAccountsReviewTests: XCTestCase {
         XCTAssertThrowsError(try set(h, auto, commands.routeSet([h.folder, auto, "--accounts="]).accounts))
         XCTAssertNil(try h.service.routes.route(on: h.folder))
     }
+
+    // MARK: What a folder starts from
+
+    /// The rule both pickers tick their accounts by, also for a folder in no list.
+    func testAPickerStartsFromWhatPlainAutoWouldGive() throws {
+        let h = try setup()
+        let commands = FrontEndCommands(service: h.service)
+        let sub = try h.box.mkdir("bots/sub").path
+        XCTAssertNil(commands.which(folder: h.folder).autoChoice)
+        try set(h, auto, .only([h.orgA.id]))
+        try h.service.unassign(folder: h.folder)
+        XCTAssertFalse(commands.state().folders.contains { $0.path == h.folder }, "no longer listed")
+        let kept = try XCTUnwrap(commands.which(folder: h.folder).autoChoice)
+        XCTAssertEqual(kept.accounts, [h.orgA.id])
+        XCTAssertEqual(kept.note, "These are the accounts chosen for this folder earlier.")
+        XCTAssertNil(commands.which(folder: sub).autoChoice, "the folder above is not on Auto")
+
+        try set(h, auto)
+        for account in [nil, h.third.id] {
+            if let account { try set(h, account, on: sub) }
+            let inherited = try XCTUnwrap(commands.which(folder: sub).autoChoice)
+            XCTAssertEqual(inherited.accounts, [h.orgA.id])
+            XCTAssertEqual(inherited.note, "These are the accounts chosen for \(h.folder).")
+            let given = try h.service.assign(folder: sub, to: auto)
+            XCTAssertEqual(given.accounts, inherited.accounts)
+            try set(h, auto, .all, on: sub)
+        }
+        // Given every account itself, it starts from every account.
+        XCTAssertNil(commands.which(folder: sub).autoChoice)
+    }
+
+    func testAChangeNamesTheFoldersBelowWithACopyOfTheEarlierAccounts() throws {
+        let h = try setup()
+        let sub = try h.box.mkdir("bots/sub").path, other = try h.box.mkdir("bots/other").path, beside = try h.box.mkdir("bots-2").path
+        try set(h, auto, .only([h.orgA.id]))
+        XCTAssertNil(try h.service.routes.autoChoice(for: h.folder)?.copiesNote)
+        try set(h, auto, on: sub)
+        try set(h, auto, .only([h.orgB.id]), on: other)
+        try set(h, auto, .only([h.orgA.id]), on: beside)
+        XCTAssertEqual(
+            try h.service.routes.autoChoice(for: h.folder)?.copiesNote,
+            "Folders below it that keep their own copy of the earlier accounts: \(sub).")
+        try set(h, auto, .only([h.orgB.id]))
+        XCTAssertEqual(try choice(h, sub), [h.orgA.id], "not changed")
+    }
+
+    func testRouteListAndWhichSayThatAChoiceIsKept() throws {
+        let h = try setup()
+        let commands = FrontEndCommands(service: h.service)
+        try set(h, auto, .only([h.orgA.id]))
+        XCTAssertEqual(try commands.waitingChoices(), [], "in use")
+        let says = ["\(h.folder) keeps the accounts chosen for Auto, for when it is on Auto again: \(h.orgA.id)."]
+        try set(h, h.third.id)
+        XCTAssertEqual(try commands.waitingChoices(), says)
+        try h.service.unassign(folder: h.folder)
+        XCTAssertEqual(try commands.waitingChoices(), says)
+        XCTAssertEqual(try commands.waitingChoices(on: h.folder), says)
+        XCTAssertEqual(try commands.waitingChoices(on: h.box.mkdir("else").path), [])
+        // And auto later says whose accounts these are and how to have every one.
+        let start = try XCTUnwrap(h.service.routes.autoChoice(for: h.folder))
+        XCTAssertEqual(
+            FrontEndCommands.taken(start, on: h.folder),
+            "These are the accounts chosen for this folder earlier. For every account: spillover route set \"\(h.folder)\" auto --accounts all")
+    }
+
+    // MARK: The last copy of a move
+
+    func testAFailedLastCopyIsTriedAgain() async throws {
+        let h = try setup()
+        try set(h, auto, .only([h.orgB.id]))
+        try hold(h.orgA, h, idle)
+        let source = try transcript(h.orgA, h), target = try transcript(h.orgB, h), text = idle + idle
+        let folder = target.deletingLastPathComponent().path
+        let written = Date().addingTimeInterval(-10)
+        try FileManager.default.setAttributes([.modificationDate: written.addingTimeInterval(-10)], ofItemAtPath: source.path)
+        _ = try await move(h, from: h.orgA, to: h.orgB, automatic: false) {
+            try Data(text.utf8).write(to: source)
+            try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: source.path)
+            // Nothing new can be written there, as on a full disk.
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            return true
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), idle, "the last copy failed")
+        guard case .exec(let plan, _) = launch(h) else { return XCTFail("refused: \(launch(h))") }
+        XCTAssertEqual(plan.environment[ProfileEnvironment.profileKey], h.orgB.id)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), text)
+    }
+
+    func testATargetThatWentOnFromTheSourceIsNotReplaced() async throws {
+        let h = try setup()
+        try hold(h.orgA, h, idle)
+        let source = try transcript(h.orgA, h), target = try transcript(h.orgB, h)
+        let last = idle + idle, further = last + busy
+        _ = try await move(h, from: h.orgA, to: h.orgB, automatic: false) {
+            // The chat is already started again on the new account when the move finishes.
+            try Data(last.utf8).write(to: source)
+            try Data(further.utf8).write(to: target)
+            return true
+        }
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), further)
+        // Also when the source looks newer.
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: source.path)
+        try ConversationStore(env: h.env).ensure(id: chat, cwd: h.folder, target: h.orgB, among: h.service.allProfiles())
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), further)
+    }
 }

@@ -322,8 +322,14 @@ public struct SpilloverMcpTools {
             let key = McpLogins.place(folder, env: env).key
             let onFolder = { try store.routes().first { McpLogins.place($0.folder, env: env).key == key } }
             let before = try onFolder(), choice = try store.choice(on: folder), above = try store.limitAbove(folder)
+            let start = try store.autoChoice(for: folder)
+            // Chosen accounts that wait for the folder to be on auto again.
+            func waiting(_ accounts: [String]?) -> String {
+                guard let accounts, !accounts.isEmpty else { return "" }
+                return " Back on auto, it uses only \(accounts.map(ids.shown).joined(separator: ", ")) again."
+            }
             if account == "none" {
-                guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.", undo: nil) }
+                guard before != nil else { return Change(changed: false, summary: "\(folder) had no account of its own.\(waiting(choice))", undo: nil) }
                 try service.unassign(folder: folder)
             } else {
                 if let before, before.profileId == account, Self.sameChoice(before, accounts) {
@@ -336,14 +342,14 @@ public struct SpilloverMcpTools {
             let now = after.map { Self.described($0, ids) } ?? "none"
             var summary: String
             switch account {
-            case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, ids))"
+            case "none": summary = "\(folder) has no account of its own now (it had \(was)). \(followed(by: folder, ids))\(waiting(choice))"
             case Profile.autoID:
                 summary = "\(folder): \(was) → \(now). Spillover picks the account for new chats there.\(after.map { inPlay(folder, $0, ids) } ?? "")"
-                if accounts == .keep, choice == nil, after?.autoAccounts != nil, let above { summary += " They are the accounts chosen for \(above.folder)." }
+                if accounts == .keep, let start { summary += " \(start.note) With accounts=[\"all\"] it may use every account." }
             default:
-                let kept = (after?.accounts ?? []).map(ids.shown).joined(separator: ", ")
-                summary = "\(folder): \(was) → \(now). New chats there start on it.\(kept.isEmpty ? "" : " Back on auto, it uses only \(kept) again.")"
+                summary = "\(folder): \(was) → \(now). New chats there start on it.\(waiting(after?.accounts))"
             }
+            if account != "none", let copies = start?.copiesNote, after?.accounts.map(Set.init) != choice.map(Set.init) { summary += " \(copies)" }
             return Change(
                 changed: true, summary: summary, undo: Self.undo(folder: folder, before: before, choice: choice, choiceNow: try store.choice(on: folder), limitedAbove: above != nil, ids: ids),
                 detail: ["before": was, "after": now])

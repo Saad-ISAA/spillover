@@ -1,7 +1,7 @@
 // Auto limited to chosen accounts: what the picker shows and sends. Which account a folder gets is
 // the core's business.
 import { fmt } from "./fmt";
-import type { Account, AutoAccounts, Folder } from "./types";
+import type { Account, AutoAccounts, AutoChoice, Folder } from "./types";
 
 /** Every account is `*`. A list keeps a comma at its end, so an account whose id is `all` is not
  *  read as every account. */
@@ -9,11 +9,17 @@ export function autoArgs(folder: string, accounts: "all" | string[]): string[] {
   return ["route", "set", folder, "auto", "--accounts", accounts === "all" ? "*" : `${accounts.join(",")},`];
 }
 
-/** The accounts ticked when the picker opens: the folder's choice (also the one from before it
- *  went to one account), or all of them. */
-export function ticked(accounts: Account[], f?: Pick<Folder, "autoAccounts" | "chosenAccounts">): string[] {
-  const chosen = f?.chosenAccounts ?? f?.autoAccounts?.accounts.map((l) => l.id);
-  return accounts.map((a) => a.id).filter((id) => !chosen || chosen.includes(id));
+/** The accounts ticked when the picker opens: the ones the folder starts from, or all of them. */
+export function ticked(accounts: Account[], start?: AutoChoice): string[] {
+  return accounts.map((a) => a.id).filter((id) => !start || start.accounts.includes(id));
+}
+
+/** Where the ticked accounts come from, and, once they are changed, which folders below keep them. */
+export function origin(accounts: Account[], on: string[], start?: AutoChoice): string[] {
+  if (!start) return [];
+  const first = ticked(accounts, start);
+  const same = first.length === on.length && first.every((id) => on.includes(id));
+  return start.copiesNote && !same ? [start.note, start.copiesNote] : [start.note];
 }
 
 /** What to save: every account ticked is no limit, so accounts added later count too. */

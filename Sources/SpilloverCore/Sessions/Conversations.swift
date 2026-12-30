@@ -139,7 +139,8 @@ public struct ConversationStore {
     /// from is the newest one from now on. (Copies keep their date, so without this the account it
     /// left could still pass for the one it lives on.)
     func settle(id: String, cwd: String?, on target: Profile, among profiles: [Profile]) {
-        _ = try? ensure(id: id, cwd: cwd, target: target, among: profiles)
+        // Marked newest without them, it would never get the lines a failed copy left behind.
+        guard (try? ensure(id: id, cwd: cwd, target: target, among: profiles)) != nil else { return }
         guard let file = transcript(id: id, cwd: cwd, in: target) else { return }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
     }
@@ -161,6 +162,9 @@ public struct ConversationStore {
             if abs(existing.modified.timeIntervalSince(source.modified)) <= 1, existing.size == source.size {
                 return .current
             }
+            // The target already went on from all of the source: nothing to bring, and copying
+            // would take its newer lines away.
+            if existing.size > source.size, extends(existing.file, source.file) { return .current }
         }
 
         let projectDir = source.file.deletingLastPathComponent().lastPathComponent

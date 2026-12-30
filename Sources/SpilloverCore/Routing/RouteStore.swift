@@ -74,7 +74,7 @@ public final class RouteStore {
             let choices = try loadChoices()
             return .loaded(file.routes.map { route in
                 var route = route
-                route.accounts = choices[key(route.folder)] ?? route.accounts
+                route.accounts = choices[key(route.folder)]?.accounts ?? route.accounts
                 return route
             })
         } catch ChoiceProblem.corrupt(let why) {
@@ -145,7 +145,7 @@ public final class RouteStore {
             var route = Route(folder: normalized.display, profileId: profileId)
             switch accounts {
             case .keep:
-                route.accounts = choices[key]
+                route.accounts = choices[key]?.accounts
                 // Going to Auto below a limited folder does not widen it. (One already on Auto with
                 // every account was given that with `all`.)
                 if route.accounts == nil, profileId == Profile.autoID, before?.profileId != Profile.autoID {
@@ -157,7 +157,7 @@ public final class RouteStore {
             current.append(route)
             // Cut off between the two files, the folder keeps a limit: a choice is written before
             // the route that needs it, and taken away only after the route is.
-            choices[key] = route.accounts ?? choices[key]
+            if let accounts = route.accounts { choices[key] = Choice(folder: route.folder, accounts: accounts) }
             try save(choices)
             try save(current)
             if route.accounts == nil, choices.removeValue(forKey: key) != nil { try save(choices) }
@@ -193,7 +193,7 @@ public final class RouteStore {
     /// The accounts chosen for Auto on exactly this folder, whatever it is on now (also nothing).
     public func choice(on folder: String) throws -> [String]? {
         guard let path = PathNormalizer.normalize(folder, caseInsensitive: env.caseInsensitivePaths, home: env.home.path) else { return nil }
-        return try choices()[key(path.display)] ?? route(on: folder)?.accounts
+        return try choices()[key(path.display)]?.accounts ?? route(on: folder)?.accounts
     }
 
     /// The route above `folder` that limits Auto, if the nearest one does.
@@ -207,52 +207,96 @@ public final class RouteStore {
         return above?.autoAccounts == nil ? nil : above
     }
 
+    /// The accounts a folder starts from when it goes to Auto, and where they come from.
+    public struct AutoChoice: Encodable, Equatable, Sendable {
+        public let accounts: [String]
+        /// The folder they were chosen for: this one, or the limited one above it.
+        public let folder: String
+        /// Where they come from, in a sentence.
+        public let note: String
+        /// Said when these accounts are changed: the folders below with their own copy of them.
+        public let copiesNote: String?
+    }
+
+    /// What `set` with `.keep` would give the folder on Auto: its own choice, else the one of the
+    /// limited folder above it. Nil means every account.
+    public func autoChoice(for folder: String) throws -> AutoChoice? {
+        let route = try route(on: folder)
+        if let own = try choice(on: folder), let path = PathNormalizer.normalize(folder, caseInsensitive: env.caseInsensitivePaths, home: env.home.path) {
+            let root = key(path.display), below = root.hasSuffix("/") ? root : root + "/"
+            let copies = try everyChoice().filter { key($0.folder).hasPrefix(below) && Set($0.accounts) == Set(own) }.map(\.folder)
+            return AutoChoice(
+                accounts: own, folder: path.display,
+                note: "These are the accounts chosen for this folder\(route?.autoAccounts == nil ? " earlier" : "").",
+                copiesNote: copies.isEmpty ? nil : "Folders below it that keep their own copy of the earlier accounts: \(copies.joined(separator: ", ")).")
+        }
+        guard route?.profileId != Profile.autoID, let above = try limitAbove(folder), let accounts = above.autoAccounts else { return nil }
+        return AutoChoice(accounts: accounts, folder: above.folder, note: "These are the accounts chosen for \(above.folder).", copiesNote: nil)
+    }
+
+    /// The choices that wait: their folder is on one account, or has none.
+    public func waitingChoices() throws -> [(folder: String, accounts: [String])] {
+        try everyChoice().filter { !$0.inUse }.map { ($0.folder, $0.accounts) }
+    }
+
+    /// Every choice of a folder that still exists.
+    private func everyChoice() throws -> [(folder: String, accounts: [String], inUse: Bool)] {
+        let routes = try routes()
+        var all = try choices()
+        Self.keep(routes, in: &all, key: key)
+        return all.sorted { $0.key < $1.key }.compactMap { k, choice in
+            guard FileManager.default.fileExists(atPath: choice.folder) else { return nil }
+            return (choice.folder, choice.accounts, routes.first { key($0.folder) == k }?.profileId == Profile.autoID)
+        }
+    }
+
     /// Every account some folder's choice names, also one removed since.
     func chosenIds() throws -> Set<String> {
-        Set(try choices().values.joined()).union(((try? routes()) ?? []).flatMap { $0.accounts ?? [] })
+        Set(try choices().values.flatMap(\.accounts)).union(((try? routes()) ?? []).flatMap { $0.accounts ?? [] })
     }
 
     /// The choices have a file of their own: a version from before them reads routes.json without
     /// `accounts` and writes it back so, which would make the folder's Auto use every account.
     /// The copy in routes.json counts only for a folder this file does not name (the file was lost).
     private struct ChoiceFile: Codable {
-        struct Folder: Codable {
-            var folder: String
-            var accounts: [String]
-        }
         var version: Int
-        var folders: [Folder]
+        var folders: [Choice]
+    }
+
+    private struct Choice: Codable, Equatable {
+        var folder: String
+        var accounts: [String]
     }
 
     /// The choices file can't be used. Callers refuse, as for routes.json.
     private enum ChoiceProblem: Error { case corrupt(String), insecure(String) }
 
     /// By normalised folder.
-    private func loadChoices() throws -> [String: [String]] {
+    private func loadChoices() throws -> [String: Choice] {
         let url = paths.chosenAccountsFile, name = SBPaths.chosenAccountsName
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
         if let problem = SafeFS.trustProblem(url, name: name) { throw ChoiceProblem.insecure(problem) }
         let file: ChoiceFile
         do { file = try JSONDecoder().decode(ChoiceFile.self, from: Data(contentsOf: url)) } catch { throw ChoiceProblem.corrupt("\(name): \(error)") }
         guard file.version == 1 else { throw ChoiceProblem.corrupt("\(name): unsupported version \(file.version)") }
-        return Dictionary(file.folders.map { (key($0.folder), $0.accounts) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(file.folders.map { (key($0.folder), $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private func choices() throws -> [String: [String]] {
+    private func choices() throws -> [String: Choice] {
         do { return try loadChoices() } catch ChoiceProblem.corrupt(let why), ChoiceProblem.insecure(let why) { throw RouteError.unreadable(why) }
     }
 
     /// Adds the choices the routes carry (from `load`, so the file's own come first).
-    private static func keep(_ routes: [Route], in choices: inout [String: [String]], key: (String) -> String) {
-        for r in routes { if let accounts = r.accounts, choices[key(r.folder)] == nil { choices[key(r.folder)] = accounts } }
+    private static func keep(_ routes: [Route], in choices: inout [String: Choice], key: (String) -> String) {
+        for r in routes { if let accounts = r.accounts, choices[key(r.folder)] == nil { choices[key(r.folder)] = Choice(folder: r.folder, accounts: accounts) } }
     }
 
-    private func save(_ choices: [String: [String]]) throws {
+    private func save(_ choices: [String: Choice]) throws {
         if choices.isEmpty, !FileManager.default.fileExists(atPath: paths.chosenAccountsFile.path) { return }
         guard try choices != self.choices() else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let folders = choices.sorted { $0.key < $1.key }.map { ChoiceFile.Folder(folder: $0.key, accounts: $0.value) }
+        let folders = choices.sorted { $0.key < $1.key }.map(\.value)
         try SafeFS.ensureDir(paths.root)
         try SafeFS.writeAtomic(try encoder.encode(ChoiceFile(version: 1, folders: folders)), to: paths.chosenAccountsFile)
     }

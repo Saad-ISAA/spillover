@@ -419,6 +419,8 @@ struct AutoAccountsSheet: View {
     let folder: String
     var moveOpen = true
     @State private var ticked: Set<String> = []
+    /// Where the accounts ticked at first come from; nil: every account.
+    @State private var start: RouteStore.AutoChoice?
 
     /// Every account ticked is no limit, so accounts added later count too.
     private var chosen: [String]? {
@@ -454,6 +456,12 @@ struct AutoAccountsSheet: View {
                         .toggleStyle(.checkbox)
                 }
             }
+            if let start {
+                Text(start.note).font(TypeScale.meta).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                if let copies = start.copiesNote, ticked != Set(model.profiles.map(\.id)).intersection(start.accounts) {
+                    Text(copies).font(TypeScale.meta).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if ticked.isEmpty {
                 Text("Choose at least one account.").font(TypeScale.meta).foregroundStyle(Ink.warning)
             } else if let preview {
@@ -480,9 +488,8 @@ struct AutoAccountsSheet: View {
         .frame(width: 420)
         .background(Ink.sheet)
         .onAppear {
-            // Also the choice from before the folder went to one account.
-            let limit = ((try? RouteStore(env: model.env).choice(on: folder)) ?? nil) ?? Resolver(env: model.env).autoAccounts(cwd: folder)?.accounts.map(\.id)
-            ticked = Set(model.profiles.map(\.id).filter { limit?.contains($0) ?? true })
+            start = (try? RouteStore(env: model.env).autoChoice(for: folder)) ?? nil
+            ticked = Set(model.profiles.map(\.id).filter { start?.accounts.contains($0) ?? true })
         }
     }
 }

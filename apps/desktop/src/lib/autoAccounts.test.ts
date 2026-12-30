@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { autoArgs, choice, consequences, hint, limitLine, ticked } from "./autoAccounts";
+import { describe, expect, it, vi } from "vitest";
+import { autoArgs, choice, consequences, hint, limitLine, origin, ticked } from "./autoAccounts";
 import type { Account, AutoAccounts, Folder } from "./types";
 
 const account = (id: string, organization = false, autoMovesAllowed = false, autoUnavailable = false): Account => ({
@@ -18,12 +18,29 @@ const all = [account("a", true), account("b", true), account("c")];
 describe("the picker", () => {
   it("ticks every account until there is a choice", () => {
     expect(ticked(all)).toEqual(["a", "b", "c"]);
-    expect(ticked(all, { autoAccounts: limit([{ id: "b" }, { id: "removed", problem: "removed" }]) })).toEqual(["b"]);
+    expect(ticked(all, { accounts: ["b", "removed"], note: "n" })).toEqual(["b"]);
   });
 
-  it("starts from the earlier choice when a folder goes back to Auto", () => {
-    expect(ticked(all, { chosenAccounts: ["a", "b"] })).toEqual(["a", "b"]);
-    expect(ticked(all, { chosenAccounts: ["a"], autoAccounts: undefined })).toEqual(["a"]);
+  it("says where the accounts come from, and which folders below keep them once they change", () => {
+    const start = { accounts: ["a", "b"], note: "These are the accounts chosen for /one.", copiesNote: "Folders below: /one/sub." };
+    expect(origin(all, ["a", "b", "c"])).toEqual([]);
+    expect(origin(all, ["b", "a"], start)).toEqual([start.note]);
+    expect(origin(all, ["a"], start)).toEqual([start.note, start.copiesNote]);
+    expect(origin(all, ["a", "b", "c"], start)).toEqual([start.note, start.copiesNote]);
+  });
+
+  it("ticks nothing and saves nothing in the picker until the core said what the folder has", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+    const { app } = await import("./app.svelte");
+    app.state = { accounts: all, folders: [], policy: { moveOpenChats: true } } as unknown as typeof app.state;
+    expect(app.accounts).toHaveLength(3);
+    const { default: Picker } = await import("../components/AutoAccountsPicker.svelte");
+    const { render } = await import("svelte/server");
+    // A folder the app does not list.
+    const { body } = render(Picker, { props: { folder: "/unlisted", onclose: () => {} } });
+    expect(body.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(body).not.toMatch(/checked/);
+    expect(body).toMatch(/btn-primary[^>]*disabled/);
   });
 
   it("saves every account as no limit, and some as their ids", () => {

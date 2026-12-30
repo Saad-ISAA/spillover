@@ -774,7 +774,15 @@ final class McpServerTests: XCTestCase {
         }
         let taken = try await call("auto")
         XCTAssertTrue((taken["summary"] as? String ?? "").contains("none → auto, only Org A."), "\(taken)")
-        XCTAssertTrue((taken["summary"] as? String ?? "").hasSuffix("They are the accounts chosen for \(l.folder)."), "\(taken)")
+        XCTAssertTrue((taken["summary"] as? String ?? "").hasSuffix("These are the accounts chosen for \(l.folder). With accounts=[\"all\"] it may use every account."), "\(taken)")
+        // Changing the folder above names the one with a copy.
+        let changed = try await set(l, "auto", ["Org B"])
+        XCTAssertTrue((changed["summary"] as? String ?? "").hasSuffix("Folders below it that keep their own copy of the earlier accounts: \(sub)."), "\(changed)")
+        _ = try await set(l, "auto", ["Org A"])
+        // Taking the account away says that the choice stays, and auto that it is the earlier one.
+        let none = try await call("none"), again = try await call("none"), back = try await call("auto")
+        for answer in [none, again] { XCTAssertTrue((answer["summary"] as? String ?? "").hasSuffix("Back on auto, it uses only Org A again."), "\(answer)") }
+        XCTAssertTrue((back["summary"] as? String ?? "").contains("chosen for this folder earlier. With accounts=[\"all\"]"), "\(back)")
         // One given every account gets every account back, not the parent's.
         _ = try await call("auto", ["all"])
         let fixed = try await call("Third")

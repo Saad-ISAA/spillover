@@ -16,7 +16,9 @@
   older Spillover cannot erase it. `status` and Health say when the installed launcher is too old to
   respect it. Plain `route set <subfolder> auto` below a limited folder takes that folder's accounts.
   `route set` prints how to go back to a choice, and refuses `--accounts` without a value and words
-  it does not expect.
+  it does not expect. `route list`, `route which` and `route unset` say when a choice is kept, and
+  the account picker says where the accounts it ticks come from. Changing a choice names the folders
+  below with their own copy of the earlier one, which stay as they are.
 - A chat you move to another account stays there, also when the account it left is listed first. A
   move that waits for a chat to be idle stops if its account is no longer among the chosen ones.
 - The act server's `set_folder_account` takes the accounts too, always says which ones are in play,
