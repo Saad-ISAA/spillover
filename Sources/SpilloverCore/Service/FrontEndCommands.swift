@@ -231,6 +231,22 @@ public struct FrontEndCommands {
         }
     }
 
+    /// Said after a `route` command took away or replaced the accounts a folder's Auto was limited
+    /// to: how to have exactly them back. Nil when nothing was lost.
+    public func wayBack(to before: Route?) throws -> String? {
+        guard let before, let chosen = before.accounts, !chosen.isEmpty else { return nil }
+        let after = try service.routes.route(on: before.folder)
+        if after?.accounts == chosen {
+            guard before.autoAccounts != nil, after?.autoAccounts == nil else { return nil }
+            return "Its chosen accounts for Auto are kept. To go back to them: spillover route set \"\(before.folder)\" auto"
+        }
+        let known = Set(try service.allProfiles().map(\.id))
+        let left = chosen.filter(known.contains)
+        guard !left.isEmpty else { return nil }
+        let was = before.autoAccounts == nil ? "The folder also had chosen accounts for Auto" : "Auto was limited to chosen accounts here"
+        return "\(was). To go back to them: spillover route set \"\(before.folder)\" auto --accounts \(AutoAccounts.list(left))"
+    }
+
     /// `route set … --accounts`: `all`, or account ids separated by commas. Not given keeps the
     /// folder's choice.
     public static func accounts(_ text: String?) -> AutoAccountsChange {

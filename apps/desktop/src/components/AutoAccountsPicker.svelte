@@ -10,7 +10,7 @@
 
   let { folder, moveOpen = true, onclose }: { folder: string; moveOpen?: boolean; onclose: () => void } = $props();
   const limit = $derived(app.folder(folder)?.autoAccounts);
-  let on = $state<string[]>(untrack(() => ticked(app.accounts, limit)));
+  let on = $state<string[]>(untrack(() => ticked(app.accounts, app.folder(folder))));
   const chosen = $derived(choice(app.accounts, on));
 
   function toggle(id: string, tick: boolean) {

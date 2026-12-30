@@ -14,6 +14,9 @@ public enum AutoAccountsChange: Equatable, Sendable {
 /// Auto can use, and what the person should know about the others. Auto never uses an account
 /// outside the choice; a chosen account it cannot use is left out and named in `notes`.
 public struct AutoAccounts: Encodable, Equatable, Sendable {
+    /// How a message names an account, by its id.
+    public typealias Naming = (String) -> String
+
     public enum Problem: String, Encodable, Sendable {
         case removed, signedOut, folderMissing
         /// Left out of Auto's own order (`AutoPolicy.order`), which applies to every folder.
@@ -60,7 +63,7 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
     /// Reads the accounts `route` is limited to; nil when it is not limited (or not on Auto).
     public static func report(
         for route: Route, policy: AutoPolicy, profiles: [Profile], snapshots: [String: UsageSnapshot], env: SBEnvironment,
-        now: Date = Date()
+        now: Date = Date(), name: Naming? = nil
     ) -> AutoAccounts? {
         guard let chosen = route.autoAccounts else { return nil }
         let byID = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -68,7 +71,7 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
         let plans = AccountPlans(env: env)
         let accounts = chosen.map { id -> Account in
             guard let p = byID[id] else {
-                return Account(id: id, name: id, problem: .removed, organization: false, receivesMoves: false, full: false)
+                return Account(id: id, name: name?(id) ?? id, problem: .removed, organization: false, receivesMoves: false, full: false)
             }
             var problem: Problem?
             if policy.unavailable.contains(id) || isSignedOut(p, env: env) {
@@ -78,7 +81,7 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
             }
             let organization = plans.isOrganization(p)
             return Account(
-                id: id, name: Delegates.ClaudeAccounts.shown(p), problem: problem, organization: organization,
+                id: id, name: name?(id) ?? Delegates.ClaudeAccounts.shown(p), problem: problem, organization: organization,
                 receivesMoves: policy.allowsMove(into: id, organizations: organization ? [id] : []),
                 full: policy.isFull(snapshots[id], now: now))
         }
@@ -93,7 +96,7 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
     private static func notes(_ accounts: [Account], allFull: Bool, roomAt: Date?) -> [String] {
         var out = accounts.compactMap { a -> String? in
             switch a.problem {
-            case .removed?: return "\(a.name) was removed, so Auto ignores it here."
+            case .removed?: return "\(a.name == a.id ? "'\(a.id)'" : a.name) was removed, so Auto ignores it here."
             case .signedOut?: return "\(a.name) is signed out, so Auto ignores it here until it is signed in again."
             case .folderMissing?: return "\(a.name)'s settings folder is missing, so Auto ignores it here."
             case .notInOrder?: return "\(a.name) is not in Auto's order, so Auto ignores it here."
@@ -134,15 +137,19 @@ public struct AutoAccounts: Encodable, Equatable, Sendable {
     /// use, and Auto may not move it into any chosen account.
     func cannotContinue(holder id: String, name: String) -> String {
         let names = usable.map(\.name).joined(separator: " and ")
-        let first = usable.first.map { "allow automatic moves into \($0.name) with: spillover policy org-moves \($0.id) on" }
+        let first = usable.first.map { "allow automatic moves into \($0.name) with: spillover policy org-moves '\($0.id)' on" }
         let chosen = (accounts.filter { $0.problem != .removed }.map(\.id) + [id]).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let own = accounts.contains { $0.id == id }
             ? "make \(name) usable again (sign it in, or put it back in Auto's order)"
-            : "add \(name) to this folder's accounts with: spillover route set \"\(folder)\" auto --accounts \(chosen.joined(separator: ","))"
+            : "add \(name) to this folder's accounts with: spillover route set \"\(folder)\" auto --accounts \(Self.list(chosen))"
         return "This chat is safe: nothing was changed, and its whole history is still on \(name). "
             + "Auto cannot continue it here, because \(folder) does not use \(name) now and Auto may not move chats into \(names) (organization accounts). "
             + "To continue it, \(first.map { $0 + ", or " } ?? "")\(own). Then open the chat again. New chats here start normally."
     }
+
+    /// Ids as `--accounts` takes them. In quotes, as in every message that names an id, so an
+    /// answer that must not show ids can find and hide them.
+    static func list(_ ids: [String]) -> String { ids.map { "'\($0)'" }.joined(separator: ",") }
 
     private static func hasFolder(_ p: Profile) -> Bool {
         guard let dir = p.configDir else { return true }

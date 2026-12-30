@@ -42,7 +42,7 @@ public enum Insights {
             for (p, name) in zip(profiles, plain) {
                 let word = name.lowercased()
                 let shared = plain.filter { $0.lowercased() == word }.count > 1
-                let taken = word != p.id && (["auto", "none", Profile.defaultID].contains(word) || profiles.contains { $0.id == word })
+                let taken = word != p.id && (["auto", "none", "all", Profile.defaultID].contains(word) || profiles.contains { $0.id == word })
                 let odd = name.isEmpty || word.contains("acct-")
                 names[p.id] = shared || taken || odd ? (name.isEmpty ? "" : name + " ") + "(\(Self.code(p.id, key: key)))" : name
             }
@@ -229,6 +229,8 @@ public enum Insights {
         /// The assigned folder that decides it, when one does.
         public let via: String?
         public let auto: Bool
+        /// The only accounts Auto uses here; left out when it may use every account.
+        public let autoAccounts: ChosenAccounts?
         public let message: String?
         /// What the folder's chats run on: the setting, the folder it is set on, and the model a
         /// chat started now gets.
@@ -236,6 +238,33 @@ public enum Insights {
         public let limits: AccountLimits?
         /// Claude chats running in this folder or below: pid, folder, account and state only.
         public let chats: [Chat]
+    }
+
+    /// The accounts a folder's Auto is limited to (`AutoAccounts`), by name.
+    public struct ChosenAccounts: Encodable, Equatable, Sendable {
+        public struct Account: Encodable, Equatable, Sendable {
+            public let name: String
+            /// Why Auto ignores it: removed, signedOut, folderMissing or notInOrder.
+            public let problem: AutoAccounts.Problem?
+            /// Auto may move chats into it.
+            public let receivesMoves: Bool
+            public let full: Bool
+        }
+
+        /// The folder the choice is set on.
+        public let setOn: String
+        public let accounts: [Account]
+        public let allFull: Bool
+        public let roomAt: Date?
+        public let notes: [String]
+
+        init(_ a: AutoAccounts, ids: AccountIds) {
+            setOn = a.folder
+            accounts = a.accounts.map { Account(name: ids.shown($0.id), problem: $0.problem, receivesMoves: $0.receivesMoves, full: $0.full) }
+            allFull = a.allFull
+            roomAt = a.roomAt
+            notes = a.notes
+        }
     }
 
     public struct Chat: Encodable, Equatable, Sendable {
@@ -249,7 +278,7 @@ public enum Insights {
 
     public static func here(
         computer: Computer, folder: String, resolved r: StateReport.Resolved, runsOn: FolderModels.Report, report: StateReport,
-        ids: AccountIds, now: Date
+        ids: AccountIds, now: Date, autoAccounts: AutoAccounts? = nil
     ) -> Here {
         let accountId = r.kind == "unrouted" ? Profile.defaultID : r.profileId
         let limits = accountId.flatMap { id in report.accounts.first { $0.id == id } }.map { limits($0, ids: ids, now: now) }
@@ -258,7 +287,7 @@ public enum Insights {
             .map { Chat(pid: $0.pid, folder: $0.cwd, account: $0.actualProfileId.map { ids.shown($0) }, state: $0.state, orca: $0.orca != nil) }
         return Here(
             computer: computer, folder: folder, kind: r.kind, account: accountId.map { ids.ref($0) }, via: r.via, auto: r.auto,
-            message: r.message, runsOn: runsOn, limits: limits, chats: chats)
+            autoAccounts: autoAccounts.map { ChosenAccounts($0, ids: ids) }, message: r.message, runsOn: runsOn, limits: limits, chats: chats)
     }
 
     // MARK: Usage per account and per bot

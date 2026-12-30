@@ -7,10 +7,11 @@ export function autoArgs(folder: string, accounts: "all" | string[]): string[] {
   return ["route", "set", folder, "auto", "--accounts", accounts === "all" ? "all" : accounts.join(",")];
 }
 
-/** The accounts ticked when the picker opens: the folder's choice, or all of them. */
-export function ticked(accounts: Account[], limit?: AutoAccounts): string[] {
-  if (!limit) return accounts.map((a) => a.id);
-  return accounts.filter((a) => limit.accounts.some((l) => l.id === a.id)).map((a) => a.id);
+/** The accounts ticked when the picker opens: the folder's choice (also the one from before it
+ *  went to one account), or all of them. */
+export function ticked(accounts: Account[], f?: Pick<Folder, "autoAccounts" | "chosenAccounts">): string[] {
+  const chosen = f?.chosenAccounts ?? f?.autoAccounts?.accounts.map((l) => l.id);
+  return accounts.map((a) => a.id).filter((id) => !chosen || chosen.includes(id));
 }
 
 /** What to save: every account ticked is no limit, so accounts added later count too. */

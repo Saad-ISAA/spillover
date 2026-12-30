@@ -30,9 +30,13 @@ public struct Resolver {
     private let env: SBEnvironment
     private let routeStore: RouteStore
     private let profileStore: ProfileStore
+    private let name: AutoAccounts.Naming?
 
-    public init(env: SBEnvironment) {
+    /// `name`: how messages about a folder's chosen accounts name them; by default as the front
+    /// ends show them, with an email masked.
+    public init(env: SBEnvironment, name: AutoAccounts.Naming? = nil) {
         self.env = env
+        self.name = name
         self.routeStore = RouteStore(env: env)
         self.profileStore = ProfileStore(env: env)
     }
@@ -96,7 +100,7 @@ public struct Resolver {
         let store = UsageStore(env: env)
         var snapshots: [String: UsageSnapshot] = [:]
         for p in profiles { snapshots[p.id] = store.load(profileId: p.id) }
-        return AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env, now: now)
+        return AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env, now: now, name: name)
     }
 
     private func route(covering cwd: String) -> Route? {
@@ -175,7 +179,7 @@ public struct Resolver {
         let store = UsageStore(env: env)
         var snapshots: [String: UsageSnapshot] = [:]
         for p in profiles { snapshots[p.id] = store.load(profileId: p.id) }
-        let limited = AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env)
+        let limited = AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env, name: name)
         var eligible = profiles
         if let limited {
             let usable = Set(limited.usable.map(\.id))
@@ -192,8 +196,8 @@ public struct Resolver {
                 organizations: organizations)
         else {
             if let limited, let preferring {
-                let name = profiles.first { $0.id == preferring }.map(Delegates.ClaudeAccounts.shown) ?? preferring
-                return .failure(Refusal(code: .chatOutsideAccounts, message: limited.cannotContinue(holder: preferring, name: name)))
+                let holder = name?(preferring) ?? profiles.first { $0.id == preferring }.map(Delegates.ClaudeAccounts.shown) ?? "'\(preferring)'"
+                return .failure(Refusal(code: .chatOutsideAccounts, message: limited.cannotContinue(holder: preferring, name: holder)))
             }
             return .failure(Refusal(code: .noAccounts, message: "No usable account for Auto (none logged in?). Run `spillover doctor`."))
         }

@@ -84,6 +84,8 @@ export interface Folder {
   runsOn?: RunsOn;
   /** The accounts Auto is limited to here; missing when Auto may use every account. */
   autoAccounts?: AutoAccounts;
+  /** The accounts chosen for Auto on this folder, also while it is on one account. */
+  chosenAccounts?: string[];
 }
 
 export interface AutoAccounts {

@@ -1073,6 +1073,8 @@ struct Commands {
             guard let folder = args.positional(2), let id = args.positional(3) else {
                 throw CLIError.usage("spillover route set <folder> <profile-id|auto> [--accounts <id,id,...>|all]")
             }
+            let before = try service.routes.route(on: absolute(folder))
+            defer { if let back = try? FrontEndCommands(service: service).wayBack(to: before) { Out.line(back) } }
             let route = try service.assign(folder: absolute(folder), to: id, accounts: FrontEndCommands.accounts(args.option("accounts")))
             Out.line("\(route.folder) → \(id)")
             if let limited = Resolver(env: env).autoAccounts(cwd: route.folder) {
@@ -1084,8 +1086,10 @@ struct Commands {
             Out.line("New Claude sessions in this folder (and below) use '\(id)'. Running sessions keep their account until restarted.")
         case "unset", "unassign":
             guard let folder = args.positional(2) else { throw CLIError.usage("spillover route unset <folder>") }
+            let before = try service.routes.route(on: absolute(folder))
             try service.unassign(folder: absolute(folder))
             Out.line("Unassigned. The folder now uses the Default account (or a parent folder's route).")
+            if let back = try FrontEndCommands(service: service).wayBack(to: before) { Out.line(back) }
         case "which":
             let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
             if args.flag("json") { return try whichJSON(folder: folder) }

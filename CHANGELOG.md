@@ -11,6 +11,11 @@
   account does not allow automatic moves into it: the picker, `route list`, `route which` and
   Health say when a chosen account can't take them, is signed out or was removed. Folders without
   a choice work as before.
+- The choice outlives a time on one account: back on Auto, the folder has the same accounts again.
+  When `route set` or `route unset` drops a choice, it prints the command that puts it back. The act
+  server's `set_folder_account` takes the accounts too, always says which ones are in play, and its
+  undo restores exactly the earlier choice. `where_am_i` reports the chosen accounts and what is
+  wrong with them, without account ids or emails.
 - A provider with no key is no longer offered in the delegated agents' model picker; the gateway
   never served it. `spillover delegate gateway check` and the app's Check no longer send a request
   for such a model (which left an "Invalid model name" error in the gateway log): they show it as

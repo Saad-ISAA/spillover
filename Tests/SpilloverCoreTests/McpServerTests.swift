@@ -609,7 +609,7 @@ final class McpServerTests: XCTestCase {
 
         // No parent has one: the default account. Auto is named as it is, before and after.
         let auto = try await set(alone, "auto")
-        XCTAssertEqual(auto.summary, "\(alone): none → auto. Spillover picks the account for new chats there.")
+        XCTAssertEqual(auto.summary, "\(alone): none → auto. Spillover picks the account for new chats there. Auto may use every account.")
         XCTAssertEqual(auto.detail, ["before": "none", "after": "auto"])
         let gone = try await set(alone, "none")
         XCTAssertEqual(gone.summary, "\(alone) has no account of its own now (it had auto). New chats there use the default account.")
@@ -622,13 +622,187 @@ final class McpServerTests: XCTestCase {
         try await run(undo: fixed.undo)
         XCTAssertEqual(try route(alone), Profile.autoID)
         let same = try await set(alone, "auto")
-        XCTAssertEqual(same.summary, "\(alone) already uses auto.")
+        XCTAssertEqual(same.summary, "\(alone) already uses auto. Auto may use every account.")
 
         // The old account was removed since: no call can bring it back, so none is offered.
         try box.write(".spillover/routes.json", box.read(box.env.paths.routesFile).replacingOccurrences(of: "\"auto\"", with: "\"removed-account\""), mode: 0o600)
         let orphan = try await set(alone, "none")
         XCTAssertNil(orphan.undo)
         XCTAssertFalse(orphan.summary.contains("removed-account"))
+    }
+
+    // MARK: A folder limited to chosen accounts
+
+    /// A home with a folder and three accounts, the act server, and the folder's route.
+    private struct Limited {
+        let box: Sandbox, service: AppService, server: McpServer, folder: String
+        let one: Profile, two: Profile, other: Profile
+        func route() throws -> Route? { try service.routes.route(on: folder) }
+    }
+
+    private func limited() throws -> Limited {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let one = try service.profiles.create(displayName: "Org A"), two = try service.profiles.create(displayName: "Org B")
+        let other = try service.profiles.create(displayName: "Third")
+        return Limited(
+            box: box, service: service, server: tools(box, .act), folder: try box.mkdir("bots").path, one: one, two: two, other: other)
+    }
+
+    private func set(_ l: Limited, _ account: String, _ accounts: Any? = nil) async throws -> [String: Any] {
+        var arguments: [String: Any] = ["folder": l.folder, "account": account]
+        arguments["accounts"] = accounts
+        return try await tool(l.server, "set_folder_account", arguments).json
+    }
+
+    /// Makes the calls an undo names, exactly as written.
+    private func run(undo: Any?, _ l: Limited) async throws {
+        for step in try XCTUnwrap(undo as? String).components(separatedBy: ", then ") {
+            let parts = step.components(separatedBy: " account=")
+            XCTAssertEqual(parts.first, "set_folder_account folder=\(l.folder)")
+            let rest = try XCTUnwrap(parts.last).components(separatedBy: " accounts=")
+            let list = try rest.count > 1 ? JSONSerialization.jsonObject(with: Data(rest[1].utf8)) : nil
+            _ = try await set(l, rest[0].replacingOccurrences(of: "\"", with: ""), list)
+        }
+    }
+
+    func testUndoOfAFoldersAccountRestoresTheExactChoice() async throws {
+        let l = try limited()
+        let auto = Profile.autoID, a = l.one.id, b = l.two.id, c = l.other.id
+        /// The folder before, then the call to undo.
+        let starts: [(String, AutoAccountsChange)?] = [(auto, .only([a, b])), (auto, .all), (c, .all), nil]
+        let calls: [(String, Any?)] = [
+            (c, nil), ("none", nil), (auto, ["all"]), (auto, ["Third"]), (auto, ["Org B", "Third"]), (auto, nil), ("Org A", nil),
+        ]
+        for start in starts {
+            for keptOnOneAccount in [false, true] {
+                for (account, accounts) in calls {
+                    if try l.route() != nil { try l.service.unassign(folder: l.folder) }
+                    if let start { try l.service.assign(folder: l.folder, to: start.0, accounts: start.1 == .all && start.0 != auto ? .keep : start.1) }
+                    // A choice that waits on a folder that is on one account.
+                    if keptOnOneAccount, start != nil { try l.service.assign(folder: l.folder, to: c) }
+                    let before = try l.route()
+                    let answer = try await set(l, account, accounts)
+                    let after = try l.route()
+                    let what = "\(before?.profileId ?? "none") \(before?.accounts ?? []) → \(account) \(accounts ?? "")"
+                    XCTAssertEqual(answer["changed"] as? Bool, before?.profileId != after?.profileId || before?.accounts != after?.accounts, what)
+                    guard answer["changed"] as? Bool == true else { continue }
+                    try await run(undo: answer["undo"], l)
+                    XCTAssertEqual(try l.route()?.profileId, before?.profileId, what)
+                    XCTAssertEqual(try l.route()?.accounts, before?.accounts, what)
+                }
+            }
+        }
+    }
+
+    func testSetFolderAccountLimitsAutoAndSaysWhichAccountsAreInPlay() async throws {
+        let l = try limited()
+        let first = try await set(l, "auto", ["Org A", "Org B"])
+        XCTAssertEqual(try l.route()?.autoAccounts, [l.one.id, l.two.id])
+        XCTAssertEqual(first["detail"] as? [String: String], ["before": "none", "after": "auto, only Org A, Org B"])
+        XCTAssertTrue((first["summary"] as? String ?? "").contains("none → auto, only Org A, Org B."))
+        // The same accounts in another order, and plain auto: the choice stays, and is said.
+        for accounts in [["Org B", "Org A"], nil] as [[String]?] {
+            let same = try await set(l, "auto", accounts)
+            XCTAssertEqual(same["changed"] as? Bool, false)
+            XCTAssertTrue((same["summary"] as? String ?? "").contains("already uses auto, only Org A, Org B."), "\(same)")
+            XCTAssertEqual(try l.route()?.autoAccounts, [l.one.id, l.two.id])
+        }
+        // One account and back.
+        let fixed = try await set(l, "Third")
+        XCTAssertTrue((fixed["summary"] as? String ?? "").hasSuffix("Back on auto, it uses only Org A, Org B again."), "\(fixed)")
+        let back = try await set(l, "auto")
+        XCTAssertTrue((back["summary"] as? String ?? "").contains("Third → auto, only Org A, Org B."))
+        XCTAssertEqual(try l.route()?.autoAccounts, [l.one.id, l.two.id])
+        let all = try await set(l, "auto", ["all"])
+        XCTAssertTrue((all["summary"] as? String ?? "").hasSuffix("Auto may use every account."))
+        XCTAssertNil(try l.route()?.accounts)
+
+        // Refused, with nothing changed.
+        _ = try await set(l, "auto", ["Org A"])
+        let before = l.box.read(l.box.env.paths.routesFile)
+        for (account, accounts) in [
+            ("auto", []), ("auto", ["ghost"]), ("auto", ["Org A", "ghost"]), ("auto", ["auto"]), ("auto", ["none"]), ("auto", ["all", "Org A"]),
+            ("auto", "Org A"), ("auto", [1]), ("Third", ["Org A"]), ("none", ["Org A"]),
+        ] as [(String, Any)] {
+            let reply = try await call(l.server, "tools/call", [
+                "name": "set_folder_account", "arguments": ["folder": l.folder, "account": account, "accounts": accounts],
+            ])
+            XCTAssertTrue(reply["error"] != nil || (reply["result"] as? [String: Any])?["isError"] as? Bool == true, "\(account) \(accounts): \(reply)")
+            XCTAssertEqual(l.box.read(l.box.env.paths.routesFile), before, "\(account) \(accounts)")
+        }
+    }
+
+    func testAnUndoLeavesOutAccountsRemovedSince() async throws {
+        let l = try limited()
+        _ = try await set(l, "auto", ["Org A", "Org B"])
+        try l.service.removeProfile(id: l.one.id, unassign: false, deleteDirectory: false)
+        let some = try await set(l, "none")
+        XCTAssertEqual(some["undo"] as? String, "set_folder_account folder=\(l.folder) account=auto accounts=[\"Org B\"]")
+        try await run(undo: some["undo"], l)
+        try l.service.removeProfile(id: l.two.id, unassign: false, deleteDirectory: false)
+        // Never offered as an auto that may use every account.
+        let none = try await set(l, "none")
+        XCTAssertNil(none["undo"] as? String)
+    }
+
+    func testWhereAmIReportsTheChosenAccountsAndTheirNotes() async throws {
+        let l = try limited()
+        let before = try await tool(l.server, "where_am_i", ["folder": l.folder]).json
+        XCTAssertNil(before["autoAccounts"])
+        _ = try await set(l, "auto", ["Org A", "Org B"])
+        try l.service.removeProfile(id: l.two.id, unassign: false, deleteDirectory: false)
+        let child = try l.box.mkdir("bots/one").path
+        let (json, text) = try await tool(l.server, "where_am_i", ["folder": child])
+        let chosen = try XCTUnwrap(json["autoAccounts"] as? [String: Any], text)
+        XCTAssertEqual(chosen["setOn"] as? String, l.folder)
+        let accounts = try XCTUnwrap(chosen["accounts"] as? [[String: Any]])
+        XCTAssertEqual(accounts.first?["name"] as? String, "Org A")
+        XCTAssertEqual(accounts.last?["problem"] as? String, "removed")
+        let notes = try XCTUnwrap(chosen["notes"] as? [String])
+        XCTAssertTrue(notes.contains { $0.contains("removed account (acct-") && $0.contains("was removed") }, "\(notes)")
+        XCTAssertFalse(text.contains(l.two.id) || text.contains(l.one.id), text)
+    }
+
+    /// The refusals and notes about chosen accounts name accounts and give commands with ids in them.
+    func testChosenAccountMessagesShowNoIdsOrEmails() async throws {
+        let box = try Sandbox()
+        let service = AppService(env: box.env)
+        let jane = try service.profiles.create(displayName: "jane.doe@example.com")
+        let sam = try service.profiles.create(displayName: "sam.poe@example.com")
+        let folder = try box.mkdir("bots").path
+        try service.assign(folder: folder, to: Profile.autoID, accounts: .only([sam.id, jane.id]))
+        let server = tools(box, .act)
+        func check(_ name: String, _ arguments: [String: Any]) async throws -> String {
+            let reply = try await call(server, "tools/call", ["name": name, "arguments": arguments])
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]), as: UTF8.self)
+            for raw in [jane.id, sam.id, "jane.doe@", "sam.poe@"] { XCTAssertFalse(text.contains(raw), "\(name) \(arguments) shows \(raw): \(text)") }
+            return text
+        }
+        let here = try await check("where_am_i", ["folder": folder])
+        XCTAssertTrue(here.contains("j***@example.com"), here)
+        // Every chosen account removed: the refusal names them.
+        try service.removeProfile(id: sam.id, unassign: false, deleteDirectory: false)
+        _ = try await check("where_am_i", ["folder": folder])
+        try service.removeProfile(id: jane.id, unassign: false, deleteDirectory: false)
+        let refused = try await check("where_am_i", ["folder": folder])
+        XCTAssertTrue(refused.contains("was removed"), refused)
+        // The same refusal made for the terminal names removed accounts by id; an answer that
+        // carries it along hides them.
+        guard case .refused(let plain) = Resolver(env: box.env).resolve(cwd: folder, record: false) else { return XCTFail("not refused") }
+        XCTAssertTrue(plain.message.contains("'\(sam.id)'"), plain.message)
+        let carried = try SpilloverMcpTools(env: box.env, mode: .act, callerFolder: folder).accountIds().hiding(text: plain.message)
+        for raw in [jane.id, sam.id] { XCTAssertFalse(carried.contains(raw), carried) }
+        for account in ["auto", "none"] { _ = try await check("set_folder_account", ["folder": folder, "account": account]) }
+
+        // The refusal of a chat held elsewhere, as any tool that passes it on shows it.
+        let ids = Insights.AccountIds(profiles: [jane, sam], key: try Insights.AccountIds.key(home: box.env.home))
+        let limit = AutoAccounts(folder: folder, accounts: [
+            .init(id: jane.id, name: ids.shown(jane.id), problem: nil, organization: true, receivesMoves: false, full: false),
+        ], allFull: false, roomAt: nil, notes: [])
+        let text = ids.hiding(text: limit.cannotContinue(holder: sam.id, name: ids.shown(sam.id)))
+        XCTAssertTrue(text.contains("org-moves") && text.contains("--accounts"), text)
+        for raw in [jane.id, sam.id] { XCTAssertFalse(text.contains(raw), text) }
     }
 
     // MARK: No raw ids or emails in any answer

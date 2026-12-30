@@ -115,10 +115,54 @@ final class AutoAccountsTests: XCTestCase {
         XCTAssertEqual(try h.service.routes.routes().first?.accounts, [h.orgA.id, h.orgB.id])
         try h.service.assign(folder: h.folder, to: Profile.autoID, accounts: .all)
         XCTAssertNil(try h.service.routes.routes().first?.accounts)
-        // Another account in between drops it.
-        try limit(h, [h.orgA])
+    }
+
+    func testGoingToOneAccountAndBackToAutoDoesNotWidenTheFolder() throws {
+        let h = try setup()
+        try limit(h, [h.orgA, h.orgB])
         try h.service.assign(folder: h.folder, to: h.third.id)
-        XCTAssertNil(try h.service.routes.routes().first?.accounts)
+        let fixed = try XCTUnwrap(h.service.routes.route(on: h.folder))
+        XCTAssertEqual(fixed.profileId, h.third.id)
+        XCTAssertNil(fixed.autoAccounts, "no limit applies to a folder on one account")
+        XCTAssertEqual(pick(h), h.third.id)
+        // The apps read the kept choice, to tick it again.
+        let row = try XCTUnwrap(FrontEndCommands(service: h.service).state(now: now).folders.first { $0.path == h.folder })
+        XCTAssertNil(row.autoAccounts)
+        XCTAssertEqual(row.chosenAccounts, [h.orgA.id, h.orgB.id])
+
+        try h.service.assign(folder: h.folder, to: Profile.autoID)
+        XCTAssertEqual(try h.service.routes.route(on: h.folder)?.autoAccounts, [h.orgA.id, h.orgB.id])
+        try use(h.orgA, 95, h)
+        try use(h.orgB, 90, h)
+        XCTAssertNotEqual(pick(h), h.third.id)
+    }
+
+    func testTheCommandLineSaysHowToHaveALostChoiceBack() throws {
+        let h = try setup()
+        let commands = FrontEndCommands(service: h.service)
+        let set = "spillover route set \"\(h.folder)\" auto"
+        let exact = "\(set) --accounts '\(h.orgA.id)','\(h.orgB.id)'"
+        func back(_ change: () throws -> Void) throws -> String? {
+            let before = try h.service.routes.route(on: h.folder)
+            try change()
+            return try commands.wayBack(to: before)
+        }
+        func assign(_ id: String, _ accounts: AutoAccountsChange = .keep) throws { try h.service.assign(folder: h.folder, to: id, accounts: accounts) }
+
+        try limit(h, [h.orgA, h.orgB])
+        XCTAssertNil(try back { try assign(Profile.autoID) }, "nothing was lost")
+        XCTAssertEqual(try back { try assign(Profile.autoID, .all) }?.hasSuffix(exact), true)
+        try limit(h, [h.orgA, h.orgB])
+        // On one account the choice stays, so plain auto is enough.
+        XCTAssertEqual(try back { try assign(h.third.id) }?.hasSuffix(set), true)
+        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(exact), true)
+        try limit(h, [h.orgA, h.orgB])
+        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix(exact), true)
+        // An account removed since can't be named.
+        try limit(h, [h.orgA, h.orgB])
+        try h.service.removeProfile(id: h.orgA.id, unassign: false, deleteDirectory: false)
+        XCTAssertEqual(try back { try h.service.unassign(folder: h.folder) }?.hasSuffix("--accounts '\(h.orgB.id)'"), true)
+        XCTAssertNil(try back { try assign(h.third.id) }, "no choice, nothing to say")
     }
 
     func testAnEmptyListInTheFileIsNotEveryAccount() throws {
@@ -242,8 +286,8 @@ final class AutoAccountsTests: XCTestCase {
         guard case .refuse(let text) = launch(["--resume", chat]) else { return XCTFail("expected a refusal") }
         XCTAssertTrue(text.contains("This chat is safe"))
         XCTAssertTrue(text.contains("still on Third"))
-        XCTAssertTrue(text.contains("spillover policy org-moves \(h.orgA.id) on"))
-        XCTAssertTrue(text.contains("--accounts \(h.orgA.id),\(h.orgB.id),\(h.third.id)"))
+        XCTAssertTrue(text.contains("spillover policy org-moves '\(h.orgA.id)' on"))
+        XCTAssertTrue(text.contains("--accounts '\(h.orgA.id)','\(h.orgB.id)','\(h.third.id)'"))
         XCTAssertTrue(ConversationStore(env: h.env).holders(id: chat, cwd: h.folder, among: [h.orgA, h.orgB]).isEmpty)
         // New chats start; choosing the accounts did not grant the permission.
         guard case .exec(let plan, _) = launch(["--output-format", "stream-json"]) else { return XCTFail("new chats start") }

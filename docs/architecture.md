@@ -264,6 +264,8 @@ account, an empty list means none). `AutoAccounts` reads that choice as it is no
 accounts can be used, which may receive automatic moves, and the sentences every front end shows.
 `Resolver` hands only the usable ones to `AutoPolicy.choose`, so the order, threshold, caps and
 organization permission apply on top, and refuses (`noChosenAccounts`) rather than widen the choice.
+The choice stays in the route, without effect, while the folder is on one account, so going back to
+Auto does not widen it; only `--accounts all` or removing the route drops it.
 In such a folder:
 
 - a kept account outside the choice is dropped from `auto-choices.json`;

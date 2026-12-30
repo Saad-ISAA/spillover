@@ -18,7 +18,12 @@ const all = [account("a", true), account("b", true), account("c")];
 describe("the picker", () => {
   it("ticks every account until there is a choice", () => {
     expect(ticked(all)).toEqual(["a", "b", "c"]);
-    expect(ticked(all, limit([{ id: "b" }, { id: "removed", problem: "removed" }]))).toEqual(["b"]);
+    expect(ticked(all, { autoAccounts: limit([{ id: "b" }, { id: "removed", problem: "removed" }]) })).toEqual(["b"]);
+  });
+
+  it("starts from the earlier choice when a folder goes back to Auto", () => {
+    expect(ticked(all, { chosenAccounts: ["a", "b"] })).toEqual(["a", "b"]);
+    expect(ticked(all, { chosenAccounts: ["a"], autoAccounts: undefined })).toEqual(["a"]);
   });
 
   it("saves every account as no limit, and some as their ids", () => {

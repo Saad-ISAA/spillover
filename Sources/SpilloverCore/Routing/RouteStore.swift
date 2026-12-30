@@ -85,6 +85,12 @@ public final class RouteStore {
         }
     }
 
+    /// The route set on exactly this folder, if any.
+    public func route(on folder: String) throws -> Route? {
+        guard let path = PathNormalizer.normalize(folder, caseInsensitive: env.caseInsensitivePaths, home: env.home.path) else { return nil }
+        return try routes().first { sameFolder($0.folder, path.display) }
+    }
+
     public func routes(referencing profileId: String) throws -> [Route] {
         try routes().filter { $0.profileId == profileId }
     }
@@ -125,7 +131,7 @@ public final class RouteStore {
             current.removeAll { sameFolder($0.folder, normalized.display) }
             var route = Route(folder: normalized.display, profileId: profileId)
             switch accounts {
-            case .keep: route.accounts = profileId == Profile.autoID ? before?.autoAccounts : nil
+            case .keep: route.accounts = before?.accounts
             case .all: break
             case .only(let ids): route.accounts = ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
             }

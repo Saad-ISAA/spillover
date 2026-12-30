@@ -183,6 +183,12 @@ public struct McpArguments {
         return s
     }
 
+    public func strings(_ key: String) throws -> [String]? {
+        guard let v = values[key], !(v is NSNull) else { return nil }
+        guard let list = v as? [String] else { throw McpServer.BadInput("\(key) must be a list of strings") }
+        return list
+    }
+
     public func int(_ key: String, in range: ClosedRange<Int>) throws -> Int? {
         guard let v = values[key], !(v is NSNull) else { return nil }
         // JSON numbers arrive as NSNumber; a Bool is an NSNumber too, and is not a number here.
