@@ -3,11 +3,16 @@
   import { app } from "../lib/app.svelte";
   import Dropdown, { action, divider, note, type DropdownItem } from "./Dropdown.svelte";
 
+  import AutoAccountsPicker from "./AutoAccountsPicker.svelte";
+
   let { label = "Assign a folder…", bordered = false }: { label?: string; bordered?: boolean } = $props();
+
+  let auto = $state<string | undefined>(undefined);
 
   async function pick(id: string) {
     const folder = await app.chooseFolder();
-    if (folder) await app.assign(folder, id);
+    if (folder && id === "auto") auto = folder;
+    else if (folder) await app.assign(folder, id);
   }
 </script>
 
@@ -19,3 +24,4 @@
   items.push(divider, action("Auto (most room)…", () => pick("auto")));
   return items;
 }} />
+{#if auto}<AutoAccountsPicker folder={auto} moveOpen={false} onclose={() => (auto = undefined)} />{/if}

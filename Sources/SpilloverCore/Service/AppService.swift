@@ -52,10 +52,11 @@ public final class AppService {
 
     // MARK: Routes
 
-    @discardableResult
     /// Switching a folder to Auto keeps it on the account it uses now: Auto starts from there and
-    /// moves on only once that account is full, so open chats stay where they are.
-    public func assign(folder: String, to profileId: String) throws -> Route {
+    /// moves on only once that account is full, so open chats stay where they are. `accounts`
+    /// limits Auto there; an account outside the limit is not kept.
+    @discardableResult
+    public func assign(folder: String, to profileId: String, accounts: AutoAccountsChange = .keep) throws -> Route {
         let ids = Set(try profiles.all().map(\.id)).union([Profile.autoID])
         var keep: String?
         if profileId == Profile.autoID {
@@ -65,8 +66,13 @@ public final class AppService {
             default: break
             }
         }
-        let route = try routes.set(folder: folder, profileId: profileId, knownProfileIDs: ids)
-        if let keep { AutoChoices(env: env).record(folder: route.folder, profileId: keep) }
+        let route = try routes.set(folder: folder, profileId: profileId, knownProfileIDs: ids, accounts: accounts)
+        let choices = AutoChoices(env: env)
+        if let limit = route.autoAccounts, let account = keep ?? choices.current(folder: route.folder), !limit.contains(account) {
+            choices.forget(folder: route.folder)
+        } else if let keep {
+            choices.record(folder: route.folder, profileId: keep)
+        }
         return route
     }
 

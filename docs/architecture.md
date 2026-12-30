@@ -259,6 +259,20 @@ window, its chats and the extension's own account check agree and do not switch 
 Open chats move only when their account reaches the threshold; the run-out forecast only steers
 which account is picked next.
 
+A folder's route can limit Auto to some accounts (`accounts` in `routes.json`; absent means every
+account, an empty list means none). `AutoAccounts` reads that choice as it is now: which chosen
+accounts can be used, which may receive automatic moves, and the sentences every front end shows.
+`Resolver` hands only the usable ones to `AutoPolicy.choose`, so the order, threshold, caps and
+organization permission apply on top, and refuses (`noChosenAccounts`) rather than widen the choice.
+In such a folder:
+
+- a kept account outside the choice is dropped from `auto-choices.json`;
+- an open chat on another account counts as misplaced even while that account has room, and moves
+  like any automatic move: between turns, once a chosen account that may receive it has room;
+- a closed chat held by another account, when no chosen account may receive it, is refused
+  (`chatOutsideAccounts`) with the steps to continue it; new chats still start;
+- a tier's *any account* picks only among the chosen accounts.
+
 The launcher does step 1 on every resumed launch, so reloading a window after reassigning its
 folder also moves its chats with their history. No login data is read, copied or changed.
 

@@ -16,6 +16,8 @@ public enum RouteError: Error, LocalizedError, Equatable {
     case unknownProfile(String)
     case noSuchRoute(String)
     case unreadable(String)
+    case noAccountsChosen
+    case accountsNeedAuto
 
     public var errorDescription: String? {
         switch self {
@@ -24,6 +26,8 @@ public enum RouteError: Error, LocalizedError, Equatable {
         case .unknownProfile(let id): return "No profile '\(id)'."
         case .noSuchRoute(let p): return "No route for \(p)."
         case .unreadable(let why): return "routes.json is unreadable: \(why)"
+        case .noAccountsChosen: return "Choose at least one account for Auto to use."
+        case .accountsNeedAuto: return "Accounts can only be chosen for a folder on Auto."
         }
     }
 }
@@ -89,9 +93,11 @@ public final class RouteStore {
 
     /// Assign `folder` (and everything below it) to a profile. Replaces an existing route for the
     /// same folder. `knownProfileIDs` lets callers validate without this store knowing profiles.
+    /// `accounts` limits a folder on Auto to some accounts; by default it keeps its limit.
     @discardableResult
     public func set(
-        folder: String, profileId: String, knownProfileIDs: Set<String>, requireExisting: Bool = true
+        folder: String, profileId: String, knownProfileIDs: Set<String>, requireExisting: Bool = true,
+        accounts: AutoAccountsChange = .keep
     ) throws -> Route {
         guard folder.hasPrefix("/") || folder.hasPrefix("~") else { throw RouteError.notAbsolute(folder) }
         guard
@@ -105,11 +111,24 @@ public final class RouteStore {
             else { throw RouteError.folderMissing(normalized.display) }
         }
         guard knownProfileIDs.contains(profileId) else { throw RouteError.unknownProfile(profileId) }
+        if case .only(let ids) = accounts {
+            guard profileId == Profile.autoID else { throw RouteError.accountsNeedAuto }
+            guard !ids.isEmpty else { throw RouteError.noAccountsChosen }
+            if let unknown = ids.first(where: { !knownProfileIDs.contains($0) || $0 == Profile.autoID }) {
+                throw RouteError.unknownProfile(unknown)
+            }
+        }
 
         return try SafeFS.withLock(root: paths.root) {
             var current = try routes()
+            let before = current.first { sameFolder($0.folder, normalized.display) }
             current.removeAll { sameFolder($0.folder, normalized.display) }
-            let route = Route(folder: normalized.display, profileId: profileId)
+            var route = Route(folder: normalized.display, profileId: profileId)
+            switch accounts {
+            case .keep: route.accounts = profileId == Profile.autoID ? before?.autoAccounts : nil
+            case .all: break
+            case .only(let ids): route.accounts = ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+            }
             current.append(route)
             try save(current)
             return route

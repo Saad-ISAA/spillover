@@ -28,16 +28,20 @@ struct Commands {
                 let localMcpServers: [McpScopes.LocalServer]?
                 /// On the Default row: folders with a model of their own, by path, whatever their account.
                 let folderModels: [String: FolderModels.Report]?
+                /// On the Default row: folders whose Auto is limited to some accounts, by path.
+                let autoAccounts: [String: AutoAccounts]?
             }
             let local = McpScopes(env: env).local()
             let models = folderModels()
+            let limited = try FrontEndCommands(service: service).routeList().compactMap(\.autoAccounts)
             try Out.json(
                 profiles.map { p in
                     Row(
                         id: p.id, name: p.displayName, configDir: p.configDir,
                         folders: routes.filter { $0.profileId == p.id }.map(\.folder), usage: snapshots[p.id],
                         localMcpServers: p.isDefault ? local : nil,
-                        folderModels: p.isDefault ? Dictionary(models, uniquingKeysWith: { a, _ in a }) : nil)
+                        folderModels: p.isDefault ? Dictionary(models, uniquingKeysWith: { a, _ in a }) : nil,
+                        autoAccounts: p.isDefault ? Dictionary(limited.map { ($0.folder, $0) }, uniquingKeysWith: { a, _ in a }) : nil)
                 })
             return
         }
@@ -73,7 +77,7 @@ struct Commands {
         if routes.isEmpty {
             Out.line("  none — every folder uses the Default account")
         } else {
-            Out.table(routes.map { ["  \($0.folder)", "→ \($0.profileId)"] })
+            try printRoutes(indent: "  ")
         }
 
         Out.line()
@@ -1047,19 +1051,36 @@ struct Commands {
 
     // MARK: route
 
+    /// Every assignment, with the accounts a folder's Auto is limited to and what to know about them.
+    private func printRoutes(indent: String = "") throws {
+        let rows = try FrontEndCommands(service: service).routeList()
+        Out.table(rows.map { r in
+            [indent + r.folder, "→ " + r.profileId + (r.autoAccounts.map { " (only \($0.accounts.map(\.id).joined(separator: ", ")))" } ?? "")]
+        })
+        for limited in rows.compactMap(\.autoAccounts) {
+            for note in limited.notes { Out.line("\(indent)\(limited.folder): \(note)") }
+        }
+    }
+
     func route(_ args: Args) throws {
         let sub = args.positional(1) ?? "list"
         switch sub {
         case "list":
-            let routes = try service.routes.routes()
-            if routes.isEmpty { Out.line("No folders assigned. Every folder uses the Default account.") }
-            Out.table(routes.map { [$0.folder, "→", $0.profileId] })
+            if args.flag("json") { return try routeListJSON() }
+            if try service.routes.routes().isEmpty { Out.line("No folders assigned. Every folder uses the Default account.") }
+            try printRoutes()
         case "set", "assign":
             guard let folder = args.positional(2), let id = args.positional(3) else {
-                throw CLIError.usage("spillover route set <folder> <profile-id|auto>")
+                throw CLIError.usage("spillover route set <folder> <profile-id|auto> [--accounts <id,id,...>|all]")
             }
-            let route = try service.assign(folder: absolute(folder), to: id)
+            let route = try service.assign(folder: absolute(folder), to: id, accounts: FrontEndCommands.accounts(args.option("accounts")))
             Out.line("\(route.folder) → \(id)")
+            if let limited = Resolver(env: env).autoAccounts(cwd: route.folder) {
+                Out.line("Auto uses only \(limited.accounts.map(\.name).joined(separator: ", ")) here.")
+                if let note = limited.openChatsNote(movesOpenChats: AutoPolicyStore(env: env).current().moveOpenChats) { Out.line(note) }
+                for note in limited.notes { Out.line(note) }
+                return
+            }
             Out.line("New Claude sessions in this folder (and below) use '\(id)'. Running sessions keep their account until restarted.")
         case "unset", "unassign":
             guard let folder = args.positional(2) else { throw CLIError.usage("spillover route unset <folder>") }
@@ -1080,6 +1101,11 @@ struct Commands {
                 }
             case .refused(let refusal):
                 Out.line("\(folder): Claude would REFUSE to start — \(refusal.message)")
+                return
+            }
+            if let limited = Resolver(env: env).autoAccounts(cwd: folder) {
+                Out.line("  Auto, only \(limited.accounts.map(\.name).joined(separator: ", "))")
+                for note in limited.notes { Out.line("  \(note)") }
             }
         default:
             throw CLIError.usage("Unknown route command '\(sub)'. See `spillover help`.")

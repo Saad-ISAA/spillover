@@ -113,6 +113,7 @@ a window that runs out (the earlier, the higher).
 | `resolution` | How Claude started here would be routed (below). |
 | `openIn` | Editors with this folder open now (`code`, `cursor`, ...). |
 | `runsOn` | What a chat started here runs on: `setting` (`usual`, `haiku`, `sonnet`, `opus`, `tier:quick`, `tier:standard`, `tier:heavy`), `setOn` (the folder it is set on, absent when nothing is set), `viaMainRepository`, `model` (what a chat started now gets, absent when Claude picks it), `gateway`, `fallback` (a tier's Claude model) and `summary`, all of it in one line. `opsBot` marks the ops bot's folder, which the apps offer no tier. |
+| `autoAccounts` | The accounts Auto is limited to here; missing when Auto may use every account. `folder` (the assigned folder the choice is set on), `accounts` (each `id`, `name`, `problem` when Auto ignores it: `removed`, `signedOut`, `folderMissing` or `notInOrder`, `organization`, `receivesMoves`: whether Auto may move chats into it, and `full`), `allFull`, `roomAt` (when the first has room, while all are full) and `notes` (sentences to show). |
 
 A resolution has `kind`: `unrouted` (the Default account, untouched), `routed` (with
 `profileId`, `via` = the assigned folder that matched, `auto` when the account was chosen by
@@ -156,7 +157,8 @@ percentage at which Auto moves on), `runOutMinutes`, `moveOpenChats`, `resumeCha
 ### Stopped chats
 
 Each has `conversationId`, `title`, `cwd`, `profileId` (the account it stopped on),
-`targetProfileId` (where it would resume; missing if its folder is now refused), `stoppedAt`,
+`targetProfileId` (where it would resume; missing if its folder is now refused), `problem` (why the folder is
+refused and what to do), `stoppedAt`,
 `pausedAtCap`, and as known: `expected` (when its account has room again), `roomSince`,
 `attemptedAt`, `outcome` (`resumed` or the reason it was not), `tries`, `retrying` and `missed`
 (its account has had room for a long time, so it is left as it is). Reading the state never
@@ -216,7 +218,9 @@ made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `genera
 | `spillover usage --follow --json` | Records limits Claude saved since the last look (a chat, the editor's usage panel) without running anything; prints the ids of the accounts with a newer reading. Cheap enough for every 30 seconds. |
 | `spillover doctor --json` | The health checks: `id`, `title`, `status` (`ok`, `warning`, `failure`, `info`) and `detail`. |
 | `spillover profile sharing <id> --json` | The configuration items an account can link from the normal setup: `item`, `label`, `state` (`absent`, `local`, `linked`), `available` (present in the normal setup) and `suggested` (linked by default for a new account). |
-| `spillover route which <folder> --json` | `folder` and its `resolution`, as above. |
+| `spillover route which <folder> --json` | `folder`, its `resolution` and `autoAccounts`, as above. |
+| `spillover route list --json` | Every assigned `folder` with its `profileId` (an account id or `auto`) and `autoAccounts`, as above. |
+| `spillover route set <folder> auto --accounts <id,id,...>\|all` | Limits Auto in the folder to these accounts, or to none in particular. Without `--accounts` a folder already on Auto keeps its choice. |
 | `spillover profile create <name> --json` | After creating: `id`, `name`, `configDir`. |
 | `spillover delegate media available --json` | Asks each Model Studio provider for its models list and prints the image and video models it offers, plus every workflow template: `ref`, `kind`, `provider`. Remembered for `state`. |
 | `spillover delegate media check --json` | Checks each ref of both lists without making anything (Model Studio: listed by the provider; ComfyUI: the server answers and has the template's model files): `model`, `ok`, `checkedAt`. |

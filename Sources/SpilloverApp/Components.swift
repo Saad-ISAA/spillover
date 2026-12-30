@@ -316,6 +316,7 @@ struct AssignFolderMenu: View {
     @EnvironmentObject var model: AppModel
     var label = "Assign a folder…"
     var bordered = false
+    @State private var auto: AutoAccountsSheet.Target?
 
     var body: some View {
         Dropdown(title: label, look: bordered ? .field : .link, help: "Give a folder its own account") {
@@ -328,9 +329,10 @@ struct AssignFolderMenu: View {
                     }
                 }
                 + [.divider, .action("Auto (most room)…") {
-                    if let folder = model.chooseFolder() { model.assign(folder: folder, to: Profile.autoID) }
+                    if let folder = model.chooseFolder() { auto = .init(folder: folder) }
                 }]
         }
+        .sheet(item: $auto) { AutoAccountsSheet(folder: $0.folder, moveOpen: false) }
     }
 }
 
@@ -339,6 +341,7 @@ struct AssignFolderMenu: View {
 struct AccountMenu: View {
     @EnvironmentObject var model: AppModel
     let folder: String
+    @State private var auto: AutoAccountsSheet.Target?
 
     var body: some View {
         let exact = model.exactRoute(for: folder)
@@ -347,7 +350,7 @@ struct AccountMenu: View {
         Dropdown(
             title: Self.chipText(exact: exact, resolution: resolution, defaultName: model.defaultName, inherited: inherited),
             look: .chip,
-            help: Self.helpText(exact: exact, resolution: resolution)
+            help: Self.helpText(exact: exact, resolution: resolution, limited: Resolver(env: model.env).autoAccounts(cwd: folder))
         ) {
             var items: [DropdownItem] = model.profiles.filter { !$0.isDefault }.map { p in
                 .action(p.displayName, checked: exact?.profileId == p.id) {
@@ -355,8 +358,8 @@ struct AccountMenu: View {
                 }
             }
             items.append(.divider)
-            items.append(.action("Auto (most room)", checked: exact?.profileId == Profile.autoID) {
-                model.switchWindow(folder: folder, to: Profile.autoID)
+            items.append(.action("Auto (most room)…", checked: exact?.profileId == Profile.autoID) {
+                auto = .init(folder: folder)
             })
             items.append(.action("\(model.defaultName) (your normal login)", checked: exact?.profileId == Profile.defaultID) {
                 model.switchWindow(folder: folder, to: Profile.defaultID)
@@ -367,6 +370,7 @@ struct AccountMenu: View {
             }
             return items
         }
+        .sheet(item: $auto) { AutoAccountsSheet(folder: $0.folder) }
     }
 
     /// `inherited` says whether a route comes from an assigned folder above (rather than from the
@@ -386,7 +390,7 @@ struct AccountMenu: View {
         }
     }
 
-    static func helpText(exact: Route?, resolution: Resolution) -> String {
+    static func helpText(exact: Route?, resolution: Resolution, limited: AutoAccounts? = nil) -> String {
         switch resolution {
         case .unrouted: return "No assignment: Claude uses your normal login here."
         case .refused(let r): return "Claude refuses to start here: \(r.message)"
@@ -394,8 +398,90 @@ struct AccountMenu: View {
             var text = route.profileId == Profile.autoID
                 ? "Auto: stays on \(p.displayName) until it is full, then moves on to the account with the most room."
                 : "Claude uses \(p.displayName) here."
+            if let limited {
+                text = (["Auto, only \(limited.accounts.map(\.name).joined(separator: ", ")): on \(p.displayName) now."] + limited.notes).joined(separator: " ")
+            }
             if exact == nil { text += " Inherited from \(Fmt.shortFolder(route.folder))." }
             return text
+        }
+    }
+}
+
+/// Auto for a folder: the accounts it may use, all ticked unless the folder already has a choice.
+struct AutoAccountsSheet: View {
+    struct Target: Identifiable {
+        let folder: String
+        var id: String { folder }
+    }
+
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let folder: String
+    var moveOpen = true
+    @State private var ticked: Set<String> = []
+
+    /// Every account ticked is no limit, so accounts added later count too.
+    private var chosen: [String]? {
+        let on = model.profiles.map(\.id).filter(ticked.contains)
+        return on.count == model.profiles.count ? nil : on
+    }
+
+    private func tick(_ id: String, _ on: Bool) {
+        if on { ticked.formUnion([id]) } else { ticked.subtract([id]) }
+    }
+
+    /// What the ticked accounts would mean, in the core's words.
+    private var preview: AutoAccounts? {
+        AutoAccounts.report(
+            for: Route(folder: folder, profileId: Profile.autoID, accounts: chosen), policy: model.autoPolicy,
+            profiles: model.profiles, snapshots: model.snapshots, env: model.env, now: model.now)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Auto for \(Fmt.folderName(folder))").font(TypeScale.section)
+                Text("Auto keeps one account until it is full, then moves on to the one with the most room. It uses only the accounts ticked here.")
+                    .font(TypeScale.body).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(model.profiles) { p in
+                    Toggle(
+                        p.isDefault ? "\(p.displayName) (your normal login)" : p.displayName,
+                        isOn: Binding(
+                            get: { ticked.contains(p.id) },
+                            set: { on in tick(p.id, on) }))
+                        .toggleStyle(.checkbox)
+                }
+            }
+            if ticked.isEmpty {
+                Text("Choose at least one account.").font(TypeScale.meta).foregroundStyle(Ink.warning)
+            } else if let preview {
+                if let note = preview.openChatsNote(movesOpenChats: model.autoPolicy.moveOpenChats) {
+                    Text(note).font(TypeScale.meta).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(preview.notes, id: \.self) { note in
+                    Text(note).font(TypeScale.meta).foregroundStyle(Ink.warning).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("Every account, also ones you add later.").font(TypeScale.meta).foregroundStyle(Ink.faint)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle())
+                Button("Use Auto") {
+                    model.setAuto(folder: folder, accounts: chosen.map { .only($0) } ?? .all, moveOpen: moveOpen)
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle()).disabled(ticked.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 420)
+        .background(Ink.sheet)
+        .onAppear {
+            let limit = Resolver(env: model.env).autoAccounts(cwd: folder)?.accounts.map(\.id)
+            ticked = Set(model.profiles.map(\.id).filter { limit?.contains($0) ?? true })
         }
     }
 }

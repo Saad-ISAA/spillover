@@ -138,6 +138,19 @@ private struct FolderRow: View {
     let path: String
     let assigned: Bool
 
+    /// Under a folder on Auto with some accounts only: which ones, and what is wrong with them.
+    private var limitLine: (text: String, warn: Bool, help: String)? {
+        guard model.exactRoute(for: path)?.autoAccounts != nil, let limit = Resolver(env: model.env).autoAccounts(cwd: path) else { return nil }
+        let only = "Only \(limit.accounts.map(\.name).joined(separator: ", "))"
+        let help = ([only] + limit.notes).joined(separator: "\n")
+        let ignored = limit.accounts.count - limit.usable.count
+        if limit.usable.isEmpty { return ("\(only) · none can be used", true, help) }
+        if limit.allFull {
+            return ("\(only) · all full\(limit.roomAt.map { ", room \(Fmt.moment($0, now: model.now))" } ?? "")", true, help)
+        }
+        return (ignored > 0 ? "\(only) · \(ignored) ignored" : only, ignored > 0, help)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             if let p = model.assignedProfile(for: path) {
@@ -152,6 +165,9 @@ private struct FolderRow: View {
                     .foregroundStyle(Ink.faint)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let limit = limitLine {
+                    Text(limit.text).font(TypeScale.meta).foregroundStyle(limit.warn ? Ink.warning : Ink.muted).lineLimit(1).help(limit.help)
+                }
             }
             Spacer()
             OpenIn(folder: path)

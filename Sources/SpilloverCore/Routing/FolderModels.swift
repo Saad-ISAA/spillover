@@ -278,7 +278,7 @@ public struct FolderModels {
             let title = "\(FolderModel.tier(t).title) (\(from))"
             let accounts = choice?.accounts ?? .own
             var r: Report
-            if let account = folderAccount(folder).flatMap({ d.chatAccount(tier: t, folderAccount: $0, accounts: accounts, environment: env.processEnv, at: date) }) {
+            if let account = folderAccount(folder).flatMap({ d.chatAccount(tier: t, folderAccount: $0.account, accounts: accounts, environment: env.processEnv, limit: $0.limit, at: date) }) {
                 let m = d.accountModel(t)
                 r = report(model: m.rawValue, fallback: claude.rawValue, "\(title): a chat started now runs on \(m.title) on \(Delegates.ClaudeAccounts.shown(account))")
                 r.account = Delegates.ClaudeAccounts.shown(account)
@@ -295,11 +295,11 @@ public struct FolderModels {
     }
 
     /// The account a folder's chats get from its assignment: the routed one, or the default for an
-    /// unassigned folder; nil when the folder is refused.
-    private func folderAccount(_ folder: String) -> Profile? {
+    /// unassigned folder; nil when the folder is refused. With the accounts its Auto is limited to, if any.
+    private func folderAccount(_ folder: String) -> (account: Profile, limit: [String]?)? {
         switch Resolver(env: env).resolve(cwd: folder, record: false) {
-        case .routed(let p, _): return p
-        case .unrouted: return ((try? ProfileStore(env: env).all()) ?? []).first { $0.isDefault } ?? Profile.builtInDefault()
+        case .routed(let p, let route): return (p, route.autoAccounts)
+        case .unrouted: return (((try? ProfileStore(env: env).all()) ?? []).first { $0.isDefault } ?? Profile.builtInDefault(), nil)
         case .refused: return nil
         }
     }

@@ -6,7 +6,7 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === "Escape") onclose(); }} />
 <div class="scrim" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
-  <div class="sheet" role="dialog" aria-modal="true" style="width:{width}px">{@render children()}</div>
+  <div class="sheet" role="dialog" aria-modal="true" style="width:{width}px;max-width:calc(100% - 24px)">{@render children()}</div>
 </div>
 
 <style>

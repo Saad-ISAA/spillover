@@ -20,7 +20,7 @@
     <Pill text="Not resumed" tone="negative" title={chat.outcome} />
   {/if}
 {:else if !chat.targetProfileId}
-  <Pill text="Folder refused" tone="negative" />
+  <Pill text="Folder refused" tone="negative" title={chat.problem} />
 {:else if chat.missed}
   <Pill text="Left as it is" title="Its account has had room for more than 3 hours, so it was not resumed. Send it a message to continue." />
 {:else if !resumes}

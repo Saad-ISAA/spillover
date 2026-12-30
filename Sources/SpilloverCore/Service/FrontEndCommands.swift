@@ -210,6 +210,33 @@ public struct FrontEndCommands {
     public struct WhichRow: Encodable {
         public let folder: String
         public let resolution: StateReport.Resolved
+        /// The accounts Auto is limited to in this folder; nil when it is not limited.
+        public var autoAccounts: AutoAccounts? = nil
+    }
+
+    // MARK: route list
+
+    public struct RouteRow: Encodable {
+        public let folder: String
+        /// An account id, or `auto`.
+        public let profileId: String
+        /// The accounts Auto is limited to in this folder; nil when it is not limited.
+        public let autoAccounts: AutoAccounts?
+    }
+
+    public func routeList() throws -> [RouteRow] {
+        let resolver = Resolver(env: env)
+        return try service.routes.routes().map {
+            RouteRow(folder: $0.folder, profileId: $0.profileId, autoAccounts: resolver.autoAccounts(cwd: $0.folder))
+        }
+    }
+
+    /// `route set … --accounts`: `all`, or account ids separated by commas. Not given keeps the
+    /// folder's choice.
+    public static func accounts(_ text: String?) -> AutoAccountsChange {
+        guard let text else { return .keep }
+        if text.trimmingCharacters(in: .whitespaces) == "all" { return .all }
+        return .only(text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
 
     public func which(folder: String) -> WhichRow {
@@ -218,7 +245,8 @@ public struct FrontEndCommands {
         return WhichRow(
             folder: folder,
             resolution: StateReport.resolved(
-                explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository))
+                explained.resolution, routes: routes, viaMainRepository: explained.viaMainRepository),
+            autoAccounts: Resolver(env: env).autoAccounts(cwd: folder))
     }
 
     // MARK: policy

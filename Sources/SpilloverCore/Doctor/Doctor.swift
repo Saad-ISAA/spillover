@@ -131,9 +131,16 @@ public struct Doctor {
         guard routes.contains(where: { $0.profileId == Profile.autoID }) else { return [] }
         switch AutoPolicyStore(env: env).load() {
         case .loaded(let p):
+            let resolver = Resolver(env: env)
             return [HealthCheck(
                 id: "auto", title: "Auto", status: .ok,
                 detail: "Auto folders move on at \(Int(p.threshold))%; open chats \(p.moveOpenChats ? "move" : "stay") when an account runs low.")]
+                + routes.filter { $0.autoAccounts != nil }.compactMap { resolver.autoAccounts(cwd: $0.folder) }
+                .filter { !$0.notes.isEmpty }.map {
+                    HealthCheck(
+                        id: "auto-accounts:\($0.folder)", title: "Auto in \($0.folder)", status: $0.usable.isEmpty ? .failure : .warning,
+                        detail: $0.notes.joined(separator: " "))
+                }
         case .corrupt(let why), .insecure(let why):
             return [HealthCheck(
                 id: "auto", title: "Auto", status: .failure,

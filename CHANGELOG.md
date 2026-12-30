@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A folder on Auto can be limited to the accounts you choose, for example the two accounts of one
+  organization. Choose *Auto (most room)…* in the folder's account menu and untick the accounts it
+  must not use, or run `spillover route set <folder> auto --accounts <id,id,...>` (`all` clears the
+  limit). New chats, moves of open chats, resuming after a limit, and a delegate tier's *any
+  account* all stay within the chosen accounts there. When all of them are full, chats wait for
+  one of them. Open chats on other accounts move when they are idle. Choosing an organization
+  account does not allow automatic moves into it: the picker, `route list`, `route which` and
+  Health say when a chosen account can't take them, is signed out or was removed. Folders without
+  a choice work as before.
 - A provider with no key is no longer offered in the delegated agents' model picker; the gateway
   never served it. `spillover delegate gateway check` and the app's Check no longer send a request
   for such a model (which left an "Invalid model name" error in the gateway log): they show it as

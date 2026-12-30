@@ -22,6 +22,7 @@
     let text = r.auto
       ? `Auto: stays on ${name} until it is full, then moves on to the account with the most room.`
       : `Claude uses ${name} here.`;
+    if (r.auto && f?.autoAccounts) text = [`Auto, only ${f.autoAccounts.accounts.map((a) => a.name).join(", ")}: on ${name} now.`, ...f.autoAccounts.notes].join(" ");
     if (!f?.exact && r.via) text += ` Inherited from ${fmt.shortFolder(r.via)}.`;
     return text;
   }
@@ -31,7 +32,10 @@
   // The account a folder uses, as a compact chip that opens the account picker.
   import Dropdown, { action, divider, type DropdownItem } from "./Dropdown.svelte";
 
+  import AutoAccountsPicker from "./AutoAccountsPicker.svelte";
+
   let { folder }: { folder: string } = $props();
+  let picking = $state(false);
   const f = $derived(app.folder(folder));
 </script>
 
@@ -40,7 +44,7 @@
   const items: DropdownItem[] = app.accounts.filter((a) => !a.isDefault).map((a) =>
     action(a.name, () => app.switchWindow(folder, a.id), exact === a.id));
   items.push(divider);
-  items.push(action("Auto (most room)", () => app.switchWindow(folder, "auto"), exact === "auto"));
+  items.push(action("Auto (most room)…", () => (picking = true), exact === "auto"));
   items.push(action(`${app.defaultName} (your normal login)`, () => app.switchWindow(folder, "default"), exact === "default"));
   if (exact) {
     items.push(divider);
@@ -48,3 +52,4 @@
   }
   return items;
 }} />
+{#if picking}<AutoAccountsPicker {folder} onclose={() => (picking = false)} />{/if}

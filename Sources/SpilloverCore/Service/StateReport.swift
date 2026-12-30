@@ -119,6 +119,9 @@ public struct StateReport: Encodable, Sendable {
         public let openIn: [String]
         /// What the folder's chats run on: the setting, the folder it comes from, the model now.
         public let runsOn: FolderModels.Report
+        /// The accounts Auto is limited to here (set on this folder or one above it); nil when Auto
+        /// may use every account, or the folder is not on Auto.
+        public var autoAccounts: AutoAccounts? = nil
     }
 
     public struct Session: Encodable, Sendable {
@@ -254,6 +257,8 @@ public struct StateReport: Encodable, Sendable {
         public let profileId: String
         /// The account it continues on; nil when its folder is refused.
         public let targetProfileId: String?
+        /// Why its folder is refused, and what to do about it, when `targetProfileId` is nil.
+        public var problem: String? = nil
         public let pausedAtCap: Bool
         /// When it is expected to have room again (plus the grace minute).
         public let expected: Date?
@@ -351,7 +356,8 @@ extension StateReport {
                 path: path, exact: exact?.profileId,
                 resolution: resolved(resolver.resolve(cwd: path, record: false), routes: routes),
                 assigned: exact != nil, recent: recent.contains(path),
-                openIn: editors(openIn: path, assessed), runsOn: models.report(for: path, at: now))
+                openIn: editors(openIn: path, assessed), runsOn: models.report(for: path, at: now),
+                autoAccounts: resolver.autoAccounts(cwd: path, now: now))
         }
 
         let ranked = HeadroomAdvisor.rank(profiles: profiles, snapshots: snapshots, now: now)
@@ -550,7 +556,7 @@ extension StateReport {
         StoppedChat(
             conversationId: c.stop.conversationId, title: c.stop.title, cwd: c.stop.cwd,
             stoppedAt: c.stop.stoppedAt, profileId: c.stop.profileId, targetProfileId: c.targetProfileId,
-            pausedAtCap: c.pausedAtCap, expected: c.expected, roomSince: c.entry.roomSince,
+            problem: c.problem, pausedAtCap: c.pausedAtCap, expected: c.expected, roomSince: c.entry.roomSince,
             attemptedAt: c.entry.attemptedAt, outcome: c.entry.outcome, tries: c.entry.tries,
             retrying: c.entry.isRetrying, missed: LimitResumeLog.isMissed(c.entry, now: now))
     }

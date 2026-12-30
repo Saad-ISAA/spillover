@@ -115,6 +115,7 @@ or space runs in.
 ### Auto, caps and resuming
 
 - **Auto** starts each chat on the account with the most room and moves open chats on at a threshold (90% by default).
+- **Auto with only some accounts:** untick the others in the folder's account menu (*Auto (most room)…*), or run `spillover route set <folder> auto --accounts <id,id,...>`. Auto never uses another account in that folder, even when the chosen ones are full. Moving chats into an organization account still needs your permission, under Accounts.
 - Chats with background work (subagents, background commands) finish it before they move.
 - **Account caps** stop using an account at a share of its week or 5-hour window, such as 70%.
 - **Resume after limits** (opt-in): chats stopped by a limit continue by themselves once there is room.

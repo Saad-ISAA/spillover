@@ -11,14 +11,21 @@ public struct StoppedChat: Identifiable, Equatable, Sendable {
     /// Paused by Spillover at a cap the user set, rather than stopped by Claude at a limit.
     public let pausedAtCap: Bool
 
+    /// Why its folder is refused, when `targetProfileId` is nil.
+    public let problem: String?
+
     public var id: String { stop.conversationId }
 
-    public init(stop: LimitStop, entry: LimitResumeLog.Entry, targetProfileId: String?, expected: Date?, pausedAtCap: Bool) {
+    public init(
+        stop: LimitStop, entry: LimitResumeLog.Entry, targetProfileId: String?, expected: Date?, pausedAtCap: Bool,
+        problem: String? = nil
+    ) {
         self.stop = stop
         self.entry = entry
         self.targetProfileId = targetProfileId
         self.expected = expected
         self.pausedAtCap = pausedAtCap
+        self.problem = problem
     }
 }
 
@@ -70,10 +77,11 @@ public struct ChatResumes {
         var due: [DueResume] = []
         for (stop, pausedAtCap) in byChat.values.sorted(by: { $0.0.stoppedAt < $1.0.stoppedAt }) {
             var target: String?
+            var problem: String?
             switch resolver.resolve(cwd: stop.cwd, preferring: stop.profileId, record: false) {
             case .routed(let p, _): target = p.id
             case .unrouted: target = Profile.defaultID
-            case .refused: target = nil
+            case .refused(let refusal): problem = refusal.message
             }
             let snapshot = target.flatMap { snapshots[$0] }
             let cap = target.flatMap { caps[$0] }
@@ -93,7 +101,7 @@ public struct ChatResumes {
                     stop: stop, entry: entry, targetProfileId: target,
                     expected: entry.roomSince.map { $0.addingTimeInterval(LimitStops.grace) }
                         ?? LimitStops.expectedResume(snapshot, now: now, cap: cap),
-                    pausedAtCap: pausedAtCap))
+                    pausedAtCap: pausedAtCap, problem: problem))
             if LimitResumeLog.isDue(entry, now: now), let target { due.append(DueResume(stop: stop, target: target)) }
         }
         return (chats, due)

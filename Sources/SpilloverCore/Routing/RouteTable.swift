@@ -5,13 +5,20 @@ public struct Route: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var folder: String
     public var profileId: String
     public var createdAt: Date
+    /// A folder on Auto: the only accounts Auto may use there (ids). Nil, and absent from the
+    /// file, means every account. An empty list allows none; it is never read as every account.
+    public var accounts: [String]?
     public var id: String { folder }
 
-    public init(folder: String, profileId: String, createdAt: Date = Date()) {
+    public init(folder: String, profileId: String, createdAt: Date = Date(), accounts: [String]? = nil) {
         self.folder = folder
         self.profileId = profileId
         self.createdAt = createdAt
+        self.accounts = accounts
     }
+
+    /// The accounts Auto is limited to here; nil when it is not limited, or the folder is not on Auto.
+    public var autoAccounts: [String]? { profileId == Profile.autoID ? accounts : nil }
 }
 
 /// The only implementation of "which route covers this path": longest folder prefix wins.

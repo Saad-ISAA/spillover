@@ -5,6 +5,10 @@ public struct Refusal: Error, Equatable, Sendable {
         case routesCorrupt, routesInsecure, registryCorrupt
         case profileMissing, profileDirectoryMissing, badWorkingDirectory
         case autoPolicyCorrupt, autoPolicyInsecure, noAccounts
+        /// A folder's Auto is limited to accounts of which none can be used.
+        case noChosenAccounts
+        /// A chat held by an account its folder's Auto does not use, with no chosen one it may move to.
+        case chatOutsideAccounts
     }
 
     public let code: Code
@@ -84,6 +88,24 @@ public struct Resolver {
         return (resolve(found.route, preferring: preferring, record: record), found.viaMainRepository)
     }
 
+    /// The accounts Auto is limited to in `cwd` and how they are now; nil when it is not limited there.
+    public func autoAccounts(cwd: String, now: Date = Date()) -> AutoAccounts? {
+        guard let route = route(covering: cwd), route.autoAccounts != nil,
+            case .loaded(let policy) = AutoPolicyStore(env: env).load(), let profiles = try? profileStore.all()
+        else { return nil }
+        let store = UsageStore(env: env)
+        var snapshots: [String: UsageSnapshot] = [:]
+        for p in profiles { snapshots[p.id] = store.load(profileId: p.id) }
+        return AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env, now: now)
+    }
+
+    private func route(covering cwd: String) -> Route? {
+        guard case .loaded(let routes) = routeStore.load(),
+            let path = PathNormalizer.normalize(cwd, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)
+        else { return nil }
+        return RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths).nearest(path)?.route
+    }
+
     /// A folder without an assignment uses what the user chose for such folders
     /// (`AutoPolicy.unassigned`): the normal login (the default, environment untouched), Auto, or
     /// an account. A choice that cannot be honoured (an account removed since, say) falls back to
@@ -101,7 +123,7 @@ public struct Resolver {
         let profile: Profile
         do {
             if route.profileId == Profile.autoID {
-                switch chooseAuto(folder: route.folder, preferring: preferring, record: record) {
+                switch chooseAuto(route, preferring: preferring, record: record) {
                 case .success(let p): profile = p
                 case .failure(let refusal): return .refused(refusal)
                 }
@@ -135,8 +157,9 @@ public struct Resolver {
         return .routed(profile: profile, route: route)
     }
 
-    /// Auto folders: the policy picks among the registered accounts using their latest limits.
-    private func chooseAuto(folder: String, preferring: String?, record: Bool) -> Result<Profile, Refusal> {
+    /// Auto folders: the policy picks among the registered accounts, or the ones the folder is
+    /// limited to, using their latest limits. Never an account outside that limit.
+    private func chooseAuto(_ route: Route, preferring: String?, record: Bool) -> Result<Profile, Refusal> {
         let policy: AutoPolicy
         switch AutoPolicyStore(env: env).load() {
         case .loaded(let p): policy = p
@@ -152,18 +175,29 @@ public struct Resolver {
         let store = UsageStore(env: env)
         var snapshots: [String: UsageSnapshot] = [:]
         for p in profiles { snapshots[p.id] = store.load(profileId: p.id) }
+        let limited = AutoAccounts.report(for: route, policy: policy, profiles: profiles, snapshots: snapshots, env: env)
+        var eligible = profiles
+        if let limited {
+            let usable = Set(limited.usable.map(\.id))
+            guard !usable.isEmpty else { return .failure(Refusal(code: .noChosenAccounts, message: limited.noneUsable)) }
+            eligible = profiles.filter { usable.contains($0.id) }
+        }
         let choices = AutoChoices(env: env)
         // Only a resumed conversation can move (with its history) into an organization account.
         let plans = AccountPlans(env: env)
         let organizations = preferring == nil ? [] : Set(profiles.filter { plans.isOrganization($0) }.map(\.id))
         guard
             let chosen = policy.choose(
-                profiles: profiles, snapshots: snapshots, preferring: preferring, current: choices.current(folder: folder),
+                profiles: eligible, snapshots: snapshots, preferring: preferring, current: choices.current(folder: route.folder),
                 organizations: organizations)
         else {
+            if let limited, let preferring {
+                let name = profiles.first { $0.id == preferring }.map(Delegates.ClaudeAccounts.shown) ?? preferring
+                return .failure(Refusal(code: .chatOutsideAccounts, message: limited.cannotContinue(holder: preferring, name: name)))
+            }
             return .failure(Refusal(code: .noAccounts, message: "No usable account for Auto (none logged in?). Run `spillover doctor`."))
         }
-        if record { choices.record(folder: folder, profileId: chosen.id) }
+        if record { choices.record(folder: route.folder, profileId: chosen.id) }
         return .success(chosen)
     }
 }
