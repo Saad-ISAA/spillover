@@ -122,6 +122,8 @@ public struct StateReport: Encodable, Sendable {
         /// The accounts Auto is limited to here (set on this folder or one above it); nil when Auto
         /// may use every account, or the folder is not on Auto.
         public var autoAccounts: AutoAccounts? = nil
+        /// The tool servers its chats start without; nil when nothing is chosen here or above.
+        public var leftOutServers: FolderServers.Choice? = nil
     }
 
     public struct Session: Encodable, Sendable {
@@ -288,6 +290,8 @@ public struct StateReport: Encodable, Sendable {
     public var folderModelsProblem: String? = nil
     /// What a folder can be set to run on; a `warning` is to be accepted first.
     public var folderModelChoices: [FolderModels.Option] = []
+    /// Why the tool servers folders leave out can't be read (chats then start with all of them).
+    public var folderServersProblem: String? = nil
     public let sessions: [Session]
     public let openWindows: [OpenWindow]
     public let headroom: [Headroom]
@@ -342,13 +346,15 @@ extension StateReport {
                 autoMovesAllowed: policy.organizationMoves.contains(p.id))
         }
 
-        // Folders the windows show: assigned ones, ones with a model set, recently opened ones, ones with open chats, and `also`.
+        // Folders the windows show: assigned ones, ones with a model or tool servers set, recently opened ones, ones with open chats, and `also`.
         let resolver = Resolver(env: env)
         let windows = openWindows(assessed, resolver: resolver)
         let recent = RecentWorkspaces(env: env).folders(limit: 30).map(\.path)
         var paths: [String] = []
         let models = FolderModels(env: env)
-        for p in routes.map(\.folder) + models.all().map(\.folder) + windows.map(\.folder) + recent + also where !paths.contains(p) { paths.append(p) }
+        let servers = FolderServers(env: env)
+        let leftOut = servers.choices()
+        for p in routes.map(\.folder) + models.all().map(\.folder) + leftOut.folders + windows.map(\.folder) + recent + also where !paths.contains(p) { paths.append(p) }
         let folders = paths.map { path -> Folder in
             let key = PathNormalizer.normalize(path, caseInsensitive: env.caseInsensitivePaths)?.key
             let exact = routes.first { PathNormalizer.normalize($0.folder, caseInsensitive: env.caseInsensitivePaths)?.key == key }
@@ -357,7 +363,7 @@ extension StateReport {
                 resolution: resolved(resolver.resolve(cwd: path, record: false), routes: routes),
                 assigned: exact != nil, recent: recent.contains(path),
                 openIn: editors(openIn: path, assessed), runsOn: models.report(for: path, at: now),
-                autoAccounts: resolver.autoAccounts(cwd: path, now: now))
+                autoAccounts: resolver.autoAccounts(cwd: path, now: now), leftOutServers: leftOut.choice(for: path))
         }
 
         let ranked = HeadroomAdvisor.rank(profiles: profiles, snapshots: snapshots, now: now)
@@ -399,6 +405,7 @@ extension StateReport {
             launches: LaunchLog(env: env).tail(50).reversed())
         report.folderModelsProblem = models.problem
         report.folderModelChoices = models.choices()
+        report.folderServersProblem = servers.problem
         report.mcpServer = McpServerState(installed: McpLogins(env: env).ownServer() != nil, opsBot: OpsBot(env: env).current()?.name)
         return report
     }

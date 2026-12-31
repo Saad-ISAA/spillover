@@ -101,6 +101,12 @@ let help = """
                                               A delegate tier's models: sends the folder's chats, and
                                               the folders' below it, to other model providers
       spillover folder model <folder> --reset Follow the folders above it again
+      spillover folder servers [<folder>] [--json]
+                                              The tool servers (MCP) of a folder's chats, and which are left out
+      spillover folder servers <folder> --leave-out <name,name,...> [--yes]
+                                              Start its chats, and those below it, without these
+      spillover folder servers <folder> --none | --reset
+                                              Every server here, or follow the folders above again
       spillover install [--editor <name>] [--shell] [--statusline] [--all] [--force]
       spillover uninstall                     Undo every change to editors and shells
       spillover uninstall --editor <name> | --shell | --statusline [--profile <id>]

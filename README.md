@@ -112,6 +112,24 @@ or space runs in.
 - Chats already open keep their model until they restart. A chat that ran on a tier and is resumed after the setting is gone goes back to your usual Claude model; one that ran on a pinned Claude model stays on it until you use `/model`. A conversation picked from `claude --resume` without an id keeps the model it had; use `/model` if that one is not available.
 - The setting is in `~/.spillover/folder-models.json` (owner-only). If that file can't be read or trusted, every folder runs Claude as usual, and Health says so.
 
+#### A folder's tool servers
+
+Claude Code starts every tool server (MCP) you set up again for each chat, and each one that runs on
+your computer takes memory, also in chats that never use it. A folder can leave out the ones its
+chats don't need. Tick them in *Leave out tool servers…* in the folder's account menu, or:
+
+```bash
+spillover folder servers ~/Code/site                          # the servers here, and which are left out
+spillover folder servers ~/Code/site --leave-out maps,charts  # start chats without these two
+spillover folder servers ~/Code/site --none                   # every server here, whatever the folders above say
+spillover folder servers ~/Code/site --reset                  # follow the folders above again
+```
+
+- Nothing is left out until you choose it. The nearest folder with a choice counts, for new, resumed and moved chats. Open chats keep their servers until they restart.
+- Your tool servers stay set up. Hooks keep working, but one that uses a left-out server's tools won't find them: Spillover warns when a hook names the server or its plugin has hooks.
+- It adds the names to the `deniedMcpServers` of the settings the chat starts with, and keeps every setting already passed there. It needs Claude Code 2.1.195 or newer. When it can't be done safely, the chat starts with every server and Health says why.
+- The setting is in `~/.spillover/folder-servers.json` (owner-only, names only).
+
 ### Auto, caps and resuming
 
 - **Auto** starts each chat on the account with the most room and moves open chats on at a threshold (90% by default).

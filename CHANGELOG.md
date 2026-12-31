@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A folder's chats can start without tool servers (MCP) you choose. A server that runs on this
+  computer is started once for every chat, also when the chat never uses it, and takes memory each
+  time. Choose *Leave out tool servers…* in the folder's account menu and tick them, or run
+  `spillover folder servers <folder> --leave-out <name,name,...>`. Folders below follow it until they
+  get their own choice, and new, resumed and moved chats all follow it. Open chats keep their servers
+  until they restart. It is off everywhere until you choose something; your tool servers stay set up,
+  and hooks keep working. A server that hooks use says so first. It needs Claude Code
+  2.1.195 or newer. When it can't be applied, the chat starts with every server and Health says why.
+
 ## 0.1.34 (2026-12-31)
 
 - Spillover uses far less processor time and memory on a computer with many chats. The desktop app

@@ -8,11 +8,15 @@ extension Commands {
                spillover folder model <folder> --tier quick|standard|heavy [--accounts own|any|off] [--yes]
                spillover folder model <folder> --accounts own|any|off
                spillover folder model <folder> --reset
+               spillover folder servers [<folder>] [--json]
+               spillover folder servers <folder> --leave-out <name,name,...> [--yes]
+               spillover folder servers <folder> --none | --reset
         """
 
     /// `spillover folder model …`: what the Claude chats in a folder (and below) run on. A tier
     /// sends them to other providers, so it is asked about first (`--yes` answers).
     func folder(_ args: Args) throws {
+        if args.positional(1) == "servers" { return try folderServers(args) }
         guard args.positional(1) == "model", args.positional(4) == nil else { throw CLIError.usage(Self.folderUsage) }
         let store = FolderModels(env: env)
         let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
@@ -52,6 +56,52 @@ extension Commands {
             if shown == .any { Out.line(FolderModels.anyAccountNote) }
         }
         if changes > 0 || accounts != nil { Out.line("New chats in this folder and the folders below it follow this. " + FolderModels.runningChats) }
+    }
+
+    private struct ServersAnswer: Encodable {
+        let folder: String
+        /// What applies now, and where it is set; nil when nothing is left out here or above.
+        let choice: FolderServers.Choice?
+        let servers: [ToolServers.Server]
+        let problem: String?
+    }
+
+    /// `spillover folder servers …`: the tool servers (MCP) a folder's chats start without. Names
+    /// only: a server's settings can hold keys and are never shown.
+    private func folderServers(_ args: Args) throws {
+        let store = FolderServers(env: env)
+        let folder = absolute(args.positional(2) ?? FileManager.default.currentDirectoryPath)
+        let changes = [args.option("leave-out") != nil, args.flag("none"), args.flag("reset")].filter { $0 }.count
+        guard args.positional(3) == nil, changes <= 1, changes == 0 || args.positional(2) != nil, !args.flag("leave-out") else {
+            throw CLIError.usage(Self.folderUsage)
+        }
+        if args.flag("reset") {
+            try store.reset(folder: folder)
+        } else if args.flag("none") {
+            try store.set(folder: folder, leaveOut: [])
+        } else if let list = args.option("leave-out") {
+            let names = list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard !names.isEmpty else { throw CLIError.usage(Self.folderUsage) }
+            let before = store.choice(for: folder)?.leaveOut ?? []
+            let known = ToolServers(env: env).list(for: folder, chosen: before)
+            if let unknown = names.first(where: { n in !known.contains { $0.name == n } }) {
+                throw CLIError.failed("No tool server named '\(unknown)' for this folder. See them with: spillover folder servers \"\(folder)\"")
+            }
+            let warnings = known.filter { names.contains($0.name) && !before.contains($0.name) }.compactMap { s in s.warning.map { "\(s.name): \($0)" } }
+            if !warnings.isEmpty { try accept(warnings.joined(separator: "\n"), args) }
+            try store.set(folder: folder, leaveOut: names)
+        }
+        let choice = store.choice(for: folder)
+        let servers = ToolServers(env: env).list(for: folder, chosen: choice?.leaveOut ?? [])
+        if args.flag("json") { return try Out.json(ServersAnswer(folder: folder, choice: choice, servers: servers, problem: store.problem)) }
+        if let problem = store.problem { Out.line("The saved choices can't be used (\(problem)), so chats start with every tool server.") }
+        let out = Set(choice?.leaveOut ?? [])
+        if servers.isEmpty { Out.line("No tool servers are set up for this folder.") }
+        Out.table(servers.map { s in
+            [out.contains(s.name) ? "left out" : "on", s.name, s.from ?? "not set up here now", s.process || s.from == nil ? "" : "remote, uses no memory here"]
+        })
+        if let choice { Out.line("\(out.isEmpty ? "Every tool server is on" : "Left out: \(out.sorted().joined(separator: ", "))") (set on \(choice.setOn)).") }
+        if changes > 0 { Out.line(FolderServers.about + " " + FolderServers.runningChats) }
     }
 
     /// Throws unless the person goes ahead.

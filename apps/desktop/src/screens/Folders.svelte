@@ -78,6 +78,10 @@
       <Notice icon="refused" tone="negative" text="The folders' models cannot be read: {app.state.folderModelsProblem}. Every folder runs Claude as usual until folder-models.json is fixed or removed." />
     {/if}
 
+    {#if app.state?.folderServersProblem}
+      <Notice icon="warning" tone="warning" text="The tool servers folders leave out can't be read: {app.state.folderServersProblem}. Chats start with every tool server until folder-servers.json is fixed or removed." />
+    {/if}
+
     <div class="col" style="gap:8px">
       <SectionHeader title="Assigned" large>
         {#snippet trailing()}<span class="t-meta c-faint">{fmt.plural(assigned.length, "folder")}</span>{/snippet}

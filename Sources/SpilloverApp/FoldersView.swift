@@ -76,6 +76,11 @@ struct FoldersView: View {
                    text: "The folders' models cannot be read: \(problem). Every folder runs Claude as usual until folder-models.json is fixed or removed.")
         }
 
+        if let problem = model.folderServersProblem {
+            Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
+                   text: "The tool servers folders leave out can't be read: \(problem). Chats start with every tool server until folder-servers.json is fixed or removed.")
+        }
+
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: "Assigned", font: TypeScale.section) {
                 Text(Fmt.plural(model.ownFolders.count, "folder")).font(TypeScale.meta).foregroundStyle(Ink.faint)

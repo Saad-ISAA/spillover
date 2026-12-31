@@ -253,6 +253,17 @@ public struct LaunchPlanner {
             }
             if let model { extraArgs.append("--model=\(model)") }
         }
+        // The tool servers the folder leaves out. The ops bot has its own settings and no other server.
+        if !bypass, !opsBot, Self.isChat(claudeArgs, mode: request.mode),
+            let names = FolderServers(env: env).choice(for: request.cwd)?.leaveOut, !names.isEmpty
+        {
+            switch LeftOutServers.argument(leavingOut: names, args: claudeArgs, cwd: request.cwd, executable: executable, env: env) {
+            case .success(let argument):
+                extraArgs.append(argument)
+                outcome += LeftOutServers.startedWithout
+            case .failure(let failure): outcome += LeftOutServers.startedWithAll + failure.obstacle.rawValue
+            }
+        }
         log.append(mode: request.mode, cwd: request.cwd, profile: profileID, outcome: outcome)
         return .exec(
             LaunchPlan(

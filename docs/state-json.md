@@ -44,6 +44,7 @@ Top level:
 | `routesProblem` | Present only if the folder assignments cannot be read. Claude refuses to start in every folder until it is fixed, so the UI shows it prominently. |
 | `folders` | Folders with an account or a model set, folders with an open Claude chat, and recently opened editor folders (up to 30). |
 | `folderModelsProblem` | Present only if the folders' models cannot be read. Every folder then runs Claude as usual. |
+| `folderServersProblem` | Present only if the choices of tool servers to leave out cannot be read. Every chat then starts with all of them. |
 | `folderModelChoices` | What a folder's model can be set to: `id`, `title` and, for a tier, the `warning` to accept first. Tiers are listed only when delegate models are set up. |
 | `sessions` | Claude processes running now. |
 | `openWindows` | Sessions grouped by editor folder: `folder` and the `pids` of the chats in it. |
@@ -114,6 +115,7 @@ a window that runs out (the earlier, the higher).
 | `openIn` | Editors with this folder open now (`code`, `cursor`, ...). |
 | `runsOn` | What a chat started here runs on: `setting` (`usual`, `haiku`, `sonnet`, `opus`, `tier:quick`, `tier:standard`, `tier:heavy`), `setOn` (the folder it is set on, absent when nothing is set), `viaMainRepository`, `model` (what a chat started now gets, absent when Claude picks it), `gateway`, `fallback` (a tier's Claude model) and `summary`, all of it in one line. `opsBot` marks the ops bot's folder, which the apps offer no tier. |
 | `autoAccounts` | The accounts Auto is limited to here; missing when Auto may use every account. `folder` (the assigned folder the choice is set on), `accounts` (each `id`, `name`, `problem` when Auto ignores it: `removed`, `signedOut`, `folderMissing` or `notInOrder`, `organization`, `receivesMoves`: whether Auto may move chats into it, and `full`), `allFull`, `roomAt` (when the first has room, while all are full) and `notes` (sentences to show). |
+| `leftOutServers` | The tool servers (MCP) chats started here leave out: `leaveOut` (names), `setOn` (the folder it is set on) and `own` (set on this folder itself). `leaveOut` is empty when this folder keeps every server below one that leaves some out. Missing without a choice here or above. |
 
 A resolution has `kind`: `unrouted` (the Default account, untouched), `routed` (with
 `profileId`, `via` = the assigned folder that matched, `auto` when the account was chosen by
@@ -239,6 +241,8 @@ made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `genera
 | Set a folder's model | `spillover folder model <folder> usual\|haiku\|sonnet\|opus` |
 | Send a folder's chats to a delegate tier, after the person accepted the `warning` | `spillover folder model <folder> --tier quick\|standard\|heavy --yes` |
 | Follow the folders above again | `spillover folder model <folder> --reset` |
+| The tool servers of a folder, by name, and which are left out | `spillover folder servers <folder> --json`: `folder`, `choice` (as `leftOutServers`), `servers` (each `name`, `from`, `process`: whether it runs on this computer, and a `warning` to accept first), `problem` |
+| Leave out tool servers | `spillover folder servers <folder> --leave-out <names> --yes`; `--none` for every server, `--reset` to follow the folders above |
 | Folders without an assignment | `spillover policy unassigned default`, `auto` or an account id |
 | Auto threshold, order | `spillover policy threshold <50-100>`, `spillover policy order <id,id,...>` |
 | Moving and resuming chats | `spillover policy move-chats on/off`, `spillover policy resume-chats on/off`, `spillover policy herdr on/off`, `spillover policy org-moves <profile-id> on/off` (Auto may move chats into that organization account) |
