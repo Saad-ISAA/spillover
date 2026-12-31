@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.34 (2026-12-31)
 
 - Spillover uses far less processor time and memory on a computer with many chats. The desktop app
   asked for everything twice every 30 seconds, once for each of its two windows, also while both were
