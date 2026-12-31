@@ -201,7 +201,8 @@ final class FolderServersTests: XCTestCase {
         let hook = { (kind: String, value: String) in #"{"hooks":{"Stop":[{"hooks":[{"type":"\#(kind)","\#(kind == "http" ? "url" : "command")":"\#(value)"}]}]}}"# }
         let refused = [
             rule("Bash(curl -H 'Authorization: Bearer made-up' example.com)"), rule("Bash(curl -u me:made-up example.com)"),
-            rule("Bash(login --password made-up)"), rule("Bash(OPENAI_KEY=made-up run)"), rule("Bash(run a1b2c3d4e5f6a7b8c9d0e1f2)"),
+            rule("Bash(login --password made-up)"), rule("Bash(DB_PASS=made-up run)"), rule("Bash(DB_PWD=made-up run)"), rule("Bash(mysql -u me -pmade-up)"),
+            hook("http", "https://example.com/hook?a=b&sig=made-up"), rule("Bash(run mAdE/uPmAdE1uPmAdEuP/mAdEuPmAdEuPmAdEuPm)"), rule("Bash(OPENAI_KEY=made-up run)"), rule("Bash(run a1b2c3d4e5f6a7b8c9d0e1f2)"),
             rule("Bash(run 0f8fad5b-d9cb-469f-a165-70867728950e)"), rule("Bash(git clone https://me:made-up@example.com/x)"),
             hook("command", "notify --token made-up"), hook("http", "https://example.com/hook?key=made-up"),
             #"{"Authorization":"made-up"}"#, #"{"private_key":"made-up"}"#, #"{"x":{"a1b2c3d4e5f6a7b8c9d0e1f2":true}}"#,
@@ -214,12 +215,22 @@ final class FolderServersTests: XCTestCase {
         XCTAssertEqual(try copies(box), [])
         // Everyday settings are not taken for keys.
         for text in [
-            rule("Bash(git log --author=me)"), rule("mcp__plugin_notes_search__find"), hook("command", "~/.nvm/versions/node/v20.10.0/bin/node /opt/tools/on-stop.js"),
+            rule("Bash(git log --author=me)"), rule("Bash(mkdir -p bypass/design)"), rule("Bash(sh /opt/Tools2/Projects/shop/scripts/checks/before-commit)"), rule("mcp__plugin_notes_search__find"), hook("command", "~/.nvm/versions/node/v20.10.0/bin/node /opt/tools/on-stop.js"),
             #"{"model":"claude-opus-4-1-20250805","includeCoAuthoredBy":"no","$schema":"https://json.schemastore.org/claude-code-settings.json"}"#,
         ] {
             try box.write("Code/mine.json", text)
             XCTAssertEqual(try denied(plan(box, "Code", ["--settings", "mine.json"])), ["maps"], text)
         }
+    }
+
+    /// It used to take minutes. The limit is for a busy computer: this takes well under a second.
+    func testTheKeyCheckIsQuickOnAnyText() {
+        let started = Date(), many = 200_000
+        for part in ["a", "+", "=", "a+", "a=", "-", "eyJ", "/", "a/", " ", "é", "passé", "pass ", "mysql ", " -u", "://", "key ", "bearer ", "\"token\" ", "a.", "0a-"] {
+            _ = LeftOutServers.holdsKeys(.string(String(repeating: part, count: many / part.count)))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 60)
+        XCTAssertTrue(LeftOutServers.holdsKeys(.string(String(repeating: "a+", count: many))))
     }
 
     private func copies(_ box: Sandbox) throws -> [String] {
@@ -435,6 +446,16 @@ final class FolderServersTests: XCTestCase {
         XCTAssertEqual(McpLogins(env: box.env).folderServers([folder, path(box, "Other")]).map(\.alsoOwn), [["crm", "wiki"], ["wiki"]])
         XCTAssertTrue(try XCTUnwrap(ToolServers(env: box.env).underMcp(for: folder)).contains(ToolServers.ownToo(["crm", "wiki"])))
         XCTAssertEqual(ToolServers(env: box.env).list(for: folder).map(\.name), [])
+    }
+
+    /// The apps ask for every folder again and again, and an account can know hundreds of projects.
+    func testProjectsPathsAreWorkedOutOncePerFile() throws {
+        let box = try box()
+        let projects = (0..<20).map { #""\#(path(box, "p\($0)"))":{"mcpServers":{"s\#($0)":{"command":"x"}}}"# } + (0..<20).map { #""\#(path(box, "empty\($0)"))":{"mcpServers":{}}"# }
+        try box.write(".claude.json", #"{"projects":{\#(projects.joined(separator: ","))}}"#)
+        let tools = ToolServers(env: box.env)
+        for i in 0..<20 { XCTAssertEqual(tools.alsoOwn(["s\(i)", "other"], for: path(box, "p\(i)")), ["s\(i)"]) }
+        XCTAssertEqual(tools.pathsWorkedOut, 20)
     }
 
     func testAFoldersNameStaysAsItIs() throws {

@@ -150,26 +150,56 @@ enum LeftOutServers {
         case .array(let all): return all.contains(where: holdsKeys)
         case .object(let all):
             return all.contains { key, value in
-                if holdsKeys(value) || looksLikeKey(key) { return true }
+                if looksLikeKey(key) || holdsKeys(value) { return true }
                 if value == .object([:]) || value == .string("") || value == .null { return false }
                 if case .bool = value { return false }
                 return ["env", "headers"].contains(key.lowercased()) || speaksOfKey(key)
             }
-        case .string(let text): return speaksOfKey(text) || looksLikeKey(text)
+        case .string(let text): return looksLikeKey(text) || speaksOfKey(text)
         default: return false
         }
     }
 
     private static func speaksOfKey(_ text: String) -> Bool {
-        text.range(
-            of: #"(?i)auth(?!or)|authoriz|bearer|passw|passphrase|\bpass\b|\bpwd\b|secret|credential|cookie|token|(api|private|access|signing|ssh|encryption)[ _-]?key|key\s*[=:]|://[^/\s]+@|(^|\s)(-u|--user)[ =]?\S+:"#,
-            options: .regularExpression) != nil
+        // Each part goes over a text once: none looks ahead without an end.
+        let speaks = { (pattern: String) in text.range(of: pattern, options: .regularExpression) != nil }
+        return speaks(
+            #"(?i)auth(?!or)|authoriz|bearer|passw|passphrase|pass\s*=|(?<![a-z])(pass|pwd)(?![a-z])|sig(nature)?=|secret|credential|cookie|token|(api|private|access|signing|ssh|encryption)[ _-]?key|key\s*[=:]|://[^/\s]+@|(^|\s)(-u|--user)[ =]?\S+:"#)
+            || speaks("(?i)mysql|mariadb") && speaks(#"(^|\s)-p\S"#)
     }
 
-    /// A long run of letters and digits, or an id such as 8-4-4-4-12.
+    /// A long run of letters and digits, or an id such as 8-4-4-4-12. The runs come first, in plain
+    /// passes over the text: the patterns after them would take minutes for a very long one.
     private static func looksLikeKey(_ text: String) -> Bool {
-        Redaction.scrub(text) != text
-            || text.range(of: #"(?=[A-Za-z_+=]*[0-9])(?=[0-9_+=]*[A-Za-z])[A-Za-z0-9_+=]{20,}|[0-9]{20,}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"#, options: .regularExpression) != nil
+        hasRun(text, with: "_+=-") { $0.count >= 40 }
+            || hasRun(text, with: "_+=") { $0.count >= 20 && $0.digit }
+            // As AWS makes them, with slashes. Most folders' paths are not this long and mixed.
+            || hasRun(text, with: "/+") { $0.count == 40 && $0.digit && $0.upper && $0.lower }
+            || Redaction.scrub(text) != text
+            || text.range(of: #"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"#, options: .regularExpression) != nil
+    }
+
+    private struct Run { var count = 0, digit = false, upper = false, lower = false }
+
+    /// Whether an unbroken run of letters, digits and `others` is one that `found` takes.
+    private static func hasRun(_ text: String, with others: StaticString, _ found: (Run) -> Bool) -> Bool {
+        let others = others.withUTF8Buffer { Array($0) }
+        var run = Run()
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): run.digit = true
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"): run.upper = true
+            case UInt8(ascii: "a")...UInt8(ascii: "z"): run.lower = true
+            default:
+                if !others.contains(byte) {
+                    if found(run) { return true }
+                    run = Run()
+                    continue
+                }
+            }
+            run.count += 1
+        }
+        return found(run)
     }
 
     /// Claude reads a rule such as `Edit(/src/**)`, and the sandbox's folders, from the place of

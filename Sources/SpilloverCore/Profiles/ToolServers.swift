@@ -16,8 +16,14 @@ public struct ToolServers {
 
     private let env: SBEnvironment
     /// Files read once for several folders.
-    private final class Files { var states: [String: StateFile?] = [:] }
+    private final class Files {
+        var states: [String: StateFile?] = [:]
+        var projects: [String: [(place: String, key: String, servers: Names)]] = [:]
+        var pathsWorkedOut = 0
+    }
     private let files = Files()
+    /// How many projects' paths were worked out, for the tests.
+    var pathsWorkedOut: Int { files.pathsWorkedOut }
 
     public init(env: SBEnvironment) { self.env = env }
 
@@ -74,16 +80,14 @@ public struct ToolServers {
             let hooks = withPlugins ? Self.hooksText(settings) : ""
             let warn = { (name: String) in Self.names(name, in: hooks) ? "A hook in your settings points Claude to this server's tools." : nil }
 
-            let state = self.state(AccountUsageFetcher(env: env).stateFile(for: profile))
-            add(state?.mcpServers, "your setup", warn)
+            let file = AccountUsageFetcher(env: env).stateFile(for: profile)
+            add(state(file)?.mcpServers, "your setup", warn)
             if let shared = sharing.sharedMcpConfig(for: profile) {
                 add(self.state(shared)?.mcpServers, "your setup", warn)
             }
-            for (place, project) in state?.projects ?? [:] {
-                guard let servers = project.mcpServers, let path, let there = PathNormalizer.normalize(place, caseInsensitive: env.caseInsensitivePaths),
-                    Self.covers(there.key, path.key) || Self.covers(path.key, there.key)
-                else { continue }
-                add(servers, "set for \(there.key == path.key ? "this folder" : URL(fileURLWithPath: place).lastPathComponent)", warn)
+            for (place, key, servers) in projects(file) {
+                guard let path, Self.covers(key, path.key) || Self.covers(path.key, key) else { continue }
+                add(servers, "set for \(key == path.key ? "this folder" : URL(fileURLWithPath: place).lastPathComponent)", warn)
             }
             for plugin in withPlugins ? plugins(own, settings: settings, folder: path?.display) : [] {
                 add(plugin.servers, "the \(plugin.name) plugin") { plugin.warning($0) }
@@ -102,6 +106,19 @@ public struct ToolServers {
         let read: StateFile? = Self.read(file)
         files.states[file.path] = .some(read)
         return read
+    }
+
+    /// An account's projects that have servers of their own. Their paths are worked out once: that
+    /// asks the disk, and there can be hundreds.
+    private func projects(_ file: URL) -> [(place: String, key: String, servers: Names)] {
+        if let known = files.projects[file.path] { return known }
+        let all = (state(file)?.projects ?? [:]).compactMap { place, project -> (place: String, key: String, servers: Names)? in
+            guard let servers = project.mcpServers, !servers.process.isEmpty else { return nil }
+            files.pathsWorkedOut += 1
+            return PathNormalizer.normalize(place, caseInsensitive: env.caseInsensitivePaths).map { (place, $0.key, servers) }
+        }
+        files.projects[file.path] = all
+        return all
     }
 
     // MARK: Files, names only
