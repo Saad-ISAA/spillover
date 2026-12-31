@@ -224,11 +224,43 @@ usage/                captured limits and the statusline chain
 limit-resumes.json    chats stopped by a limit: room since, resumed or why not (one week)
 awake.json            when to keep the Mac awake (off unless turned on)
 cap-pauses.json       chats paused at an account cap, until they are resumed (one week)
+cache/quiet-chats     which transcripts, as they are now, do not end on a limit (hashes and stamps)
+cache/usage-*.index   token counters per message, with models and working directories
 tmp/                  short-lived Terminal scripts for login
 delegate/claude-accounts.json   which Claude accounts delegated runs may use, and their caps
 delegate/claude-runs.jsonl      one line per delegated run on a Claude account (no task text)
 ```
 
+
+## Work that repeats
+
+Front ends ask for the state every 30 seconds for as long as they run, on computers with thousands
+of recent chats. What keeps that cheap, and how old an answer can be:
+
+| Question | What is kept | How old it can be |
+| --- | --- | --- |
+| Which chats stopped at a limit (`LimitStops`) | `QuietChats`: transcripts that did not end on a limit, by a hash of the path and the file's stamp (device, inode, size, modification and change time). Stopped chats are never kept, and a transcript that could not be read is not taken for quiet. | Not older: every transcript is looked at on every scan, and one written to is read. |
+| Which account a folder uses (`RouteStore`) | The parsed routes, in memory, for the files' stamps. Whether the files can be trusted is checked every time. | Not older for any change to the files; a second when a symlink inside a route's path changes. |
+| Tokens used (`LocalUsageScanner`) | `UsageIndex`: the counters of every message read so far, and how far each transcript was read. | Not older: what was added since is read first. |
+
+The cache files are only hints. They are written whole and moved into place, so several processes can
+use them at once; one that is damaged, or that others can write, is ignored and made again. They hold
+no message text, no names of chats and no ids.
+
+The desktop app has two windows but one asker. The main window runs the 30-second round even while it
+is hidden, because moving and resuming chats and the login warnings depend on it; the panel runs
+nothing while it is closed, gets the main window's last answer when it opens and a new one right
+after. A question is never started while the same one is running, and a change is always followed by
+a question that started after it. Token totals are counted when the main window is open, at most ten
+minutes old. The main window tells an open panel what it knows every round; a panel that hears nothing
+for 75 seconds asks for itself. Which of two states is newer goes by when it was asked for, not by the
+time of day.
+
+The repeated questions have a time limit (`limits.ts`), several times what a slow one needs. One that
+is over it is ended and reaped (`run.rs`), the next round asks again, and both windows say so in one
+line until it works. They only read, or save in one step, so nothing is left half done. One that can't
+be ended is not started a second time. Commands that change something or that someone waits for have no
+limit; `chats resume` is left to finish while the other due chats go on after five minutes.
 
 ## Moving a chat to another account
 

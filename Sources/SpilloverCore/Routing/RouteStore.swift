@@ -42,6 +42,38 @@ public final class RouteStore {
 
     private let env: SBEnvironment
     private var paths: SBPaths { env.paths }
+    private let lastRead = LastRead()
+
+    /// The routes as last read, and the files they were read from. Listing folders and chats asks
+    /// for the routes hundreds of times in a row; reading them resolves every route's folder.
+    private final class LastRead: @unchecked Sendable {
+        struct Read {
+            let files: [FileStamp?]
+            let at: TimeInterval
+            let routes: [Route]
+            let table: RouteTable
+        }
+        private let lock = NSLock()
+        private var value: Read?
+
+        func current(_ files: [FileStamp?], maxAge: TimeInterval) -> Read? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let v = value, v.files == files else { return nil }
+            let age = ProcessInfo.processInfo.systemUptime - v.at
+            return age >= 0 && age < maxAge ? v : nil
+        }
+
+        func keep(_ read: Read?) {
+            lock.lock()
+            value = read
+            lock.unlock()
+        }
+    }
+
+    /// A changed file is read again at once. This only bounds how long a symlink changed inside a
+    /// route's folder path can go unnoticed by a store that is kept.
+    private static let maxAge: TimeInterval = 1
 
     public init(env: SBEnvironment) {
         self.env = env
@@ -50,16 +82,34 @@ public final class RouteStore {
     // MARK: Read
 
     /// Load with integrity checks. The launcher uses this directly so it can fail closed.
-    public func load() -> RouteLoad {
+    public func load() -> RouteLoad { read().load }
+
+    /// The same, with the table that matches folders to the routes (nil unless they loaded).
+    func read() -> (load: RouteLoad, table: RouteTable?) {
         let url = paths.routesFile
         // The folder is checked first: if others could write it, they could also delete
         // routes.json to turn routed folders into unrouted ones.
         if let problem = SafeFS.trustProblem(paths.root, name: "the Spillover folder") {
-            return .insecure(problem)
+            return (.insecure(problem), nil)
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
-        if let problem = SafeFS.trustProblem(url, name: "routes.json") { return .insecure(problem) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return (.missing, nil) }
+        if let problem = SafeFS.trustProblem(url, name: "routes.json") { return (.insecure(problem), nil) }
 
+        // Looked at before reading: a write in between shows as another stamp next time.
+        let files = [FileStamp(path: url.path), FileStamp(path: paths.chosenAccountsFile.path)]
+        if let kept = lastRead.current(files, maxAge: Self.maxAge) { return (.loaded(kept.routes), kept.table) }
+        let at = ProcessInfo.processInfo.systemUptime
+        let load = readFiles(url)
+        guard case .loaded(let routes) = load else {
+            lastRead.keep(nil)
+            return (load, nil)
+        }
+        let table = RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
+        lastRead.keep(.init(files: files, at: at, routes: routes, table: table))
+        return (load, table)
+    }
+
+    private func readFiles(_ url: URL) -> RouteLoad {
         let data: Data
         do { data = try Data(contentsOf: url) } catch { return .corrupt(error.localizedDescription) }
         let decoder = JSONDecoder()

@@ -49,8 +49,10 @@ public enum ConversationID {
 
     /// Ids name files, so only plain UUID-like strings are accepted (no separators, no dots).
     public static func valid(_ id: String) -> String? {
-        guard (8...64).contains(id.count),
-            id.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "0123456789abcdefABCDEF-").contains($0) })
+        // Asked for every transcript on every scan, so plain bytes: 0-9, A-F, a-f and "-".
+        let bytes = id.utf8
+        guard (8...64).contains(bytes.count),
+            bytes.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D })
         else { return nil }
         return id
     }

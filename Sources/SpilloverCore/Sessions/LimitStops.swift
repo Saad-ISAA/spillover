@@ -38,48 +38,55 @@ public struct LimitStops {
     }
 
     private let env: SBEnvironment
+    private let readTail: (URL) -> Data?
 
     public init(env: SBEnvironment) {
+        self.init(env: env) { Self.readTail(of: $0, bytes: 64 * 1024) }
+    }
+
+    /// `readTail`: the end of a transcript, nil when it can't be read (tests count what is read).
+    init(env: SBEnvironment, readTail: @escaping (URL) -> Data?) {
         self.env = env
+        self.readTail = readTail
     }
 
     /// Main chats, changed within `within` (a weekly limit can take days to reset), whose newest
     /// copy across accounts ends on a usage limit.
     public func scan(profiles: [Profile], now: Date = Date(), within: TimeInterval = 8 * 86400) -> [LimitStop] {
-        var newest: [String: (profile: Profile, file: URL, modified: Date)] = [:]
-        let fm = FileManager.default
+        var newest: [String: (profile: Profile, file: TranscriptFiles.Found)] = [:]
         for profile in profiles {
             let projects = URL(fileURLWithPath: profile.configDir ?? env.paths.defaultClaudeDir.path, isDirectory: true)
                 .appendingPathComponent("projects", isDirectory: true)
-            guard let dirs = try? fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil) else { continue }
-            for dir in dirs {
-                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                for file in files where file.pathExtension == "jsonl" {
-                    let id = file.deletingPathExtension().lastPathComponent
-                    guard ConversationID.valid(id) != nil,
-                        let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                        now.timeIntervalSince(modified) <= within
-                    else { continue }
-                    if let seen = newest[id], seen.modified >= modified { continue }
-                    newest[id] = (profile, file, modified)
-                }
+            for file in TranscriptFiles.main(in: projects.path) {
+                guard now.timeIntervalSince(file.stamp.modifiedDate) <= within, ConversationID.valid(file.name) != nil else { continue }
+                if let seen = newest[file.name], seen.file.stamp.modified >= file.stamp.modified { continue }
+                newest[file.name] = (profile, file)
             }
         }
+        var quiet = QuietChats(env: env)
         let marker = Data("\"rate_limit\"".utf8)
         var entrypoints = Self.resumable(herdr: AutoPolicyStore(env: env).current().herdr)
         if Orca(env: env).isOn { entrypoints.insert(Self.orcaEntrypoint) }
-        return newest.compactMap { id, copy in
+        var stops: [LimitStop] = []
+        for (id, copy) in newest {
+            // Most transcripts were read before and have not changed since.
+            if quiet.isQuiet(copy.file) { continue }
+            let url = URL(fileURLWithPath: copy.file.path)
             // Cheap check first: most transcripts never mention a limit near their end.
-            let tail = Self.tail(of: copy.file, bytes: 64 * 1024)
-            guard tail.range(of: marker) != nil, let stop = Self.stop(tail: tail), let cwd = stop.cwd,
-                let entrypoint = stop.entrypoint, entrypoints.contains(entrypoint)
-            else { return nil }
-            let title = Self.title(transcript: copy.file)
-            return LimitStop(
+            // One that can't be read now is not remembered as quiet: it may be a stopped chat.
+            guard let tail = readTail(url) else { continue }
+            guard tail.range(of: marker) != nil, let stop = Self.stop(tail: tail) else {
+                quiet.remember(copy.file)
+                continue
+            }
+            guard let cwd = stop.cwd, let entrypoint = stop.entrypoint, entrypoints.contains(entrypoint) else { continue }
+            let title = Self.title(transcript: url)
+            stops.append(LimitStop(
                 conversationId: id, cwd: cwd, title: title, stoppedAt: stop.at, profileId: copy.profile.id,
-                transcript: copy.file, entrypoint: entrypoint)
+                transcript: url, entrypoint: entrypoint))
         }
-        .sorted { $0.stoppedAt < $1.stoppedAt }
+        quiet.save()
+        return stops.sorted { $0.stoppedAt < $1.stoppedAt }
     }
 
     /// True when someone wrote to the chat after `since` (a prompt, not a background notice).
@@ -206,15 +213,22 @@ public struct LimitStops {
         return t
     }
 
-    static func tail(of file: URL, bytes: UInt64) -> Data {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return Data() }
+    static func tail(of file: URL, bytes: UInt64) -> Data { readTail(of: file, bytes: bytes) ?? Data() }
+
+    /// The whole lines in the last `bytes` of a file; nil when it can't be read.
+    static func readTail(of file: URL, bytes: UInt64) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        try? handle.seek(toOffset: size > bytes ? size - bytes : 0)
-        var data = (try? handle.readToEnd()) ?? Data()
-        // Drop the partial first line of a cut-off tail.
-        if size > bytes, let nl = data.firstIndex(of: 0x0A) { data = data.subdata(in: (nl + 1)..<data.endIndex) }
-        return data
+        guard let size = try? handle.seekToEnd() else { return nil }
+        do {
+            try handle.seek(toOffset: size > bytes ? size - bytes : 0)
+            var data = try handle.readToEnd() ?? Data()
+            // Drop the partial first line of a cut-off tail.
+            if size > bytes, let nl = data.firstIndex(of: 0x0A) { data = data.subdata(in: (nl + 1)..<data.endIndex) }
+            return data
+        } catch {
+            return nil
+        }
     }
 
     private static func isTaskNotice(_ obj: [String: Any]) -> Bool {

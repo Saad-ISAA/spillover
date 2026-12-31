@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Spillover uses far less processor time and memory on a computer with many chats. The desktop app
+  asked for everything twice every 30 seconds, once for each of its two windows, also while both were
+  closed. Now one window asks, never starts a question while the same one is still running, and hands
+  the answer to the panel when it opens. Token totals are counted only while the window is open.
+  Moving and resuming chats, limits and warnings are looked at as often as before.
+- `state` and `chats check` no longer read the end of every recent chat each time: they remember which
+  chats, as they are now, had not stopped at a limit, and read those written to since. On Linux they
+  also no longer look up the owner of every file by name. Folder assignments are read once for a list
+  of folders instead of once per folder; a change to them still counts at once. This makes `status`
+  and `route list` faster too.
+- `usage` keeps what it read in a compact file that it no longer has to decode as a whole, and reads
+  long chats piece by piece. The earlier file is taken over by the first run after the update. A chat
+  whose file got shorter and then longer again is counted right.
+- The desktop app stops a question it repeats that never answers (after 5 minutes; logins 10, token
+  totals 45), says so in one line, and asks again. Before, one that hung ended automatic moves and
+  resumes without a word. Commands that change something are never cut off; a chat that takes long to
+  resume no longer holds up the others.
+- The panel asks for itself when the main window is not heard any more, shows at once which chats can
+  continue, and keeps updating after the computer's clock was set back.
+
 ## 0.1.33 (2026-12-30)
 
 - A folder on Auto can be limited to the accounts you choose, for example the two accounts of one

@@ -31,6 +31,11 @@ public struct RouteTable: Sendable {
         let route: Route
     }
 
+    /// Tells one built table from another (tests check that a kept one is used).
+    private let made = UUID()
+
+    func isSame(as other: RouteTable) -> Bool { made == other.made }
+
     private let entries: [Entry]
     private let caseInsensitive: Bool
 

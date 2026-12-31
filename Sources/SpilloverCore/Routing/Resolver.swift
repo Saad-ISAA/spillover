@@ -53,8 +53,9 @@ public struct Resolver {
     public func explain(cwd: String, preferring: String? = nil, record: Bool = true)
         -> (resolution: Resolution, viaMainRepository: Bool)
     {
-        let routes: [Route]
-        switch routeStore.load() {
+        let table: RouteTable
+        let read = routeStore.read()
+        switch read.load {
         case .missing:
             return (unassigned(cwd, preferring: preferring, record: record), false)
         case .corrupt(let why):
@@ -71,10 +72,10 @@ public struct Resolver {
                         code: .routesInsecure,
                         message: "Refusing to trust routes: \(why). Run `spillover doctor`.")), false
             )
-        case .loaded(let loaded):
-            routes = loaded
+        case .loaded(let routes):
+            if routes.isEmpty { return (unassigned(cwd, preferring: preferring, record: record), false) }
+            table = read.table ?? RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
         }
-        if routes.isEmpty { return (unassigned(cwd, preferring: preferring, record: record), false) }
 
         guard
             let path = PathNormalizer.normalize(
@@ -85,7 +86,6 @@ public struct Resolver {
             )
         }
 
-        let table = RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths)
         guard let found = table.nearest(path) else {
             return (unassigned(cwd, preferring: preferring, record: record), false)
         }
@@ -113,10 +113,10 @@ public struct Resolver {
     }
 
     private func route(covering cwd: String) -> Route? {
-        guard case .loaded(let routes) = routeStore.load(),
+        guard let table = routeStore.read().table,
             let path = PathNormalizer.normalize(cwd, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)
         else { return nil }
-        return RouteTable(routes: routes, caseInsensitive: env.caseInsensitivePaths).nearest(path)?.route
+        return table.nearest(path)?.route
     }
 
     /// A folder without an assignment uses what the user chose for such folders

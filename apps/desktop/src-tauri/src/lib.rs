@@ -4,11 +4,13 @@
 //! `run_cli` and whose JSON they render. No account, folder or limit logic lives here.
 
 mod platform;
+mod run;
 
+use run::CliOutput;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
@@ -30,37 +32,14 @@ fn cli_path() -> PathBuf {
     PathBuf::from(platform::CLI_NAME)
 }
 
-#[derive(Serialize)]
-struct CliOutput {
-    ok: bool,
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
 /// Runs `spillover <args>` and returns what it printed. Never through a shell. `stdin` is for
-/// secrets (an MCP token), which never go on the command line.
+/// secrets (an MCP token), which never go on the command line. `limit_seconds` is for the questions
+/// the windows repeat.
 #[tauri::command]
-async fn run_cli(args: Vec<String>, stdin: Option<String>) -> Result<CliOutput, String> {
+async fn run_cli(args: Vec<String>, stdin: Option<String>, limit_seconds: Option<u64>) -> Result<CliOutput, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let fail = |e: std::io::Error| format!("could not run {}: {e}", cli_path().display());
-        let mut child = Command::new(cli_path())
-            .args(&args)
-            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(fail)?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(text.as_bytes()).map_err(fail)?;
-        }
-        let out = child.wait_with_output().map_err(fail)?;
-        Ok(CliOutput {
-            ok: out.status.success(),
-            code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        })
+        run::run(&args.join("\0"), Command::new(cli_path()).args(&args), stdin, limit_seconds.map(Duration::from_secs))
+            .map_err(|e| format!("could not run {}: {e}", cli_path().display()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -269,6 +248,8 @@ fn open_main(app: &AppHandle, section: Option<String>) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        // While it was hidden it did not keep the token totals up to date.
+        let _ = w.emit("spillover://shown", ());
     }
 }
 

@@ -2,6 +2,9 @@
 // Mirrors the macOS app's AppModel, but every read and every change goes through the program:
 // no file is read and no decision is made here.
 
+import { onScreen } from "./windows";
+import { single } from "./single";
+import { ANSWER_WITHIN, PANEL_ASKS_AFTER_MS, RESUME_TURN_MS } from "./limits";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -18,7 +21,7 @@ import type {
   MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
 } from "./types";
 
-interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string }
+interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string; timedOut?: boolean }
 
 export interface Banner { id: number; kind: "info" | "success" | "error"; text: string }
 
@@ -33,10 +36,38 @@ export type View = "main" | "popover";
 const LIMITS_EVERY_TICKS = 6;
 const LIMITS_EVENT = "spillover://limits";
 const LIMITS_STALE_EVENT = "spillover://limits-if-stale";
+/** The main window's answers, for the panel: one window asks, both show. */
+const SHARE_EVENT = "spillover://share";
+/** Token totals come from the chats' logs: every ten minutes is plenty (every 20th tick, give or
+ *  take half a one). */
+const USAGE_EVERY_MS = 10 * 60_000 - 15_000;
 
-async function cli(args: string[], stdin?: string): Promise<CliOutput> {
+/** The repeated questions besides the state, and what each one is doing. */
+type Repeated = "chats" | "limits" | "saved" | "usage" | "logins" | "resume";
+const DOING: Record<Repeated, string> = {
+  chats: "Looking for chats that can continue",
+  limits: "Checking limits",
+  saved: "Reading the limits Claude saved",
+  usage: "Counting tokens",
+  logins: "Checking logins",
+  resume: "Resuming a chat",
+};
+
+/** What the panel shows, as the main window has it. */
+interface Shared {
+  /** With how long ago it was asked for (not a time of day: the clock can be set back). */
+  state: StateReport;
+  askedAgo: number;
+  loadError?: string;
+  problems: Partial<Record<Repeated, string>>;
+  logins: Record<string, Login>;
+  dueChats: Record<string, true>;
+}
+
+/** `within`: seconds, only for the questions in ANSWER_WITHIN. */
+async function cli(args: string[], stdin?: string, within?: number): Promise<CliOutput> {
   try {
-    return await invoke<CliOutput>("run_cli", { args, stdin: stdin ?? null });
+    return await invoke<CliOutput>("run_cli", { args, stdin: stdin ?? null, limitSeconds: within ?? null });
   } catch (e) {
     return { ok: false, code: -1, stdout: "", stderr: String(e) };
   }
@@ -47,8 +78,11 @@ function failure(out: CliOutput): string {
   return text || `spillover exited with ${out.code}`;
 }
 
-async function cliJSON<T>(args: string[]): Promise<T> {
-  const out = await cli(args);
+async function cliJSON<T>(args: string[], within?: number): Promise<T> {
+  return parsed(await cli(args, undefined, within));
+}
+
+function parsed<T>(out: CliOutput): T {
   if (!out.ok) throw new Error(failure(out));
   return JSON.parse(out.stdout) as T;
 }
@@ -56,6 +90,8 @@ async function cliJSON<T>(args: string[]): Promise<T> {
 class AppState {
   state = $state<StateReport | undefined>(undefined);
   loadError = $state<string | undefined>(undefined);
+  /** Repeated questions that got no answer last time, by what they are for. */
+  problems = $state<Partial<Record<Repeated, string>>>({});
   logins = $state<Record<string, Login>>({});
   checkingLogins = $state(false);
   /** Accounts whose limits are being checked right now. */
@@ -98,6 +134,20 @@ class AppState {
   private bannerSeq = 0;
 
   // MARK: Derived
+
+  /** One line while something Spillover does by itself is stuck; it goes when that works again. */
+  get trouble(): string | undefined {
+    if (this.loadError && this.state) return `Reading accounts and chats did not work: ${this.loadError} It is tried again every 30 seconds; until then this shows what was known ${fmt.relative(new Date(this.state.generatedAt), this.now)}.`;
+    return Object.values(this.problems)[0];
+  }
+
+  /** Asks a repeated question: with a time limit, and a note while it gets no answer. */
+  private async ask(what: Repeated, args: string[], within: number): Promise<CliOutput> {
+    const out = await cli(args, undefined, within);
+    if (out.timedOut) this.problems[what] = `${DOING[what]} did not work: ${failure(out)} It is tried again by itself.`;
+    else delete this.problems[what];
+    return out;
+  }
 
   get accounts(): Account[] { return this.state?.accounts ?? []; }
 
@@ -341,28 +391,91 @@ class AppState {
       this.unlisten.push(listen(LIMITS_STALE_EVENT, () => this.refreshLimitsIfStale()));
     } else {
       this.unlisten.push(listen<string[]>(LIMITS_EVENT, (e) => {
-        const finished = Object.keys(this.checkingLimits).some((id) => !e.payload.includes(id));
         this.checkingLimits = Object.fromEntries(e.payload.map((id) => [id, true as const]));
-        if (finished) void this.refreshState();
       }));
+      this.unlisten.push(listen<Shared>(SHARE_EVENT, (e) => this.takeShared(e.payload)));
     }
-    void this.refreshAll();
-    this.timer = setInterval(() => {
-      this.now = new Date();
-      this.ticks += 1;
-      void this.checkStoppedChats();
-      if (this.ticks % 10 === 0) void this.refreshLogins();
-      if (this.ticks % 20 === 0 && !this.scanning) void this.scanUsage();
-      if (this.view === "main" && this.ticks % LIMITS_EVERY_TICKS === 0) {
-        void this.refreshState();
-        // The background refresher or a command may have just checked: not twice.
-        if (!refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
-      } else if (this.view === "main") {
-        void this.followSavedLimits().then(() => this.refreshState());
-      } else {
-        void this.refreshState();
-      }
-    }, 30_000);
+    if (view === "main") void this.refreshAll();
+    // A panel that is opened by the start itself has nothing to show yet.
+    else void onScreen("popover").then((open) => { if (open) return this.panelOpened(); });
+    this.timer = setInterval(() => this.tick(), 30_000);
+  }
+
+  /** Every 30 seconds, also while no window is open: moving and resuming chats depends on it. Only
+   *  the main window asks; it passes what it learns on to the panel while that is open. */
+  tick() {
+    this.now = new Date();
+    if (this.view !== "main") return void this.askIfForgotten();
+    this.ticks += 1;
+    void this.passOnIfOpen();
+    void this.checkRun.join();
+    if (this.ticks % 10 === 0) void this.refreshLogins();
+    void this.scanUsageIfShown();
+    if (this.ticks % LIMITS_EVERY_TICKS === 0) {
+      void this.stateRun.join();
+      // The background refresher or a command may have just checked: not twice.
+      if (!refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
+    } else {
+      void this.followRun.join().then(() => this.stateRun.join());
+    }
+  }
+
+  /** The panel is being shown (both windows hear it): it starts from what the main window knows,
+   *  at most one tick old, and gets the answer to a new question right after. */
+  async panelOpened() {
+    this.now = new Date();
+    if (this.view !== "main") {
+      // The main window normally answers at once; without its answer the panel asks itself.
+      await new Promise((r) => setTimeout(r, 1500));
+      return this.askIfForgotten();
+    }
+    this.passOn();
+    this.refreshLimitsIfStale();
+    await Promise.all([this.refreshState(), this.checkStoppedChats()]);
+  }
+
+  /** When the panel last heard from the main window (`performance.now()`). */
+  private heardAt = 0;
+
+  /** The panel, when the main window has not been heard for a while (its page is gone). A closed
+   *  panel asks nothing. */
+  private async askIfForgotten() {
+    if (this.state && performance.now() - this.heardAt < PANEL_ASKS_AFTER_MS) return;
+    if (!(await onScreen("popover"))) return;
+    await Promise.all([this.stateRun.join(), this.checkRun.join()]);
+  }
+
+  /** The main window is being shown. */
+  async mainOpened() {
+    if (this.view !== "main") return;
+    this.now = new Date();
+    void this.scanUsageIfShown();
+    await this.refreshState();
+  }
+
+  private passOn() {
+    if (!this.state) return;
+    const shared: Shared = {
+      state: this.state, askedAgo: performance.now() - this.askedAt, loadError: this.loadError, problems: this.problems,
+      logins: this.logins, dueChats: this.dueChats,
+    };
+    void emit(SHARE_EVENT, $state.snapshot(shared)).catch(() => {});
+  }
+
+  private async passOnIfOpen() {
+    if (this.view === "main" && (await onScreen("popover"))) this.passOn();
+  }
+
+  /** The panel asks for itself after a change made in it; an answer from before that is not taken. */
+  private takeShared(s: Shared) {
+    this.heardAt = performance.now();
+    this.logins = s.logins;
+    this.dueChats = s.dueChats;
+    this.problems = s.problems;
+    const askedAt = performance.now() - s.askedAgo;
+    if (this.state && askedAt < this.askedAt) return;
+    this.takeState(s.state, askedAt);
+    this.loadError = s.loadError;
   }
 
   private unlisten: Promise<() => void>[] = [];
@@ -377,7 +490,7 @@ class AppState {
     await this.refreshState();
     void this.checkStoppedChats();
     void this.refreshLogins();
-    void this.scanUsage();
+    void this.scanUsageIfShown();
     if (this.view === "main" && !refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
   }
 
@@ -391,8 +504,12 @@ class AppState {
     this.limitsCheckedAt = Date.now();
     this.checkingLimits = Object.fromEntries(targets.map((id) => [id, true as const]));
     void this.announceLimits();
+    let stuck: string | undefined;
     for (const id of targets) {
-      await cli(["usage", "--refresh", "--profile", id, "--by", "app", "--json"]);
+      await this.ask("limits", ["usage", "--refresh", "--profile", id, "--by", "app", "--json"], ANSWER_WITHIN.round);
+      // One account's answer does not make up for another's that never came.
+      stuck ??= this.problems.limits;
+      if (stuck) this.problems.limits = stuck;
       delete this.checkingLimits[id];
       void this.announceLimits();
       await this.refreshState();
@@ -407,38 +524,51 @@ class AppState {
   }
 
   /** Between checks: records limits Claude saved by itself (a chat, the editor's usage panel). */
-  async followSavedLimits() {
+  private followRun = single(async () => {
     if (Object.keys(this.checkingLimits).length) return;
-    await cli(["usage", "--follow", "--json"]);
-  }
+    await this.ask("saved", ["usage", "--follow", "--json"], ANSWER_WITHIN.round);
+  });
 
   private announceLimits() {
     return emit(LIMITS_EVENT, Object.keys(this.checkingLimits)).catch(() => {});
   }
 
-  async refreshState() {
+  /** Asks for the state. After a change this never settles for an answer from before it. */
+  refreshState(): Promise<void> { return this.stateRun.fresh(); }
+
+  /** When the state shown was asked for (`performance.now()`). */
+  private askedAt = 0;
+
+  private stateRun = single(async () => {
+    const askedAt = performance.now();
     try {
       const rows = (["orca", "herdr"] as const).filter((t) => this.folderTabOn[t]).flatMap((t) => tabFolders(this.folderTabs[t]));
-      const s = await cliJSON<StateReport>(["state", "--json", ...new Set(rows)]);
-      fmt.home = s.home;
-      this.state = s;
-      this.syncChosenEditors(s);
-      this.now = new Date();
-      this.loadError = undefined;
-      for (const pid of Object.keys(this.moving).map(Number)) {
-        const sess = s.sessions.find((x) => x.pid === pid);
-        if (!sess || sess.state !== "stale") delete this.moving[pid];
-      }
-      // A waiting chat that no longer runs has nothing left to continue.
-      for (const id of Object.keys(this.waitingChats)) {
-        if (!s.sessions.some((x) => x.conversationId === id)) delete this.waitingChats[id];
-      }
-      this.updateTray();
+      const s = await cliJSON<StateReport>(["state", "--json", ...new Set(rows)], ANSWER_WITHIN.round);
+      this.takeState(s, askedAt);
       this.autoMoveChats();
       this.notifyLoginChanges(s);
     } catch (e) {
       this.loadError = (e as Error).message;
     }
+    await this.passOnIfOpen();
+  });
+
+  private takeState(s: StateReport, askedAt: number) {
+    this.askedAt = askedAt;
+    fmt.home = s.home;
+    this.state = s;
+    this.syncChosenEditors(s);
+    this.now = new Date();
+    this.loadError = undefined;
+    for (const pid of Object.keys(this.moving).map(Number)) {
+      const sess = s.sessions.find((x) => x.pid === pid);
+      if (!sess || sess.state !== "stale") delete this.moving[pid];
+    }
+    // A waiting chat that no longer runs has nothing left to continue.
+    for (const id of Object.keys(this.waitingChats)) {
+      if (!s.sessions.some((x) => x.conversationId === id)) delete this.waitingChats[id];
+    }
+    this.updateTray();
   }
 
   /** Login changes already told as a desktop notification (once each, per run of the app). */
@@ -505,12 +635,13 @@ class AppState {
     if (this.checkingLogins) return;
     this.checkingLogins = true;
     try {
-      const rows = await cliJSON<Login[]>(["profile", "logins", "--json"]);
+      const rows = parsed<Login[]>(await this.ask("logins", ["profile", "logins", "--json"], ANSWER_WITHIN.logins));
       const before = this.logins;
       this.logins = Object.fromEntries(rows.map((r) => [r.profileId, r]));
       // A login that changed (logged in, out, or to another login): check its limits again.
       const changed = rows.some((r) => before[r.profileId] && (before[r.profileId].state !== r.state || before[r.profileId].email !== r.email));
       if (changed) { this.limitsCheckedAt = 0; void this.refreshLimits(); }
+      void this.passOnIfOpen();
     } catch {
       // Leave the last known logins.
     } finally {
@@ -518,28 +649,43 @@ class AppState {
     }
   }
 
-  async scanUsage() {
+  /** When token totals were last asked for. */
+  private usageAt = 0;
+
+  /** Only the open window shows token totals: hidden, nobody needs them. */
+  private async scanUsageIfShown() {
+    if (this.view !== "main" || Math.abs(Date.now() - this.usageAt) < USAGE_EVERY_MS || !(await onScreen("main"))) return;
+    await this.usageRun.join();
+  }
+
+  scanUsage(): Promise<void> { return this.usageRun.fresh(); }
+
+  private usageRun = single(async () => {
+    this.usageAt = Date.now();
     this.scanning = true;
     void this.loadDelegateUsage();
     try {
       const days = this.reportDays;
-      const rows = await cliJSON<UsageSummary[]>(["usage", "--json", "--days", String(days)]);
+      const count = async (n: number) => parsed<UsageSummary[]>(await this.ask("usage", ["usage", "--json", "--days", String(n)], ANSWER_WITHIN.usage));
+      const rows = await count(days);
       this.usage = Object.fromEntries(rows.map((r) => [r.profileId, r]));
-      const rows14 = days === 14 ? rows : await cliJSON<UsageSummary[]>(["usage", "--json", "--days", "14"]);
+      const rows14 = days === 14 ? rows : await count(14);
       this.usage14 = Object.fromEntries(rows14.map((r) => [r.profileId, r]));
     } catch (e) {
-      this.show("error", (e as Error).message);
+      if (!this.problems.usage) this.show("error", (e as Error).message);
     } finally {
       this.scanning = false;
     }
-  }
+  });
 
   /** Every delegated request summed per model and day. All of it is read (not only a range), so
    *  each model keeps its colour, which follows its all-time tokens. */
   async loadDelegateUsage() {
+    // Opened right after a start: which providers there are is only known with the first state.
+    if (!this.state) await this.stateRun.join();
     if (!this.state?.delegate?.providers.length) return;
     try {
-      this.delegateRows = await cliJSON<DelegateUsageRow[]>(["delegate", "usage", "--json"]);
+      this.delegateRows = await cliJSON<DelegateUsageRow[]>(["delegate", "usage", "--json"], ANSWER_WITHIN.round);
     } catch {
       // Leave the last rows.
     }
@@ -779,15 +925,19 @@ class AppState {
 
   /** Notes since when each stopped chat's account has room (the core keeps that in its resume
    *  log) and which chats can continue now. */
-  async checkStoppedChats() {
-    const out = await cli(["chats", "check", "--json"]);
-    if (!out.ok) return;
+  checkStoppedChats(): Promise<void> { return this.checkRun.fresh(); }
+
+  private checkRun = single(async () => {
+    const out = await this.ask("chats", ["chats", "check", "--json"], ANSWER_WITHIN.round);
+    if (!out.ok) return void this.passOnIfOpen();
     const check = JSON.parse(out.stdout) as ResumeCheck;
     this.dueChats = Object.fromEntries(check.due.map((d) => [d.conversationId, true as const]));
     if (this.view === "main" && resumesDueChats(this.resumeHosts) && check.due.length) {
-      await this.resumeDue(check.due.map((d) => d.conversationId));
+      // Not waited for: resuming takes a while, and the next check must not wait for it.
+      void this.resumeDue(check.due.map((d) => d.conversationId));
     }
-  }
+    await this.passOnIfOpen();
+  });
 
   private resuming = false;
 
@@ -798,17 +948,36 @@ class AppState {
     this.resuming = true;
     try {
       for (const id of ids) {
-        const out = await cli(["chats", "resume", id, "--json"]);
-        if (!out.ok) continue;
-        const report = JSON.parse(out.stdout) as ResumeReport;
-        if (report.outcome === "resumed") delete this.dueChats[id];
-        const tone = report.outcome === "resumed" ? "success" : report.outcome === "needsYou" ? "info" : "error";
-        if (report.message) this.show(tone, report.message);
+        if (this.beingResumed.has(id)) continue;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const turn = new Promise<"late">((r) => { timer = setTimeout(() => r("late"), RESUME_TURN_MS); });
+        if ((await Promise.race([this.resumeOne(id), turn])) === "late") {
+          this.problems.resume = `${DOING.resume} is taking unusually long. It is left to finish; the others go on.`;
+        }
+        clearTimeout(timer);
       }
     } finally {
       this.resuming = false;
     }
     await this.refreshState();
+  }
+
+  /** Chats whose `chats resume` has not ended: never asked for a second time meanwhile. */
+  private beingResumed = new Set<string>();
+
+  private async resumeOne(id: string) {
+    this.beingResumed.add(id);
+    try {
+      const out = await cli(["chats", "resume", id, "--json"]);
+      if (!out.ok) return;
+      const report = JSON.parse(out.stdout) as ResumeReport;
+      if (report.outcome === "resumed") delete this.dueChats[id];
+      const tone = report.outcome === "resumed" ? "success" : report.outcome === "needsYou" ? "info" : "error";
+      if (report.message) this.show(tone, report.message);
+    } finally {
+      this.beingResumed.delete(id);
+      if (!this.beingResumed.size) delete this.problems.resume;
+    }
   }
 
   /** Gets a due chat onto its account; its next message then continues it there. */
