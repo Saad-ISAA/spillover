@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.35 (2026-12-31)
 
 - A folder's chats can start without tool servers (MCP) you choose. A server that runs on this
   computer is started once for every chat, also when the chat never uses it, and takes memory each
