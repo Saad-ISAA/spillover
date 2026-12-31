@@ -14,7 +14,8 @@
     app.start(view);
     const unlisten = [
       listen<Section>("spillover://section", (e) => (app.section = e.payload)),
-      listen("spillover://refresh", () => { void app.refreshState(); app.refreshLimitsIfStale(); }),
+      listen("spillover://refresh", () => app.panelOpened()),
+      listen("spillover://shown", () => app.mainOpened()),
     ];
     return () => {
       app.stop();

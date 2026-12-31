@@ -21,22 +21,14 @@ public struct EditorHistory {
     public func sync(profiles: [Profile], skipping: Set<String> = [], within: TimeInterval, now: Date = Date()) -> [String] {
         let defaultProfile = profiles.first(where: \.isDefault) ?? .builtInDefault()
         var newest: [String: (profile: Profile, file: URL, modified: Date)] = [:]
-        let fm = FileManager.default
         for profile in profiles {
             let projects = URL(fileURLWithPath: profile.configDir ?? env.paths.defaultClaudeDir.path, isDirectory: true)
                 .appendingPathComponent("projects", isDirectory: true)
-            guard let dirs = try? fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil) else { continue }
-            for dir in dirs {
-                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                for file in files where file.pathExtension == "jsonl" {
-                    let id = file.deletingPathExtension().lastPathComponent
-                    guard ConversationID.valid(id) != nil,
-                        let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                        now.timeIntervalSince(modified) <= within
-                    else { continue }
-                    if let seen = newest[id], seen.modified >= modified { continue }
-                    newest[id] = (profile, file, modified)
-                }
+            for file in TranscriptFiles.main(in: projects.path) {
+                let modified = file.stamp.modifiedDate
+                guard now.timeIntervalSince(modified) <= within, ConversationID.valid(file.name) != nil else { continue }
+                if let seen = newest[file.name], seen.modified >= modified { continue }
+                newest[file.name] = (profile, URL(fileURLWithPath: file.path), modified)
             }
         }
         let store = ConversationStore(env: env)

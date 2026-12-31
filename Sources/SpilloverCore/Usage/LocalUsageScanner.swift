@@ -87,68 +87,92 @@ public struct LocalUsageScanner {
         let dir = URL(fileURLWithPath: profile.configDir ?? env.paths.defaultClaudeDir.path)
             .appendingPathComponent("projects", isDirectory: true)
         var report = UsageReport()
-        let fm = FileManager.default
-        guard
-            let walker = fm.enumerator(
-                at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
-        else { return report }
+        let all = TranscriptFiles.all(in: dir.path)
         // Which logs to read: those touched since `since`.
-        var files: [(path: String, size: Int, modified: Double)] = []
-        for case let url as URL in walker where url.pathExtension == "jsonl" {
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-            let modified = values?.contentModificationDate ?? Date()
-            if modified < since { continue }
-            files.append((url.path, values?.fileSize ?? 0, modified.timeIntervalSince1970))
-        }
+        let files = all.filter { $0.stamp.modifiedDate >= since }.map { (key: stableHash($0.path.utf8), file: $0) }
+
         // The index keeps each log's usage lines, so a later scan reads only what was added since.
-        let indexURL = Self.indexURL(root: env.paths.root, logs: dir)
-        var index = Self.loadIndex(indexURL)
-        var changed = false
+        let (indexURL, oldURL) = Self.indexURLs(root: env.paths.root, logs: dir)
+        var worthSaving = false
+        var index: UsageIndex
+        if let saved = UsageIndex.load(indexURL) {
+            index = saved
+        } else {
+            index = UsageIndex.converting(json: oldURL) ?? UsageIndex()
+            worthSaving = true
+        }
+
+        let changed = files.filter { index.entries[$0.key]?.stamp != $0.file.stamp }
         let lock = NSLock()
-        var updates: [String: IndexedFile] = [:]
-        DispatchQueue.concurrentPerform(iterations: files.count) { i in
-            let f = files[i]
-            let old = index.files[f.path]
-            if let old, old.size == f.size, old.modified == f.modified { return }
-            guard let handle = FileHandle(forReadingAtPath: f.path) else { return }
-            defer { try? handle.close() }
-            // A log that only grew is read from where the last scan stopped; anything else, from the start.
-            var entry = IndexedFile(size: f.size, modified: f.modified, offset: 0, records: [])
-            if let old, f.size >= old.size, old.offset <= f.size {
-                entry.offset = old.offset
-                entry.records = old.records
+        var next = 0
+        var bytes: Int64 = 0
+        // A few at a time: this runs in the background, beside the chats themselves.
+        let workers = min(changed.count, max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        let known = index.entries
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in
+            while true {
+                lock.lock()
+                let i = next
+                next += 1
+                lock.unlock()
+                guard i < changed.count else { return }
+                let (key, file) = changed[i]
+                // A log that only grew is read from where the last scan stopped; anything else, from the start.
+                var entry = UsageIndex.Entry(stamp: file.stamp)
+                if var old = known[key], file.stamp.size >= old.stamp.size, old.offset <= file.stamp.size,
+                    old.stamp.inode == 0 || (old.stamp.inode == file.stamp.inode && old.stamp.device == file.stamp.device)
+                {
+                    old.stamp = file.stamp
+                    entry = old
+                }
+                guard let read = TranscriptUsageReader.read(file.path, from: entry.offset) else { continue }
+                lock.lock()
+                entry.added += read.lines.map { index.record($0) }
+                bytes += read.end - entry.offset
+                entry.offset = read.end
+                index.entries[key] = entry
+                lock.unlock()
             }
-            try? handle.seek(toOffset: UInt64(entry.offset))
-            guard let data = try? handle.readToEnd() else { return }
-            let (records, consumed) = Self.extract(data: data)
-            entry.records += records
-            entry.offset += consumed
-            lock.lock()
-            updates[f.path] = entry
-            lock.unlock()
         }
-        if !updates.isEmpty {
-            for (k, v) in updates { index.files[k] = v }
-            changed = true
+
+        var seen = Set<UInt64>()
+        var byDay: [Int?: TokenTotals] = [:]
+        var byModel: [UInt32: TokenTotals] = [:]
+        var byFolder: [UInt32: TokenTotals] = [:]
+        let cutoff = since.timeIntervalSince1970
+        for (key, _) in files {
+            guard let entry = index.entries[key] else { continue }
+            index.forEachRecord(of: entry) { r in
+                if r.time < cutoff { return }  // false for an unknown time (NaN)
+                if r.id != 0, !seen.insert(r.id).inserted { return }
+                var t = TokenTotals()
+                t.input = Int(r.input)
+                t.output = Int(r.output)
+                t.cacheCreation = Int(r.cacheCreation)
+                t.cacheRead = Int(r.cacheRead)
+                t.messages = 1
+                report.total.add(t)
+                byModel[r.model, default: TokenTotals()].add(t)
+                byFolder[r.folder, default: TokenTotals()].add(t)
+                byDay[r.time.isNaN ? nil : Int((r.time / 86400).rounded(.down)), default: TokenTotals()].add(t)
+            }
         }
+        report.byModel = Dictionary(uniqueKeysWithValues: byModel.map { (index.strings[Int($0.key)], $0.value) })
+        report.byProject = Dictionary(uniqueKeysWithValues: byFolder.map { (index.strings[Int($0.key)], $0.value) })
         let dayFormatter = DateFormatter()
         dayFormatter.locale = Locale(identifier: "en_US_POSIX")
         dayFormatter.timeZone = TimeZone(identifier: "UTC")
         dayFormatter.dateFormat = "yyyy-MM-dd"
-        var seen = Set<String>()
-        let cutoff = since.timeIntervalSince1970
-        for f in files {
-            guard let entry = index.files[f.path] else { continue }
-            for r in entry.records {
-                if let ts = r.ts, ts < cutoff { continue }
-                if let id = r.id { guard seen.insert(id).inserted else { continue } }
-                Self.add(r, day: r.ts.map { dayFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "unknown", into: &report)
-            }
-        }
-        if changed {
+        report.byDay = Dictionary(uniqueKeysWithValues: byDay.map { day, t in
+            (day.map { dayFormatter.string(from: Date(timeIntervalSince1970: Double($0) * 86400)) } ?? "unknown", t)
+        })
+
+        // A few new lines are cheaper to read again than to save with everything else.
+        if worthSaving || bytes >= Self.worthSaving {
             // Logs that no longer exist leave the index.
-            index.files = index.files.filter { fm.fileExists(atPath: $0.key) }
-            Self.saveIndex(index, to: indexURL)
+            let present = Set(all.map { stableHash($0.path.utf8) })
+            index.entries = index.entries.filter { present.contains($0.key) }
+            if (try? index.save(to: indexURL)) != nil { try? FileManager.default.removeItem(at: oldURL) }
         }
         if let prices {
             report.pricedCostUSD = 0
@@ -163,95 +187,15 @@ public struct LocalUsageScanner {
         return report
     }
 
-    /// One assistant message's counters, as kept in the index. No message content.
-    struct Record: Codable, Equatable {
-        var id: String?
-        var ts: Double?
-        var model: String
-        var cwd: String
-        var i: Int, o: Int, cw: Int, cr: Int
-    }
+    /// New transcript bytes that make saving the index worth it.
+    static let worthSaving: Int64 = 512 * 1024
 
-    struct IndexedFile: Codable {
-        var size: Int
-        var modified: Double
-        /// Bytes read so far: up to the end of the last whole line.
-        var offset: Int
-        var records: [Record]
-    }
-
-    struct Index: Codable {
-        var version = 1
-        var files: [String: IndexedFile] = [:]
-    }
-
-    static func indexURL(root: URL, logs: URL) -> URL {
-        // One index per log folder, named by a stable hash of its path.
-        var h: UInt64 = 0xcbf2_9ce4_8422_2325
-        for b in logs.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
-        return root.appendingPathComponent("cache", isDirectory: true)
-            .appendingPathComponent("usage-\(String(h, radix: 16)).json")
-    }
-
-    static func loadIndex(_ url: URL) -> Index {
-        guard let data = try? Data(contentsOf: url), let index = try? JSONDecoder().decode(Index.self, from: data),
-            index.version == 1
-        else { return Index() }
-        return index
-    }
-
-    static func saveIndex(_ index: Index, to url: URL) {
-        guard let data = try? JSONEncoder().encode(index) else { return }
-        try? SafeFS.ensureDir(url.deletingLastPathComponent())
-        try? SafeFS.writeAtomic(data, to: url)
-    }
-
-    static func add(_ r: Record, day: String, into report: inout UsageReport) {
-        var t = TokenTotals()
-        t.input = r.i
-        t.output = r.o
-        t.cacheCreation = r.cw
-        t.cacheRead = r.cr
-        t.messages = 1
-        report.total.add(t)
-        report.byModel[r.model, default: TokenTotals()].add(t)
-        report.byProject[r.cwd, default: TokenTotals()].add(t)
-        report.byDay[day, default: TokenTotals()].add(t)
-    }
-
-    /// The usage records in `data`, and how many bytes were whole lines (a partly written last
-    /// line is left for the next scan).
-    static func extract(data: Data) -> (records: [Record], consumed: Int) {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoPlain = ISO8601DateFormatter()
-        var records: [Record] = []
-        var consumed = 0
-        var lineStart = data.startIndex
-        while lineStart < data.endIndex {
-            guard let lineEnd = data[lineStart...].firstIndex(of: 0x0A) else { break }
-            let line = data[lineStart..<lineEnd]
-            lineStart = data.index(after: lineEnd)
-            consumed = lineStart - data.startIndex
-            guard line.range(of: usageMarker) != nil,
-                let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                let message = obj["message"] as? [String: Any],
-                let usage = message["usage"] as? [String: Any]
-            else { continue }
-            let r = Record(
-                id: message["id"] as? String,
-                ts: (obj["timestamp"] as? String).flatMap { iso.date(from: $0) ?? isoPlain.date(from: $0) }?
-                    .timeIntervalSince1970,
-                model: (message["model"] as? String) ?? "unknown",
-                cwd: (obj["cwd"] as? String) ?? "unknown",
-                i: (usage["input_tokens"] as? NSNumber)?.intValue ?? 0,
-                o: (usage["output_tokens"] as? NSNumber)?.intValue ?? 0,
-                cw: (usage["cache_creation_input_tokens"] as? NSNumber)?.intValue ?? 0,
-                cr: (usage["cache_read_input_tokens"] as? NSNumber)?.intValue ?? 0)
-            if r.i + r.o + r.cw + r.cr == 0 { continue }
-            records.append(r)
-        }
-        return (records, consumed)
+    /// One index per log folder, named by a stable hash of its path; and the JSON one of versions
+    /// up to 0.1.33.
+    static func indexURLs(root: URL, logs: URL) -> (index: URL, old: URL) {
+        let name = "usage-\(String(stableHash(logs.standardizedFileURL.path.utf8), radix: 16))"
+        let cache = root.appendingPathComponent("cache", isDirectory: true)
+        return (cache.appendingPathComponent(name + ".index"), cache.appendingPathComponent(name + ".json"))
     }
 
     static let usageMarker = Data("\"usage\"".utf8)

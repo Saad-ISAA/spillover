@@ -269,6 +269,8 @@ fn open_main(app: &AppHandle, section: Option<String>) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        // While it was hidden it did not keep the token totals up to date.
+        let _ = w.emit("spillover://shown", ());
     }
 }
 

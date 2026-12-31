@@ -2,6 +2,8 @@
 // Mirrors the macOS app's AppModel, but every read and every change goes through the program:
 // no file is read and no decision is made here.
 
+import { onScreen } from "./windows";
+import { single } from "./single";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -33,6 +35,18 @@ export type View = "main" | "popover";
 const LIMITS_EVERY_TICKS = 6;
 const LIMITS_EVENT = "spillover://limits";
 const LIMITS_STALE_EVENT = "spillover://limits-if-stale";
+/** The main window's answers, for the panel: one window asks, both show. */
+const SHARE_EVENT = "spillover://share";
+/** Token totals come from the chats' logs: every ten minutes is plenty (every 20th tick, give or
+ *  take half a one). */
+const USAGE_EVERY_MS = 10 * 60_000 - 15_000;
+
+/** What the panel shows, as the main window has it. */
+interface Shared {
+  state: StateReport;
+  logins: Record<string, Login>;
+  dueChats: Record<string, true>;
+}
 
 async function cli(args: string[], stdin?: string): Promise<CliOutput> {
   try {
@@ -341,28 +355,68 @@ class AppState {
       this.unlisten.push(listen(LIMITS_STALE_EVENT, () => this.refreshLimitsIfStale()));
     } else {
       this.unlisten.push(listen<string[]>(LIMITS_EVENT, (e) => {
-        const finished = Object.keys(this.checkingLimits).some((id) => !e.payload.includes(id));
         this.checkingLimits = Object.fromEntries(e.payload.map((id) => [id, true as const]));
-        if (finished) void this.refreshState();
       }));
+      this.unlisten.push(listen<Shared>(SHARE_EVENT, (e) => this.takeShared(e.payload)));
     }
-    void this.refreshAll();
-    this.timer = setInterval(() => {
-      this.now = new Date();
-      this.ticks += 1;
-      void this.checkStoppedChats();
-      if (this.ticks % 10 === 0) void this.refreshLogins();
-      if (this.ticks % 20 === 0 && !this.scanning) void this.scanUsage();
-      if (this.view === "main" && this.ticks % LIMITS_EVERY_TICKS === 0) {
-        void this.refreshState();
-        // The background refresher or a command may have just checked: not twice.
-        if (!refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
-      } else if (this.view === "main") {
-        void this.followSavedLimits().then(() => this.refreshState());
-      } else {
-        void this.refreshState();
-      }
-    }, 30_000);
+    if (view === "main") void this.refreshAll();
+    // A panel that is opened by the start itself has nothing to show yet.
+    else void onScreen("popover").then((open) => { if (open) return this.panelOpened(); });
+    this.timer = setInterval(() => this.tick(), 30_000);
+  }
+
+  /** Every 30 seconds, also while no window is open: moving and resuming chats depends on it. Only
+   *  the main window asks; it passes what it learns on to the panel while that is open. */
+  tick() {
+    this.now = new Date();
+    if (this.view !== "main") return;
+    this.ticks += 1;
+    void this.checkRun.join();
+    if (this.ticks % 10 === 0) void this.refreshLogins();
+    void this.scanUsageIfShown();
+    if (this.ticks % LIMITS_EVERY_TICKS === 0) {
+      void this.stateRun.join();
+      // The background refresher or a command may have just checked: not twice.
+      if (!refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
+    } else {
+      void this.followRun.join().then(() => this.stateRun.join());
+    }
+  }
+
+  /** The panel is being shown (both windows hear it): it starts from what the main window knows,
+   *  at most one tick old, and gets the answer to a new question right after. */
+  async panelOpened() {
+    this.now = new Date();
+    if (this.view !== "main") {
+      // The main window normally answers at once; without its answer the panel asks itself.
+      await new Promise((r) => setTimeout(r, 1500));
+      if (!this.state) await this.refreshState();
+      return;
+    }
+    this.passOn();
+    this.refreshLimitsIfStale();
+    await Promise.all([this.refreshState(), this.checkStoppedChats()]);
+  }
+
+  /** The main window is being shown. */
+  async mainOpened() {
+    if (this.view !== "main") return;
+    this.now = new Date();
+    void this.scanUsageIfShown();
+    await this.refreshState();
+  }
+
+  private passOn() {
+    if (!this.state) return;
+    const shared: Shared = { state: this.state, logins: this.logins, dueChats: this.dueChats };
+    void emit(SHARE_EVENT, $state.snapshot(shared)).catch(() => {});
+  }
+
+  /** The panel asks for itself after a change made in it; an answer from before that is not taken. */
+  private takeShared(s: Shared) {
+    this.logins = s.logins;
+    this.dueChats = s.dueChats;
+    if (!this.state || Date.parse(s.state.generatedAt) > Date.parse(this.state.generatedAt)) this.takeState(s.state);
   }
 
   private unlisten: Promise<() => void>[] = [];
@@ -377,7 +431,7 @@ class AppState {
     await this.refreshState();
     void this.checkStoppedChats();
     void this.refreshLogins();
-    void this.scanUsage();
+    void this.scanUsageIfShown();
     if (this.view === "main" && !refreshedElsewhere(this.state?.setup?.limitsRefresh, Date.now())) void this.refreshLimits();
   }
 
@@ -407,38 +461,46 @@ class AppState {
   }
 
   /** Between checks: records limits Claude saved by itself (a chat, the editor's usage panel). */
-  async followSavedLimits() {
+  private followRun = single(async () => {
     if (Object.keys(this.checkingLimits).length) return;
     await cli(["usage", "--follow", "--json"]);
-  }
+  });
 
   private announceLimits() {
     return emit(LIMITS_EVENT, Object.keys(this.checkingLimits)).catch(() => {});
   }
 
-  async refreshState() {
+  /** Asks for the state. After a change this never settles for an answer from before it. */
+  refreshState(): Promise<void> { return this.stateRun.fresh(); }
+
+  private stateRun = single(async () => {
     try {
       const rows = (["orca", "herdr"] as const).filter((t) => this.folderTabOn[t]).flatMap((t) => tabFolders(this.folderTabs[t]));
       const s = await cliJSON<StateReport>(["state", "--json", ...new Set(rows)]);
-      fmt.home = s.home;
-      this.state = s;
-      this.syncChosenEditors(s);
-      this.now = new Date();
-      this.loadError = undefined;
-      for (const pid of Object.keys(this.moving).map(Number)) {
-        const sess = s.sessions.find((x) => x.pid === pid);
-        if (!sess || sess.state !== "stale") delete this.moving[pid];
-      }
-      // A waiting chat that no longer runs has nothing left to continue.
-      for (const id of Object.keys(this.waitingChats)) {
-        if (!s.sessions.some((x) => x.conversationId === id)) delete this.waitingChats[id];
-      }
-      this.updateTray();
+      this.takeState(s);
       this.autoMoveChats();
       this.notifyLoginChanges(s);
+      if (this.view === "main" && (await onScreen("popover"))) this.passOn();
     } catch (e) {
       this.loadError = (e as Error).message;
     }
+  });
+
+  private takeState(s: StateReport) {
+    fmt.home = s.home;
+    this.state = s;
+    this.syncChosenEditors(s);
+    this.now = new Date();
+    this.loadError = undefined;
+    for (const pid of Object.keys(this.moving).map(Number)) {
+      const sess = s.sessions.find((x) => x.pid === pid);
+      if (!sess || sess.state !== "stale") delete this.moving[pid];
+    }
+    // A waiting chat that no longer runs has nothing left to continue.
+    for (const id of Object.keys(this.waitingChats)) {
+      if (!s.sessions.some((x) => x.conversationId === id)) delete this.waitingChats[id];
+    }
+    this.updateTray();
   }
 
   /** Login changes already told as a desktop notification (once each, per run of the app). */
@@ -518,7 +580,19 @@ class AppState {
     }
   }
 
-  async scanUsage() {
+  /** When token totals were last asked for. */
+  private usageAt = 0;
+
+  /** Only the open window shows token totals: hidden, nobody needs them. */
+  private async scanUsageIfShown() {
+    if (this.view !== "main" || Date.now() - this.usageAt < USAGE_EVERY_MS || !(await onScreen("main"))) return;
+    await this.usageRun.join();
+  }
+
+  scanUsage(): Promise<void> { return this.usageRun.fresh(); }
+
+  private usageRun = single(async () => {
+    this.usageAt = Date.now();
     this.scanning = true;
     void this.loadDelegateUsage();
     try {
@@ -532,7 +606,7 @@ class AppState {
     } finally {
       this.scanning = false;
     }
-  }
+  });
 
   /** Every delegated request summed per model and day. All of it is read (not only a range), so
    *  each model keeps its colour, which follows its all-time tokens. */
@@ -779,15 +853,18 @@ class AppState {
 
   /** Notes since when each stopped chat's account has room (the core keeps that in its resume
    *  log) and which chats can continue now. */
-  async checkStoppedChats() {
+  checkStoppedChats(): Promise<void> { return this.checkRun.fresh(); }
+
+  private checkRun = single(async () => {
     const out = await cli(["chats", "check", "--json"]);
     if (!out.ok) return;
     const check = JSON.parse(out.stdout) as ResumeCheck;
     this.dueChats = Object.fromEntries(check.due.map((d) => [d.conversationId, true as const]));
     if (this.view === "main" && resumesDueChats(this.resumeHosts) && check.due.length) {
-      await this.resumeDue(check.due.map((d) => d.conversationId));
+      // Not waited for: resuming takes a while, and the next check must not wait for it.
+      void this.resumeDue(check.due.map((d) => d.conversationId));
     }
-  }
+  });
 
   private resuming = false;
 
