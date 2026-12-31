@@ -78,7 +78,7 @@ struct FoldersView: View {
 
         if let problem = model.folderServersProblem {
             Notice(icon: "exclamationmark.triangle.fill", tone: .warning,
-                   text: "The tool servers folders leave out can't be read: \(problem). Chats start with every tool server until folder-servers.json is fixed or removed.")
+                   text: "The file that says which tool servers folders leave out can't be used: \(problem). Chats start with every tool server until folder-servers.json is fixed or removed.")
         }
 
         VStack(alignment: .leading, spacing: 8) {
@@ -336,6 +336,7 @@ private struct McpFolderMenu: View {
                     items.append(.divider)
                     items.append(.action("Use defaults") { model.mcp { try $0.setFolder(folder, on: [], off: []) } })
                 }
+                if let own = entry?.alsoOwn { items += [.divider, .note(ToolServers.ownToo(own))] }
                 return items
             }
         }

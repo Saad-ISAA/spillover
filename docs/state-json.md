@@ -169,7 +169,7 @@ changes this list.
 ### MCP logins
 
 `mcpLogins` holds `servers` (Spillover's MCP logins), `candidates` (servers in the accounts'
-settings that could move in), `folders` (the servers each listed folder's chats get) and `local`:
+settings that could move in), `folders` (the servers each listed folder's chats get, and `alsoOwn`: names of Spillover's servers that the folder's normal setup has too, which starts its own while Spillover's is off) and `local`:
 the servers the normal setup sets for one folder only (Claude's local scope), which other accounts
 never get. Each has `name`, `folder`, `kind` (`stdio`, `http` or `sse`), `signsInOnce` (sharing
 moves it into the MCP logins, still for that folder only; otherwise into the user scope, every
@@ -241,7 +241,7 @@ made first: `model`, `kind`, `made`, `runs`, `failures`, `videoSeconds`, `genera
 | Set a folder's model | `spillover folder model <folder> usual\|haiku\|sonnet\|opus` |
 | Send a folder's chats to a delegate tier, after the person accepted the `warning` | `spillover folder model <folder> --tier quick\|standard\|heavy --yes` |
 | Follow the folders above again | `spillover folder model <folder> --reset` |
-| The tool servers of a folder, by name, and which are left out | `spillover folder servers <folder> --json`: `folder`, `choice` (as `leftOutServers`), `servers` (each `name`, `from`, `process`: whether it runs on this computer, and a `warning` to accept first), `problem` |
+| The tool servers of a folder, by name, and which are left out | `spillover folder servers <folder> --json`: `folder`, `choice` (as `leftOutServers`), `servers` (each `name`, `from`, `process`: whether it runs on this computer, and a `warning` to accept first), `problem`, and `underMcp`: a sentence that Spillover's MCP servers are chosen elsewhere, when there are any |
 | Leave out tool servers | `spillover folder servers <folder> --leave-out <names> --yes`; `--none` for every server, `--reset` to follow the folders above |
 | Folders without an assignment | `spillover policy unassigned default`, `auto` or an account id |
 | Auto threshold, order | `spillover policy threshold <50-100>`, `spillover policy order <id,id,...>` |

@@ -32,6 +32,14 @@ export function origin(s: ToolServer): string {
   return s.process ? from : `${from} · remote, so leaving it out saves no memory`;
 }
 
+/** For the folder's MCP menu: servers whose name the normal setup has too (as `ToolServers.ownToo`). */
+export function ownToo(names: string[] | undefined): string | undefined {
+  if (!names?.length) return undefined;
+  return names.length === 1
+    ? `${names[0]} is also in your own setup. While it is off under MCP, chats start your own.`
+    : `${names.join(", ")} are also in your own setup. While one is off under MCP, chats start your own.`;
+}
+
 /** Where the ticks come from, when it is not this folder. */
 export function inherited(a: FolderServersAnswer): string | undefined {
   return a.choice && !a.choice.own ? `This folder follows ${fmt.shortFolder(a.choice.setOn)}. Saving gives it a choice of its own.` : undefined;

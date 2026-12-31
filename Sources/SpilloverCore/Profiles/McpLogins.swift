@@ -64,6 +64,9 @@ public struct McpLogins {
         public let on: [String]
         /// This folder itself has a rule (not only inherited ones).
         public let custom: Bool
+        /// Of all of Spillover's servers, those the folder's normal setup has too: turned off here, that
+        /// one starts instead. Nil when there are none.
+        public var alsoOwn: [String]? = nil
     }
 
     public struct Status: Encodable, Equatable, Sendable {
@@ -256,11 +259,12 @@ public struct McpLogins {
     /// For each folder: the servers its chats get, and whether it has its own rule.
     public func folderServers(_ folders: [String]) -> [FolderServers] {
         let store = load()
-        let rules = store.folders ?? [:]
+        let rules = store.folders ?? [:], own = ToolServers(env: env), names = store.servers.map(\.name)
         return folders.map { f in
-            FolderServers(
+            let also = own.alsoOwn(names, for: f)
+            return FolderServers(
                 folder: f, on: store.servers.filter { gets($0, folder: f, rules: rules) }.map(\.name),
-                custom: rules[stored(f, in: rules)] != nil)
+                custom: rules[stored(f, in: rules)] != nil, alsoOwn: also.isEmpty ? nil : also)
         }
     }
 

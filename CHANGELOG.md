@@ -10,6 +10,8 @@
   until they restart. It is off everywhere until you choose something; your tool servers stay set up,
   and hooks keep working. A server that hooks use says so first. It needs Claude Code
   2.1.195 or newer. When it can't be applied, the chat starts with every server and Health says why.
+  Spillover's own MCP servers stay under *MCP*, which now says when your own setup has a server of the
+  same name: that one starts while Spillover's is off.
 
 ## 0.1.34 (2026-12-31)
 

@@ -15,52 +15,93 @@ public struct ToolServers {
     }
 
     private let env: SBEnvironment
+    /// Files read once for several folders.
+    private final class Files { var states: [String: StateFile?] = [:] }
+    private let files = Files()
 
     public init(env: SBEnvironment) { self.env = env }
 
-    /// By name. `chosen` stay in the list when they are not set up any more, so they can be unticked.
+    /// By name, without Spillover's MCP servers: which of those a folder gets is chosen under MCP
+    /// (`underMcp`). `chosen` stay in the list when they are not set up any more, so they can be unticked.
     public func list(for folder: String, chosen: [String] = []) -> [Server] {
         var found: [String: Server] = [:]
-        func add(_ names: Names?, from: String, warning: (String) -> String? = { _ in nil }) {
+        func add(_ names: Names?, _ from: String, _ warning: (String) -> String?) {
             for (name, process) in names?.process ?? [:] where found[name] == nil && FolderServers.isName(name) {
                 found[name] = Server(name: name, from: from, process: process, warning: warning(name))
             }
         }
+        forEachPlace(folder, plugins: true, add)
+        let logins = McpLogins(env: env)
+        if logins.ownServer() != nil { add(Names([McpLogins.ownName: true]), "Spillover itself", { _ in nil }) }
+        for name in chosen where found[name] == nil { found[name] = Server(name: name, from: nil, process: false, warning: nil) }
+        for s in logins.servers() { found[s.name] = nil }
+        return found.values.sorted { $0.name < $1.name }
+    }
+
+    /// Which of `names` are also in the folder's normal setup (user-wide, for the folder, or in a
+    /// `.mcp.json`). Claude starts only Spillover's server of that name when the folder gets it, and
+    /// the other one when it does not (seen with 2.1.358).
+    func alsoOwn(_ names: [String], for folder: String) -> [String] {
+        guard !names.isEmpty else { return [] }
+        var own = Set<String>()
+        forEachPlace(folder, plugins: false) { names, _, _ in own.formUnion(names?.process.keys.map { $0 } ?? []) }
+        return names.filter(own.contains)
+    }
+
+    /// What the list says about Spillover's MCP servers; nil when there are none.
+    public func underMcp(for folder: String) -> String? {
+        let names = McpLogins(env: env).servers().map(\.name)
+        guard !names.isEmpty else { return nil }
+        let own = alsoOwn(names, for: folder)
+        return "Spillover's MCP servers (\(names.joined(separator: ", "))) are chosen under MCP, not here."
+            + (own.isEmpty ? "" : " " + Self.ownToo(own))
+    }
+
+    /// Said under MCP too, where turning one off would otherwise look like the end of it.
+    public static func ownToo(_ names: [String]) -> String {
+        names.count == 1
+            ? "\(names[0]) is also in your own setup. While it is off under MCP, chats start your own."
+            : "\(names.joined(separator: ", ")) are also in your own setup. While one is off under MCP, chats start your own."
+    }
+
+    /// Every place a folder's chats get servers from, except Spillover's.
+    private func forEachPlace(_ folder: String, plugins withPlugins: Bool, _ add: (Names?, String, (String) -> String?) -> Void) {
         let path = PathNormalizer.normalize(folder, caseInsensitive: env.caseInsensitivePaths, home: env.home.path)
         for profile in accounts(folder) {
             let sharing = ProfileSharing(env: env)
             let own = sharing.directory(of: profile)
             let settings = own.appendingPathComponent("settings.json")
-            let hooks = Self.hooksText(settings)
+            let hooks = withPlugins ? Self.hooksText(settings) : ""
             let warn = { (name: String) in Self.names(name, in: hooks) ? "A hook in your settings points Claude to this server's tools." : nil }
 
-            let state: StateFile? = Self.read(AccountUsageFetcher(env: env).stateFile(for: profile))
-            add(state?.mcpServers, from: "your setup", warning: warn)
+            let state = self.state(AccountUsageFetcher(env: env).stateFile(for: profile))
+            add(state?.mcpServers, "your setup", warn)
             if let shared = sharing.sharedMcpConfig(for: profile) {
-                let state: StateFile? = Self.read(shared)
-                add(state?.mcpServers, from: "your setup", warning: warn)
+                add(self.state(shared)?.mcpServers, "your setup", warn)
             }
             for (place, project) in state?.projects ?? [:] {
                 guard let servers = project.mcpServers, let path, let there = PathNormalizer.normalize(place, caseInsensitive: env.caseInsensitivePaths),
                     Self.covers(there.key, path.key) || Self.covers(path.key, there.key)
                 else { continue }
-                add(servers, from: "set for \(there.key == path.key ? "this folder" : URL(fileURLWithPath: place).lastPathComponent)", warning: warn)
+                add(servers, "set for \(there.key == path.key ? "this folder" : URL(fileURLWithPath: place).lastPathComponent)", warn)
             }
-            for plugin in plugins(own, settings: settings, folder: path?.display) {
-                add(plugin.servers, from: "the \(plugin.name) plugin") { plugin.warning($0) }
+            for plugin in withPlugins ? plugins(own, settings: settings, folder: path?.display) : [] {
+                add(plugin.servers, "the \(plugin.name) plugin") { plugin.warning($0) }
             }
         }
         var at = path.map { URL(fileURLWithPath: $0.display, isDirectory: true) }
         while let here = at {
-            let project: StateFile? = Self.read(here.appendingPathComponent(".mcp.json"))
-            add(project?.mcpServers, from: "\(here.lastPathComponent)'s .mcp.json")
+            // A folder's name as it is, wherever the sentence starts with a capital.
+            add(state(here.appendingPathComponent(".mcp.json"))?.mcpServers, "the .mcp.json of \(here.lastPathComponent)") { _ in nil }
             at = here.path == "/" ? nil : here.deletingLastPathComponent()
         }
-        let logins = McpLogins(env: env)
-        for s in logins.servers() { add(Names([s.name: !s.usesToken]), from: "Spillover's MCP servers") }
-        if logins.ownServer() != nil { add(Names([McpLogins.ownName: true]), from: "Spillover's MCP servers") }
-        for name in chosen where found[name] == nil { found[name] = Server(name: name, from: nil, process: false, warning: nil) }
-        return found.values.sorted { $0.name < $1.name }
+    }
+
+    private func state(_ file: URL) -> StateFile? {
+        if let known = files.states[file.path] { return known }
+        let read: StateFile? = Self.read(file)
+        files.states[file.path] = .some(read)
+        return read
     }
 
     // MARK: Files, names only

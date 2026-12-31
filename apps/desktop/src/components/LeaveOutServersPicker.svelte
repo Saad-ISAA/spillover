@@ -36,7 +36,7 @@
   {:else if !known}
     <Notice icon="warning" tone="warning" text="Spillover could not read this folder's tool servers. See Health." />
   {:else}
-    {#if known.problem}<Notice icon="warning" tone="warning" text="The saved choices can't be used ({known.problem}), so chats start with every tool server." />{/if}
+    {#if known.problem}<Notice icon="warning" tone="warning" text="The file with the saved choices can't be used ({known.problem}), so chats start with every tool server." />{/if}
     {#if !known.servers.length}<span class="t-body c-muted">No tool servers are set up for this folder.</span>{/if}
     <div class="col list">
       {#each known.servers as s (s.name)}
@@ -48,6 +48,7 @@
         </div>
       {/each}
     </div>
+    {#if known.underMcp}<span class="t-meta c-muted">{known.underMcp}</span>{/if}
     {#if from}<span class="t-meta c-muted">{from}</span>{/if}
     <span class="t-meta c-muted">{OPEN_CHATS}</span>
   {/if}
@@ -60,7 +61,7 @@
 </Modal>
 
 <style>
-  .list { gap: 10px; max-height: 50vh; overflow-y: auto; }
+  .list { gap: 10px; max-height: 50vh; overflow-y: auto; padding-right: 14px; }
   .about { padding-left: 20px; }
   .warn { color: var(--warning); }
 </style>

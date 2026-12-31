@@ -4,10 +4,10 @@
     left-out-servers-check.py <folder with the built spillover and spillover-launch>
 
 Everything is in a temporary home: stand-in tool servers (from the user's setup, the project and an
-installed plugin) that note when they start, hooks that note when they run, and a stand-in for the
+installed plugin, and two of Spillover's MCP servers) that note when they start, hooks that note when they run, and a stand-in for the
 Messages API on 127.0.0.1. No account, no network. Exits 77 when Claude Code is not installed.
 """
-import http.server, json, os, pwd, shutil, subprocess, sys, tempfile, threading
+import hashlib, http.server, json, os, pwd, shutil, subprocess, sys, tempfile, threading
 
 build = os.path.abspath(sys.argv[1])
 # Also in the home of the person logged in: the tests may run with a temporary HOME.
@@ -97,6 +97,13 @@ write(plugin + "/hooks/hooks.json", {"hooks": hook("plugin")})
 write(home + "/.spillover/profiles.json", "", 0o600)
 os.remove(home + "/.spillover/profiles.json")
 os.makedirs(home + "/shims", mode=0o700)
+# Spillover's MCP servers crm and wiki, signed in; what runs their bridge is a stand-in too.
+bridge = home + "/bridge"
+write(bridge, "#!/bin/sh\nn=${2#https://}\nexec %s -I %s/server.py mcp-${n%%%%.*} %s\n" % (sys.executable, home, log), 0o700)
+mcp = [{"name": n, "url": "https://%s.example/mcp" % n, "port": 34110 + i} for i, n in enumerate(["crm", "wiki"])]
+write(home + "/.spillover/mcp/servers.json", {"node": bridge, "servers": mcp})
+for s in mcp:
+    write("%s/.spillover/mcp/auth/%s/mcp-remote-v1/%s_tokens.json" % (home, s["name"], hashlib.md5(s["url"].encode()).hexdigest()), "{}")
 shutil.copy(build + "/spillover-launch", home + "/shims/claude")
 
 api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), API)
@@ -136,19 +143,35 @@ try:
     settings = json.load(open(home + "/.claude/settings.json"))
     write(home + "/.claude/settings.json", {**settings, "enableAllProjectMcpServers": True, "hooks": hook("user")})
     given = json.dumps({"hooks": hook("given")})
-    every, kept = ["maps", "tickets", "project", "search"], ["tickets", "project"]
+    every, kept = ["maps", "tickets", "project", "search", "mcp-crm"], ["tickets", "project", "mcp-crm"]
+    under_mcp = [build + "/spillover", "mcp", "folder", work, "--only"]
+    run(*under_mcp, "crm")
 
-    chat("every server without a choice", every, ["user", "plugin", "given"], "--settings", given)
+    chat("every server without a choice, and none that is off under MCP", every, ["user", "plugin", "given"], "--settings", given)
     leave = [build + "/spillover", "folder", "servers", work, "--leave-out", "maps,plugin:notes:search"]
     r = run(*leave)
     check("asks before leaving out the server of a plugin with hooks", r.returncode != 0 and "notes plugin's hooks" in r.stderr + r.stdout, r.stdout + r.stderr)
+    r = run(*leave[:-1], "maps,crm", "--yes")
+    check("one of Spillover's MCP servers is not left out here", r.returncode != 0 and "spillover mcp folder" in r.stderr, r.stdout + r.stderr)
     r = run(*leave, "--yes")
     check("chosen", r.returncode == 0, r.stdout + r.stderr)
     session = chat("a new chat starts without them, hooks run", kept, ["user", "plugin", "given"], "--settings", given)
     write(home + "/given.json", given)
     chat("also with a settings file", kept, ["user", "plugin", "given"], "--settings", home + "/given.json")
     chat("a resumed chat too", kept, ["user", "plugin"], "--resume", session)
+    run(*under_mcp, "crm,wiki")
+    chat("one turned on under MCP starts", kept + ["mcp-wiki"], ["user", "plugin"])
+    run(*under_mcp, "crm")
+    setup = json.load(open(home + "/.claude.json"))
+    write(home + "/.claude.json", {**setup, "mcpServers": {**setup["mcpServers"], "crm": server("own-crm"), "wiki": server("own-wiki")}})
+    chat("of two with one name Spillover's starts, and your own while it is off", kept + ["own-wiki"], ["user", "plugin"])
+    r = run(*under_mcp, "crm")
+    check("and the command says so", "crm, wiki are also in your own setup" in r.stdout, r.stdout + r.stderr)
+    write(home + "/.claude.json", {**json.load(open(home + "/.claude.json")), "mcpServers": setup["mcpServers"]})
+    copies = home + "/.spillover/cache/chat-settings"
+    check("the settings file was copied", len(os.listdir(copies)) == 1)
     r = run(build + "/spillover", "folder", "servers", work, "--reset")
+    check("no copy is left without a choice", os.listdir(copies) == [], str(os.listdir(copies)))
     chat("all of them back after a reset", every, ["user", "plugin"], "--resume", session)
 finally:
     api.shutdown()

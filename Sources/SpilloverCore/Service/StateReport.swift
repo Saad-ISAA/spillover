@@ -406,6 +406,7 @@ extension StateReport {
         report.folderModelsProblem = models.problem
         report.folderModelChoices = models.choices()
         report.folderServersProblem = servers.problem
+        LeftOutServers.removeUnused(env: env)
         report.mcpServer = McpServerState(installed: McpLogins(env: env).ownServer() != nil, opsBot: OpsBot(env: env).current()?.name)
         return report
     }

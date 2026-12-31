@@ -64,6 +64,8 @@ extension Commands {
         let choice: FolderServers.Choice?
         let servers: [ToolServers.Server]
         let problem: String?
+        /// That Spillover's MCP servers are chosen elsewhere; nil without any.
+        let underMcp: String?
     }
 
     /// `spillover folder servers …`: the tool servers (MCP) a folder's chats start without. Names
@@ -82,6 +84,8 @@ extension Commands {
         } else if let list = args.option("leave-out") {
             let names = list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             guard !names.isEmpty else { throw CLIError.usage(Self.folderUsage) }
+            let underMcp = McpLogins(env: env).servers().map(\.name)
+            if let name = names.first(where: underMcp.contains) { throw FolderServers.Failure.underMcp(name, folder: folder) }
             let before = store.choice(for: folder)?.leaveOut ?? []
             let known = ToolServers(env: env).list(for: folder, chosen: before)
             if let unknown = names.first(where: { n in !known.contains { $0.name == n } }) {
@@ -93,13 +97,15 @@ extension Commands {
         }
         let choice = store.choice(for: folder)
         let servers = ToolServers(env: env).list(for: folder, chosen: choice?.leaveOut ?? [])
-        if args.flag("json") { return try Out.json(ServersAnswer(folder: folder, choice: choice, servers: servers, problem: store.problem)) }
-        if let problem = store.problem { Out.line("The saved choices can't be used (\(problem)), so chats start with every tool server.") }
+        let underMcp = ToolServers(env: env).underMcp(for: folder)
+        if args.flag("json") { return try Out.json(ServersAnswer(folder: folder, choice: choice, servers: servers, problem: store.problem, underMcp: underMcp)) }
+        if let problem = store.problem { Out.line("The file with the saved choices can't be used (\(problem)), so chats start with every tool server.") }
         let out = Set(choice?.leaveOut ?? [])
         if servers.isEmpty { Out.line("No tool servers are set up for this folder.") }
         Out.table(servers.map { s in
             [out.contains(s.name) ? "left out" : "on", s.name, s.from ?? "not set up here now", s.process || s.from == nil ? "" : "remote, uses no memory here"]
         })
+        if let underMcp { Out.line(underMcp) }
         if let choice { Out.line("\(out.isEmpty ? "Every tool server is on" : "Left out: \(out.sorted().joined(separator: ", "))") (set on \(choice.setOn)).") }
         if changes > 0 { Out.line(FolderServers.about + " " + FolderServers.runningChats) }
     }

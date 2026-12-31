@@ -193,6 +193,112 @@ final class FolderServersTests: XCTestCase {
         XCTAssertFalse(Doctor(env: box.env, keychain: nil).run().contains { $0.id.hasPrefix("folder-servers") })
     }
 
+    /// Rules and hooks hold whole commands, so a key can be in a text as well as under a name.
+    func testNoCopyIsMadeOfASettingsFileWhoseTextMayHoldAKey() throws {
+        let box = try box()
+        try FolderServers(env: box.env).set(folder: path(box, "Code"), leaveOut: ["maps"])
+        let rule = { (r: String) in #"{"permissions":{"allow":["\#(r)"]}}"# }
+        let hook = { (kind: String, value: String) in #"{"hooks":{"Stop":[{"hooks":[{"type":"\#(kind)","\#(kind == "http" ? "url" : "command")":"\#(value)"}]}]}}"# }
+        let refused = [
+            rule("Bash(curl -H 'Authorization: Bearer made-up' example.com)"), rule("Bash(curl -u me:made-up example.com)"),
+            rule("Bash(login --password made-up)"), rule("Bash(OPENAI_KEY=made-up run)"), rule("Bash(run a1b2c3d4e5f6a7b8c9d0e1f2)"),
+            rule("Bash(run 0f8fad5b-d9cb-469f-a165-70867728950e)"), rule("Bash(git clone https://me:made-up@example.com/x)"),
+            hook("command", "notify --token made-up"), hook("http", "https://example.com/hook?key=made-up"),
+            #"{"Authorization":"made-up"}"#, #"{"private_key":"made-up"}"#, #"{"x":{"a1b2c3d4e5f6a7b8c9d0e1f2":true}}"#,
+        ]
+        for text in refused {
+            try box.write("Code/mine.json", text)
+            XCTAssertEqual(try plan(box, "Code", ["--settings", "mine.json"]).fullArgs, ["--settings", "mine.json"], text)
+            XCTAssertTrue(outcome(box).contains(LeftOutServers.startedWithAll + "settings-keys"), text)
+        }
+        XCTAssertEqual(try copies(box), [])
+        // Everyday settings are not taken for keys.
+        for text in [
+            rule("Bash(git log --author=me)"), rule("mcp__plugin_notes_search__find"), hook("command", "~/.nvm/versions/node/v20.10.0/bin/node /opt/tools/on-stop.js"),
+            #"{"model":"claude-opus-4-1-20250805","includeCoAuthoredBy":"no","$schema":"https://json.schemastore.org/claude-code-settings.json"}"#,
+        ] {
+            try box.write("Code/mine.json", text)
+            XCTAssertEqual(try denied(plan(box, "Code", ["--settings", "mine.json"])), ["maps"], text)
+        }
+    }
+
+    private func copies(_ box: Sandbox) throws -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: LeftOutServers.copies(box.env).path)) ?? []).sorted()
+    }
+
+    func testACopyStaysWhileItsChatRunsAndGoesWithTheLastChoice() throws {
+        let box = try box(), store = FolderServers(env: box.env)
+        try store.set(folder: path(box, "Code"), leaveOut: ["maps"])
+        try store.set(folder: path(box, "Code/wallet"), leaveOut: ["tickets"])
+        try box.write("Code/mine.json", #"{"model":"opus"}"#)
+        _ = try plan(box, "Code", ["--settings", "mine.json"])
+        let mine = try XCTUnwrap(copies(box).first)
+        XCTAssertTrue(mine.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)-"), mine)
+        // Of a process that is gone (above every system's highest process id).
+        let folder = LeftOutServers.copies(box.env), gone = "99999999-0123456789abcdef.json", old = "99999998-0123456789abcdef.json"
+        func add(_ name: String, minutes: Double = 0) throws {
+            try Data("{}".utf8).write(to: folder.appendingPathComponent(name))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60 * minutes)], ofItemAtPath: folder.appendingPathComponent(name).path)
+        }
+        try add(gone)
+        try add(old, minutes: 20)
+        // Still named by a process: kept. Not known what runs: kept.
+        let ps = FakeRunner()
+        ps.handler = { _, _ in CommandResult(status: 0, stdout: "claude --settings=\(folder.path)/\(old)\n") }
+        LeftOutServers.removeUnused(env: box.env, runner: ps)
+        XCTAssertEqual(try copies(box), [mine, gone, old].sorted())
+        try add(old, minutes: 20)
+        ps.handler = { _, _ in CommandResult(status: 1) }
+        LeftOutServers.removeUnused(env: box.env, runner: ps)
+        XCTAssertEqual(try copies(box), [mine, gone, old].sorted())
+        // One choice goes, another is left: only the older copy goes.
+        try store.reset(folder: path(box, "Code"))
+        XCTAssertEqual(try copies(box), [mine, gone].sorted())
+        // The last one goes: only the copy of the chat that runs is left.
+        try store.reset(folder: path(box, "Code/wallet"))
+        XCTAssertEqual(try copies(box), [mine])
+        // The app's regular look removes the copy of a chat that ended later.
+        try add(gone)
+        _ = StateReport.build(env: box.env)
+        XCTAssertEqual(try copies(box), [mine])
+    }
+
+    func testALongListNeverStopsAChat() throws {
+        let box = try box()
+        let names = (0..<900).map { "\($0)-" + String(repeating: "n", count: 180) }
+        try FolderServers(env: box.env).set(folder: path(box, "Code"), leaveOut: names)
+        for args in [["-c"], ["--settings", "{}"]] {
+            XCTAssertEqual(try plan(box, "Code", args).fullArgs, args)
+            XCTAssertTrue(outcome(box).contains(LeftOutServers.startedWithAll + "settings-too-long"))
+        }
+    }
+
+    func testASettingsFileBehindALinkIsMerged() throws {
+        let box = try box()
+        try FolderServers(env: box.env).set(folder: path(box, "Code"), leaveOut: ["maps"])
+        let real = try box.write("dotfiles/mine.json", #"{"model":"opus"}"#)
+        try FileManager.default.createSymbolicLink(atPath: path(box, "Code/link.json"), withDestinationPath: real.path)
+        let made = try plan(box, "Code", ["--settings", "link.json"])
+        XCTAssertEqual(try denied(made), ["maps"])
+        XCTAssertEqual(try settings(made)?["model"], .string("opus"))
+    }
+
+    /// Claude takes the last of two; only one of them is read here.
+    func testSettingsWithANameTwiceAreNotMerged() throws {
+        let box = try box()
+        try FolderServers(env: box.env).set(folder: path(box, "Code"), leaveOut: ["maps"])
+        for text in [#"{"model":"first","model":"last"}"#, #"{"a":[{"b":{"c":1,"\u0063":2}}]}"#] {
+            try box.write("Code/mine.json", text)
+            for given in [text, "mine.json"] {
+                XCTAssertEqual(try plan(box, "Code", ["--settings", given]).fullArgs, ["--settings", given])
+                XCTAssertTrue(outcome(box).contains(LeftOutServers.startedWithAll + "settings-repeated"), given)
+            }
+        }
+        // Colons and quotes inside texts are not names.
+        let fine = #"{"a":"x: \"b\": \\","b":{"a":["c:d",{"a":null}]}}"#
+        XCTAssertEqual(try denied(plan(box, "Code", ["--settings", fine])), ["maps"])
+    }
+
     func testAnOldClaudeStartsAsUsual() throws {
         let box = try box()
         try FolderServers(env: box.env).set(folder: path(box, "Code"), leaveOut: ["maps"])
@@ -207,6 +313,9 @@ final class FolderServersTests: XCTestCase {
         XCTAssertEqual(try start("ext/anthropic.claude-code-2.2.0-linux-x64/resources/native-binary/claude").count, 2)
         try box.write("npm/@anthropic-ai/claude-code/package.json", #"{"name":"@anthropic-ai/claude-code","version":"2.0.30"}"#)
         XCTAssertEqual(try start("npm/@anthropic-ai/claude-code/bin/claude"), ["-c"])
+        // Another program's version is not Claude's.
+        try box.write(".nodenv/versions/20.10.0/lib/node_modules/@anthropic-ai/claude-code/package.json", #"{"name":"@anthropic-ai/claude-code","version":"2.0.30"}"#)
+        XCTAssertEqual(try start(".nodenv/versions/20.10.0/lib/node_modules/@anthropic-ai/claude-code/bin/claude"), ["-c"])
         // An unknown one gets the list: one that does not know it ignores it.
         XCTAssertEqual(try start("bin/claude").count, 2)
         try box.mkdir("links")
@@ -295,6 +404,43 @@ final class FolderServersTests: XCTestCase {
         XCTAssertEqual(state.folders.first { $0.path == path(box, "Code/shop") }?.leftOutServers?.own, true)
         XCTAssertEqual(state.folders.first { $0.path == path(box, "Code/shop/api") }?.leftOutServers?.leaveOut, ["maps"])
         XCTAssertNil(state.folders.first { $0.path == path(box, "Code") }?.leftOutServers)
+    }
+
+    // MARK: Spillover's MCP servers
+
+    /// Which of those a folder gets is chosen under MCP, and nowhere else.
+    func testAServerOfSpilloversIsChosenInOnePlace() throws {
+        let box = try box(), store = FolderServers(env: box.env), folder = path(box, "Code/shop")
+        try store.set(folder: folder, leaveOut: ["maps", "crm"])
+        XCTAssertEqual(try denied(plan(box, "Code/shop", ["-c"])), ["crm", "maps"])
+        XCTAssertNil(ToolServers(env: box.env).underMcp(for: folder))
+        // Later Spillover gets a server of that name.
+        let rules = #""folders":{"\#(folder)":{"on":[],"off":["wiki"]}}"#
+        try box.write(".spillover/mcp/servers.json", #"{"servers":[{"name":"crm","url":"https://crm.example/mcp","port":34110},{"name":"wiki","url":"https://wiki.example/mcp","port":34111}],\#(rules)}"#)
+        XCTAssertEqual(try denied(plan(box, "Code/shop", ["-c"])), ["maps"])
+        XCTAssertEqual(store.choice(for: folder)?.leaveOut, ["maps"])
+        let tools = ToolServers(env: box.env)
+        XCTAssertEqual(tools.list(for: folder, chosen: ["crm", "maps"]).map(\.name), ["maps"])
+        XCTAssertThrowsError(try store.set(folder: folder, leaveOut: ["maps", "wiki"])) {
+            XCTAssertEqual($0 as? FolderServers.Failure, .underMcp("wiki", folder: folder))
+            XCTAssertTrue($0.localizedDescription.contains("spillover mcp folder"), $0.localizedDescription)
+        }
+        let said = try XCTUnwrap(tools.underMcp(for: folder))
+        XCTAssertTrue(said.contains("crm, wiki") && said.contains("chosen under MCP") && !said.contains("own setup"), said)
+        XCTAssertNil(McpLogins(env: box.env).folderServers([folder]).first?.alsoOwn)
+
+        // One the folder's own setup has too starts from there while it is off under MCP: both say so.
+        try box.write(".claude.json", #"{"mcpServers":{"wiki":{"command":"x"}}}"#)
+        try box.write("Code/.mcp.json", #"{"mcpServers":{"crm":{"command":"x"}}}"#)
+        XCTAssertEqual(McpLogins(env: box.env).folderServers([folder, path(box, "Other")]).map(\.alsoOwn), [["crm", "wiki"], ["wiki"]])
+        XCTAssertTrue(try XCTUnwrap(ToolServers(env: box.env).underMcp(for: folder)).contains(ToolServers.ownToo(["crm", "wiki"])))
+        XCTAssertEqual(ToolServers(env: box.env).list(for: folder).map(\.name), [])
+    }
+
+    func testAFoldersNameStaysAsItIs() throws {
+        let box = try box()
+        try box.write("Code/shop/.mcp.json", #"{"mcpServers":{"project":{"command":"x"}}}"#)
+        XCTAssertEqual(ToolServers(env: box.env).list(for: path(box, "Code/shop")).first?.from, "the .mcp.json of shop")
     }
 
     // MARK: The real Claude

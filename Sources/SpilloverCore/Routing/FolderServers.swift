@@ -32,6 +32,8 @@ public struct FolderServers {
         case folderMissing(String)
         case unreadable(String)
         case badName(String)
+        /// One of Spillover's own MCP servers: a folder gets those, or not, under MCP.
+        case underMcp(String, folder: String)
 
         public var errorDescription: String? {
             switch self {
@@ -39,6 +41,8 @@ public struct FolderServers {
             case .folderMissing(let p): return "Folder does not exist: \(p)"
             case .unreadable(let why): return "\(FolderServers.fileName) can't be used: \(why). Nothing was changed."
             case .badName(let n): return "'\(n)' can't be used as a tool server's name here."
+            case .underMcp(let n, let folder):
+                return "'\(n)' is one of Spillover's MCP servers. Which of those a folder gets is chosen with: spillover mcp folder \"\(folder)\" --only <names>"
             }
         }
     }
@@ -85,9 +89,18 @@ public struct FolderServers {
 
     public func choice(for folder: String) -> Choice? { choices().choice(for: folder) }
 
+    /// Whether any folder leaves a server out. True when that can't be told.
+    var leavesAnyOut: Bool { (try? load()).map { $0.folders.contains { !$0.leaveOut.isEmpty } } ?? true }
+
+    /// Spillover's MCP servers are not left out here, also when one got its name after the choice:
+    /// a server is chosen in one place only.
     private func choices(_ file: File) -> Choices {
-        Choices(
-            rows: Dictionary(file.folders.compactMap { r in Self.key(r.folder, env).map { ($0, r) } }, uniquingKeysWith: { a, _ in a }),
+        let underMcp = file.folders.isEmpty ? [] : Set(McpLogins(env: env).servers().map(\.name))
+        return Choices(
+            rows: Dictionary(
+                file.folders.compactMap { r in
+                    Self.key(r.folder, env).map { ($0, Row(folder: r.folder, leaveOut: r.leaveOut.filter { !underMcp.contains($0) })) }
+                }, uniquingKeysWith: { a, _ in a }),
             table: RouteTable(routes: file.folders.map { Route(folder: $0.folder, profileId: "") }, caseInsensitive: env.caseInsensitivePaths),
             env: env)
     }
@@ -103,6 +116,8 @@ public struct FolderServers {
             throw Failure.folderMissing(path.display)
         }
         for n in names where !Self.isName(n) { throw Failure.badName(n) }
+        let underMcp = names.isEmpty ? [] : McpLogins(env: env).servers().map(\.name)
+        if let n = names.first(where: underMcp.contains) { throw Failure.underMcp(n, folder: path.display) }
         try change { file in
             file.folders.removeAll { Self.key($0.folder, env) == path.key }
             guard !names.isEmpty || choices(file).choice(for: path.display)?.leaveOut.isEmpty == false else { return }
@@ -158,5 +173,6 @@ public struct FolderServers {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try SafeFS.writeAtomic(try encoder.encode(now), to: file)
         }
+        LeftOutServers.removeUnused(env: env)
     }
 }

@@ -79,7 +79,7 @@
     {/if}
 
     {#if app.state?.folderServersProblem}
-      <Notice icon="warning" tone="warning" text="The tool servers folders leave out can't be read: {app.state.folderServersProblem}. Chats start with every tool server until folder-servers.json is fixed or removed." />
+      <Notice icon="warning" tone="warning" text="The file that says which tool servers folders leave out can't be used: {app.state.folderServersProblem}. Chats start with every tool server until folder-servers.json is fixed or removed." />
     {/if}
 
     <div class="col" style="gap:8px">

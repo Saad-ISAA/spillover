@@ -18,6 +18,7 @@ enum LeftOutServers {
         case otherList = "settings-list"
         case keys = "settings-keys"
         case relative = "settings-relative"
+        case repeated = "settings-repeated"
         case tooLong = "settings-too-long"
         case notSaved = "settings-not-saved"
 
@@ -29,7 +30,8 @@ enum LeftOutServers {
             case .otherList: return "the settings it was started with (--settings) have a deniedMcpServers that is not a list"
             case .keys: return "the settings file it was started with (--settings) can hold keys, and Spillover makes no copy of those"
             case .relative: return "the settings file it was started with (--settings) has rules that depend on where the file is"
-            case .tooLong: return "the settings it was started with (--settings) are too long to add to"
+            case .repeated: return "the settings it was started with (--settings) have the same name twice in one place"
+            case .tooLong: return "the settings to start it with would be too long"
             case .notSaved: return "its settings could not be written"
             }
         }
@@ -38,20 +40,19 @@ enum LeftOutServers {
     /// The argument to add after Claude's own, or why there is none.
     static func argument(leavingOut names: [String], args: [String], cwd: String, executable: String, env: SBEnvironment) -> Result<String, Failure> {
         if let version = version(of: executable), version.lexicographicallyPrecedes(since) { return .failure(.init(.oldClaude)) }
-        guard let given = given(in: args) else { return merged([:], names).map(inline) }
+        guard let given = given(in: args) else { return merged([:], names).flatMap(inline) }
         // As Claude tells them apart: braces around it is JSON, anything else a file.
         let text = given.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("{"), text.hasSuffix("}") {
             guard let settings = object(Data(text.utf8)) else { return .failure(.init(.unreadable)) }
-            return merged(settings, names).flatMap { data in
-                // One argument can hold 128 KB on Linux; more would keep Claude from starting.
-                data.count < 100_000 ? .success(inline(data)) : .failure(.init(.tooLong))
-            }
+            if repeats(Data(text.utf8), settings) { return .failure(.init(.repeated)) }
+            return merged(settings, names).flatMap(inline)
         }
-        let file = URL(fileURLWithPath: given, relativeTo: URL(fileURLWithPath: cwd, isDirectory: true))
+        let file = URL(fileURLWithPath: given, relativeTo: URL(fileURLWithPath: cwd, isDirectory: true)).resolvingSymlinksInPath()
         guard !given.isEmpty, let about = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), about.isRegularFile == true,
-            about.fileSize ?? .max <= 2 << 20, let settings = (try? Data(contentsOf: file)).flatMap(object)
+            about.fileSize ?? .max <= 2 << 20, let text = try? Data(contentsOf: file), let settings = object(text)
         else { return .failure(.init(.unreadable)) }
+        if repeats(text, settings) { return .failure(.init(.repeated)) }
         if holdsKeys(.object(settings)) { return .failure(.init(.keys)) }
         if dependsOnPlace(settings) { return .failure(.init(.relative)) }
         // Not on the command line, which other users can read: in an owner-only file.
@@ -73,7 +74,37 @@ enum LeftOutServers {
         return o
     }
 
-    private static func inline(_ data: Data) -> String { "--settings=" + String(decoding: data, as: UTF8.self) }
+    /// One argument can hold 128 KB on Linux; more would keep Claude from starting.
+    private static func inline(_ data: Data) -> Result<String, Failure> {
+        data.count < 100_000 ? .success("--settings=" + String(decoding: data, as: UTF8.self)) : .failure(.init(.tooLong))
+    }
+
+    /// Whether an object in the text has a name twice. Claude takes the last value, and what was
+    /// read here holds only one of them, so merging could change a setting: the text then has more
+    /// names than were read.
+    static func repeats(_ text: Data, _ read: [String: JSONValue]) -> Bool {
+        func count(_ v: JSONValue) -> Int {
+            switch v {
+            case .array(let all): return all.reduce(0) { $0 + count($1) }
+            case .object(let all): return all.values.reduce(all.count) { $0 + count($1) }
+            default: return 0
+            }
+        }
+        // In valid JSON a colon outside a string follows a name, and nothing else has one.
+        var names = 0, inString = false, escaped = false
+        for byte in text {
+            if escaped {
+                escaped = false
+            } else if inString {
+                if byte == UInt8(ascii: "\\") { escaped = true } else if byte == UInt8(ascii: "\"") { inString = false }
+            } else if byte == UInt8(ascii: "\"") {
+                inString = true
+            } else if byte == UInt8(ascii: ":") {
+                names += 1
+            }
+        }
+        return names != count(.object(read))
+    }
 
     private static func merged(_ settings: [String: JSONValue], _ names: [String]) -> Result<Data, Failure> {
         var settings = settings
@@ -110,20 +141,35 @@ enum LeftOutServers {
         return found
     }
 
-    /// Environment variables, headers and anything named like a key.
+    /// Whether the settings may hold a key: environment variables, headers, anything named like a
+    /// key, and any text that speaks of one or looks like one (a rule or a hook can hold a whole
+    /// command). It refuses rather too much. No check can know every key: one that looks like an
+    /// ordinary word is not found (docs/threat-model.md).
     static func holdsKeys(_ value: JSONValue) -> Bool {
         switch value {
         case .array(let all): return all.contains(where: holdsKeys)
         case .object(let all):
             return all.contains { key, value in
-                if holdsKeys(value) { return true }
+                if holdsKeys(value) || looksLikeKey(key) { return true }
                 if value == .object([:]) || value == .string("") || value == .null { return false }
                 if case .bool = value { return false }
-                let k = key.lowercased()
-                return ["env", "headers"].contains(k) || ["apikey", "api_key", "token", "secret", "password", "credential"].contains { k.contains($0) }
+                return ["env", "headers"].contains(key.lowercased()) || speaksOfKey(key)
             }
+        case .string(let text): return speaksOfKey(text) || looksLikeKey(text)
         default: return false
         }
+    }
+
+    private static func speaksOfKey(_ text: String) -> Bool {
+        text.range(
+            of: #"(?i)auth(?!or)|authoriz|bearer|passw|passphrase|\bpass\b|\bpwd\b|secret|credential|cookie|token|(api|private|access|signing|ssh|encryption)[ _-]?key|key\s*[=:]|://[^/\s]+@|(^|\s)(-u|--user)[ =]?\S+:"#,
+            options: .regularExpression) != nil
+    }
+
+    /// A long run of letters and digits, or an id such as 8-4-4-4-12.
+    private static func looksLikeKey(_ text: String) -> Bool {
+        Redaction.scrub(text) != text
+            || text.range(of: #"(?=[A-Za-z_+=]*[0-9])(?=[0-9_+=]*[A-Za-z])[A-Za-z0-9_+=]{20,}|[0-9]{20,}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"#, options: .regularExpression) != nil
     }
 
     /// Claude reads a rule such as `Edit(/src/**)`, and the sandbox's folders, from the place of
@@ -141,19 +187,43 @@ enum LeftOutServers {
     }
 
     private static func save(_ data: Data, env: SBEnvironment) throws -> URL {
-        let folder = env.paths.root.appendingPathComponent("cache/chat-settings", isDirectory: true)
+        let folder = copies(env)
         try SafeFS.ensureDir(folder)
-        let fm = FileManager.default
-        let file = folder.appendingPathComponent(String(format: "%016llx.json", stableHash(data)))
+        // The launcher becomes Claude and keeps its process id, so the name says whose copy it is.
+        let file = folder.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(String(format: "%016llx", stableHash(data))).json")
         try SafeFS.writeAtomic(data, to: file)
-        // Copies no chat was started with for a month.
-        for old in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            guard let at = try? old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                at < Date(timeIntervalSinceNow: -30 * 86400)
-            else { continue }
-            try? fm.removeItem(at: old)
-        }
+        removeUnused(env: env)
         return file
+    }
+
+    static func copies(_ env: SBEnvironment) -> URL { env.paths.root.appendingPathComponent("cache/chat-settings", isDirectory: true) }
+
+    /// Removes the copies no running chat was started with: at once when no folder leaves anything
+    /// out any more, otherwise after ten minutes. Claude Code 2.1.358 reads the file only as it
+    /// starts, but nothing promises that, so a running chat keeps its copy.
+    static func removeUnused(env: SBEnvironment, runner: CommandRunning = SystemCommandRunner()) {
+        let fm = FileManager.default
+        guard let all = try? fm.contentsOfDirectory(at: copies(env), includingPropertiesForKeys: nil), !all.isEmpty else { return }
+        let none = !FolderServers(env: env).leavesAnyOut
+        let ended = all.filter { file in
+            if let pid = file.lastPathComponent.split(separator: "-").first.flatMap({ Int32($0) }), SessionControl.isRunning(pid) { return false }
+            let made = (try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+            return none || made.map { $0 < Date(timeIntervalSinceNow: -600) } == true
+        }
+        guard !ended.isEmpty else { return }
+        // A chat Claude itself started again, in the background say, has another process id but
+        // still names the file. Without the list of processes nothing is removed.
+        guard let ps = ["/bin/ps", "/usr/bin/ps"].first(where: fm.isExecutableFile) else { return }
+        let running = runner.run(ps, ["-A", "-ww", "-o", "args="], env: nil, timeout: 10)
+        guard running.succeeded, !running.stdout.isEmpty else { return }
+        for file in ended {
+            if running.stdout.contains(file.lastPathComponent) {
+                // Not asked about again for ten minutes.
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            } else {
+                try? fm.removeItem(at: file)
+            }
+        }
     }
 
     // MARK: Claude's version
@@ -162,7 +232,7 @@ enum LeftOutServers {
     /// npm package; nil when neither says. Claude is not run for it: that would hold up every start.
     static func version(of executable: String) -> [Int]? {
         let real = URL(fileURLWithPath: executable).resolvingSymlinksInPath()
-        let pattern = #"(/versions/|claude-code[-/@])(\d+\.\d+\.\d+)"#
+        let pattern = #"(/claude/versions/|claude-code[-/@])(\d+\.\d+\.\d+)"#
         if let found = real.path.range(of: pattern, options: .regularExpression) {
             return numbers(real.path[found])
         }

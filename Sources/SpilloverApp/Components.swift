@@ -521,6 +521,7 @@ struct LeaveOutServersSheet: View {
     let folder: String
     @State private var out: Set<String> = []
     @State private var servers: [ToolServers.Server]?
+    @State private var underMcp: String?
 
     private func origin(_ s: ToolServers.Server) -> String {
         guard let from = s.from else { return "Not set up here now" }
@@ -540,7 +541,7 @@ struct LeaveOutServersSheet: View {
                     .font(TypeScale.body).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
             if let problem = model.folderServersProblem {
-                meta("The saved choices can't be used (\(problem)), so chats start with every tool server.", Ink.warning)
+                meta("The file with the saved choices can't be used (\(problem)), so chats start with every tool server.", Ink.warning)
             }
             if let servers {
                 if servers.isEmpty { Text("No tool servers are set up for this folder.").font(TypeScale.body).foregroundStyle(Ink.muted) }
@@ -558,12 +559,15 @@ struct LeaveOutServersSheet: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // Clear of a scroll bar that is always shown.
+                    .padding(.trailing, 14)
                 }
                 .frame(maxHeight: 360)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 meta("Reading the folder's tool servers…", Ink.faint)
             }
+            if let underMcp { meta(underMcp, Ink.muted) }
             if let choice, !choice.own {
                 meta("This folder follows \(Fmt.shortFolder(choice.setOn)). Saving gives it a choice of its own.", Ink.muted)
             }
@@ -591,7 +595,12 @@ struct LeaveOutServersSheet: View {
         .task {
             let env = model.env, folder = folder, chosen = model.folderServers.choice(for: folder)?.leaveOut ?? []
             out = Set(chosen)
-            servers = await Task.detached(priority: .userInitiated) { ToolServers(env: env).list(for: folder, chosen: chosen) }.value
+            let read = await Task.detached(priority: .userInitiated) {
+                let all = ToolServers(env: env)
+                return (servers: all.list(for: folder, chosen: chosen), underMcp: all.underMcp(for: folder))
+            }.value
+            underMcp = read.underMcp
+            servers = read.servers
         }
     }
 }

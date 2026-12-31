@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inherited, leaveOutArgs, leftOutLine, menuTitle, origin } from "./folderServers";
+import { inherited, leaveOutArgs, leftOutLine, menuTitle, origin, ownToo } from "./folderServers";
 
 const left = (leaveOut: string[], setOn = "/work/shop") => ({ leaveOut, setOn, own: setOn === "/work/shop" });
 
@@ -20,6 +20,16 @@ describe("leaving out tool servers", () => {
     expect(leftOutLine("/work/shop/api", left(["a"]))).toContain("(from /work/shop)");
     expect(inherited({ folder: "/work/shop", servers: [], choice: left(["a"]) })).toBeUndefined();
     expect(inherited({ folder: "/work/shop", servers: [], choice: left(["a"], "/work") })).toContain("follows /work");
+  });
+
+  it("keeps a folder's name as it is", () => {
+    expect(origin({ name: "a", from: "the .mcp.json of shop-app", process: true })).toBe("The .mcp.json of shop-app");
+  });
+
+  it("says when a server turned off under MCP starts from the normal setup", () => {
+    expect(ownToo(undefined)).toBeUndefined();
+    expect(ownToo(["crm"])).toBe("crm is also in your own setup. While it is off under MCP, chats start your own.");
+    expect(ownToo(["crm", "wiki"])).toContain("crm, wiki are also in your own setup.");
   });
 
   it("says when leaving one out saves nothing", () => {

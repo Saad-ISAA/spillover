@@ -128,6 +128,8 @@ spillover folder servers ~/Code/site --reset                  # follow the folde
 - Nothing is left out until you choose it. The nearest folder with a choice counts, for new, resumed and moved chats. Open chats keep their servers until they restart.
 - Your tool servers stay set up. Hooks keep working, but one that uses a left-out server's tools won't find them: Spillover warns when a hook names the server or its plugin has hooks.
 - It adds the names to the `deniedMcpServers` of the settings the chat starts with, and keeps every setting already passed there. It needs Claude Code 2.1.195 or newer. When it can't be done safely, the chat starts with every server and Health says why.
+- Spillover's own MCP servers are not in this list: which of those a folder gets is chosen under *MCP* (`spillover mcp folder`). When your own setup has a server of the same name, chats start yours while Spillover's is off, and both places say so.
+- A settings file given with `--settings` is copied, owner-only, for as long as its chat runs. No copy is made when the file may hold a key.
 - The setting is in `~/.spillover/folder-servers.json` (owner-only, names only).
 
 ### Auto, caps and resuming

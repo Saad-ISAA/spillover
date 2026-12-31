@@ -111,6 +111,8 @@ export interface FolderServersAnswer {
   choice?: LeftOutServers;
   servers: ToolServer[];
   problem?: string;
+  /** That Spillover's MCP servers are chosen under MCP, not here. */
+  underMcp?: string;
 }
 
 export interface AutoAccounts {
@@ -303,6 +305,8 @@ export interface McpFolder {
   on: string[];
   /** The folder has its own choice instead of the defaults. */
   custom: boolean;
+  /** Of Spillover's servers, those the folder's normal setup has too: turned off, that one starts instead. */
+  alsoOwn?: string[];
 }
 
 export interface McpCandidate {

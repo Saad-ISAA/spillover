@@ -106,6 +106,8 @@ instead; the existing login must be kept.
       nothing ticked. Tick one that runs on this computer and save. A new chat there does not list it
       in `/mcp`, and its process is not running; a chat in another folder still has it.
 - [ ] A chat that was open keeps its servers until it restarts. A resumed one follows the choice.
+- [ ] Spillover's MCP servers are not in the list, and a line says they are chosen under MCP. One your
+      own setup has too is named there and at the end of the folder's *MCP* menu.
 - [ ] A server that hooks use, or whose plugin has hooks, warns before it is left out. Cancel changes
       nothing.
 - [ ] *Follow the folders above* returns the folder to what the folder above it has.
