@@ -72,7 +72,7 @@
 
   <div class="scroll">
     <div class="content">
-      {#if app.banner || editorWarning || terminalsWarning || stale > 0}
+      {#if app.banner || app.trouble || editorWarning || terminalsWarning || stale > 0}
         <div class="col" style="gap:6px">
           <BannerView />
           {#if stale > 0}

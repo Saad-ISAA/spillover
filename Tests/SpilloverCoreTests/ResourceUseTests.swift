@@ -228,4 +228,56 @@ final class ResourceUseTests: XCTestCase {
             if let got, let expected { XCTAssertEqual(got, expected, accuracy: 0.0005, s) }
         }
     }
+
+    /// Shorter, then longer than ever: the short one must not be forgotten in between.
+    func testATranscriptThatShrinksAndGrowsAgainIsCountedRight() throws {
+        let box = try Sandbox()
+        let since = Date(timeIntervalSince1970: 0)
+        let file = try chat(box, 1, (0..<20).map { usage("a\($0)", 100) })
+        func total() -> Int { LocalUsageScanner(env: box.env).scan(profile: .builtInDefault(), since: since).total.input }
+        XCTAssertEqual(total(), 2000)
+        // In place, as a program that cuts it short does: the same file.
+        let h = try FileHandle(forWritingTo: file)
+        try h.truncate(atOffset: 0)
+        try h.write(contentsOf: Data((usage("b0", 7) + "\n").utf8))
+        try h.close()
+        XCTAssertEqual(total(), 7)
+        for n in 1..<40 { try append(usage("b\(n)", 7), to: file) }
+        XCTAssertEqual(total(), 280)
+    }
+
+    func testAnIndexCutShortWhileItIsUsedDoesNoHarm() throws {
+        let box = try Sandbox()
+        let env = box.env
+        let logs = box.home.appendingPathComponent(".claude/projects")
+        _ = try chat(box, 1, (0..<2000).map { usage("a\($0)", 1) })
+        _ = LocalUsageScanner(env: env).scan(profile: .builtInDefault(), since: Date(timeIntervalSince1970: 0))
+        let (file, _) = LocalUsageScanner.indexURLs(root: env.paths.root, logs: logs)
+        let index = try XCTUnwrap(UsageIndex.load(file))
+        let h = try FileHandle(forWritingTo: file)
+        try h.truncate(atOffset: 0)
+        try h.close()
+        var sum = 0
+        for e in index.entries.values { index.forEachRecord(of: e) { sum += Int($0.input) } }
+        XCTAssertEqual(sum, 2000)
+    }
+
+    /// A new link to an old transcript is as recent as the link.
+    func testALinkCountsAsChangedWhenItOrItsTargetWas() throws {
+        let box = try Sandbox()
+        let target = try box.write("elsewhere/\(id(1)).jsonl", limit + "\n")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60 * 86400)], ofItemAtPath: target.path)
+        _ = try chat(box, 2, [prompt])
+        let link = box.home.appendingPathComponent(".claude/projects/-p2/\(id(1)).jsonl")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        func age() throws -> Double {
+            let found = try XCTUnwrap(TranscriptFiles.main(in: box.home.appendingPathComponent(".claude/projects").path).first { $0.name == id(1) })
+            return Date().timeIntervalSince1970 - Double(found.stamp.modified) / 1e9
+        }
+        XCTAssertLessThan(try age(), 3600)
+        XCTAssertEqual(scan(box).stopped, [id(1)])
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 86400)], ofItemAtPath: target.path)
+        XCTAssertLessThan(try age(), 0, "the target's date when that is later")
+    }
+
 }

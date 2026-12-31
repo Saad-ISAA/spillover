@@ -80,7 +80,11 @@ enum TranscriptFiles {
             if e.name.hasSuffix(".jsonl"), e.kind != .folder {
                 var st = stat()
                 guard stat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
-                out.append(Found(path: path, name: String(e.name.dropLast(6)), stamp: FileStamp(st)))
+                var stamp = FileStamp(st)
+                // A link counts as changed when it or its target was, whichever is later.
+                var link = stat()
+                if e.kind == .other, lstat(path, &link) == 0 { stamp.modified = max(stamp.modified, FileStamp(link).modified) }
+                out.append(Found(path: path, name: String(e.name.dropLast(6)), stamp: stamp))
             } else if deep, e.kind != .file {
                 // Links to folders are not followed below the top, so nothing is listed twice.
                 var st = stat()

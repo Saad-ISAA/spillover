@@ -5,7 +5,7 @@ import Foundation
 /// working directory and a hash of its id. Transcripts are named by a hash of their path. No
 /// message content.
 ///
-/// A flat file of fixed-size numbers, mapped rather than decoded: a year of heavy use is a few
+/// A flat file of fixed-size numbers, used as it is rather than decoded: a year of heavy use is a few
 /// hundred thousand messages, and turning those into objects on every scan took most of its time
 /// and memory. A file that is damaged, or that others could write, counts as no index.
 struct UsageIndex {
@@ -83,7 +83,8 @@ struct UsageIndex {
 
     static func load(_ url: URL) -> UsageIndex? {
         guard SafeFS.trustProblem(url, name: "the index") == nil,
-            let data = try? Data(contentsOf: url, options: .alwaysMapped), data.count >= headerSize, data.starts(with: magic)
+            // Read, not mapped: cut short by another program while mapped, it would end this process.
+            let data = try? Data(contentsOf: url), data.count >= headerSize, data.starts(with: magic)
         else { return nil }
         var index = UsageIndex()
         let ok = data.withUnsafeBytes { raw -> Bool in

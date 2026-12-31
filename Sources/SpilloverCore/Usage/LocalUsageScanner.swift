@@ -119,16 +119,21 @@ public struct LocalUsageScanner {
                 let (key, file) = changed[i]
                 // A log that only grew is read from where the last scan stopped; anything else, from the start.
                 var entry = UsageIndex.Entry(stamp: file.stamp)
+                // Not the log the index knew: until that is saved, the log growing back past its old
+                // size would look like one that only grew.
+                var startsOver = known[key] != nil
                 if var old = known[key], file.stamp.size >= old.stamp.size, old.offset <= file.stamp.size,
                     old.stamp.inode == 0 || (old.stamp.inode == file.stamp.inode && old.stamp.device == file.stamp.device)
                 {
                     old.stamp = file.stamp
                     entry = old
+                    startsOver = false
                 }
                 guard let read = TranscriptUsageReader.read(file.path, from: entry.offset) else { continue }
                 lock.lock()
                 entry.added += read.lines.map { index.record($0) }
                 bytes += read.end - entry.offset
+                if startsOver { worthSaving = true }
                 entry.offset = read.end
                 index.entries[key] = entry
                 lock.unlock()

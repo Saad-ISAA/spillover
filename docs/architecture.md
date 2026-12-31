@@ -252,7 +252,15 @@ is hidden, because moving and resuming chats and the login warnings depend on it
 nothing while it is closed, gets the main window's last answer when it opens and a new one right
 after. A question is never started while the same one is running, and a change is always followed by
 a question that started after it. Token totals are counted when the main window is open, at most ten
-minutes old.
+minutes old. The main window tells an open panel what it knows every round; a panel that hears nothing
+for 75 seconds asks for itself. Which of two states is newer goes by when it was asked for, not by the
+time of day.
+
+The repeated questions have a time limit (`limits.ts`), several times what a slow one needs. One that
+is over it is ended and reaped (`run.rs`), the next round asks again, and both windows say so in one
+line until it works. They only read, or save in one step, so nothing is left half done. One that can't
+be ended is not started a second time. Commands that change something or that someone waits for have no
+limit; `chats resume` is left to finish while the other due chats go on after five minutes.
 
 ## Moving a chat to another account
 

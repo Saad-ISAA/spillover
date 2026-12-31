@@ -13,7 +13,14 @@
   of folders instead of once per folder; a change to them still counts at once. This makes `status`
   and `route list` faster too.
 - `usage` keeps what it read in a compact file that it no longer has to decode as a whole, and reads
-  long chats piece by piece. The earlier file is taken over by the first run after the update.
+  long chats piece by piece. The earlier file is taken over by the first run after the update. A chat
+  whose file got shorter and then longer again is counted right.
+- The desktop app stops a question it repeats that never answers (after 5 minutes; logins 10, token
+  totals 45), says so in one line, and asks again. Before, one that hung ended automatic moves and
+  resumes without a word. Commands that change something are never cut off; a chat that takes long to
+  resume no longer holds up the others.
+- The panel asks for itself when the main window is not heard any more, shows at once which chats can
+  continue, and keeps updating after the computer's clock was set back.
 
 ## 0.1.33 (2026-12-30)
 

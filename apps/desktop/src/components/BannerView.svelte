@@ -13,6 +13,7 @@
     {/snippet}
   </Notice>
 {/if}
+{#if app.trouble}<Notice icon="clock" tone="neutral" text={app.trouble} />{/if}
 
 <style>
   .x { background: none; border: 0; padding: 0; color: var(--faint); display: flex; }
