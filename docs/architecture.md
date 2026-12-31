@@ -27,6 +27,7 @@ second implementation appears.
 | Canonical paths | `Routing/PathNormalizer.swift` | used by every comparison |
 | Which folder a route covers | `Routing/RouteTable.swift` | `testOnlyRouteTableMatchesFolders` |
 | What a folder's chats run on | `Routing/FolderModels.swift` (`folder-models.json`), applied only by `LaunchPlanner` | `FolderModelsTests` |
+| Which tool servers a folder's chats start without | `Routing/FolderServers.swift` (`folder-servers.json`), names from `Profiles/ToolServers.swift`, applied only by `LaunchPlanner` through `Launch/LeftOutServers.swift` | `FolderServersTests`, `scripts/left-out-servers-check.py` (real Claude Code) |
 | What the ops bot's chats can use | `McpServer/OpsLimit.swift`, applied by `LaunchPlanner`, checked by `mcp-server --act` | `OpsLimitTests`, `scripts/ops-limit-check.py` (real Claude Code) |
 | Which account a folder gets | `Routing/Resolver.swift` | the launcher, CLI and app all call it |
 | Owner-only files and atomic writes | `Security/SafeFS.swift` | permission tests |
@@ -214,7 +215,7 @@ All under `~/.spillover` (override with `SPILLOVER_HOME`), directories `0700`, f
 written atomically:
 
 ```text
-profiles.json  routes.json  folder-models.json  install-manifest.json  prices.json (user-provided)
+profiles.json  routes.json  folder-models.json  folder-servers.json  install-manifest.json  prices.json (user-provided)
 profiles/<id>/        isolated Claude config directories
 bin/                  spillover-launch, spillover
 shims/claude          symlink to the launcher (PATH shim)

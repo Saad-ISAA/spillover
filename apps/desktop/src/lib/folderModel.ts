@@ -33,7 +33,7 @@ export function folderModelArgs(folder: string, id: string | undefined, accepted
 
 /** The folders with a setting of their own (an account or a model), and the other recent ones. */
 export function listedFolders(folders: Folder[]): { set: Folder[]; recent: Folder[] } {
-  const own = (f: Folder) => f.assigned || f.runsOn?.setOn === f.path;
+  const own = (f: Folder) => f.assigned || f.runsOn?.setOn === f.path || !!f.leftOutServers?.own;
   return { set: folders.filter(own), recent: folders.filter((f) => f.recent && !own(f)) };
 }
 

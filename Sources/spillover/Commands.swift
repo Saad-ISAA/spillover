@@ -200,6 +200,7 @@ struct Commands {
             }
             let on = logins.serverNames(for: folder)
             Out.line(on.isEmpty ? "Chats here get no Spillover MCP servers." : "Chats here get: " + on.joined(separator: ", "))
+            if let own = logins.folderServers([folder]).first?.alsoOwn { Out.line(ToolServers.ownToo(own)) }
         case "everywhere":
             guard let value = args.positional(3), ["on", "off"].contains(value) else {
                 throw CLIError.usage("spillover mcp everywhere <name> on|off")

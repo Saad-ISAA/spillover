@@ -12,13 +12,14 @@ import { fmt } from "./fmt";
 import { orcaChangeResult } from "./orca";
 import { connectArgs, connectResult, moveResult } from "./connections";
 import { autoArgs } from "./autoAccounts";
+import { OPEN_CHATS, leaveOutArgs } from "./folderServers";
 import { folderAccountsArgs, folderModelArgs } from "./folderModel";
 import { refreshedElsewhere } from "./limitsRefresh";
 import { resumesAutomatically, resumesDueChats } from "./autoResume";
 import { askTab, dropTab, newTab, tabAnswer, tabArgs, tabFolders, takeTab, type FolderTabState } from "./folderTab";
 import type {
   Account, DelegateGatewayStatus, DelegateUsageRow, HealthCheck, Login, MoveReport, PrepareReport, Resolution, ResumeCheck, ResumeReport, RunsOn, Section, SharingItem, StateReport, TierAccounts, UsageSummary,
-  MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool,
+  MediaKind, MediaResult, OrcaStatus, ConnectionReport, ConnectionTool, FolderServersAnswer,
 } from "./types";
 
 interface CliOutput { ok: boolean; code: number; stdout: string; stderr: string; timedOut?: boolean }
@@ -863,6 +864,16 @@ class AppState {
     return this.change(folderAccountsArgs(folder, accounts), accounts === "any"
       ? `${fmt.folderName(folder)}: chats may start on any switched-on account. A chat's history stays on the account that ran it.`
       : `${fmt.folderName(folder)}: new chats follow this.`);
+  }
+
+  /** The tool servers a folder's chats would get, and which are left out. */
+  async folderServers(folder: string): Promise<FolderServersAnswer | undefined> {
+    try { return await cliJSON<FolderServersAnswer>(["folder", "servers", folder, "--json"]); } catch { return undefined; }
+  }
+
+  /** Chats in the folder start without these; undefined follows the folders above again. */
+  leaveOutServers(folder: string, names: string[] | undefined) {
+    return this.change(leaveOutArgs(folder, names), `${fmt.folderName(folder)}: new chats follow this. ${OPEN_CHATS}`);
   }
 
   /** What any folder's chats run on (for a folder the state does not list). */

@@ -1,7 +1,8 @@
 <script lang="ts">
   // Which MCP servers a folder's chats get: a checkbox per server, applied as soon as it is ticked.
   import { app } from "../lib/app.svelte";
-  import Dropdown, { action, divider, type DropdownItem } from "./Dropdown.svelte";
+  import { ownToo } from "../lib/folderServers";
+  import Dropdown, { action, divider, note, type DropdownItem } from "./Dropdown.svelte";
 
   let { folder }: { folder: string } = $props();
 
@@ -23,6 +24,8 @@
   <Dropdown title={label} look="chip" help="Choose which MCP servers chats in this folder get" items={() => {
     const items: DropdownItem[] = servers.map((s) => action(s.name, () => toggle(s.name), on.has(s.name)));
     if (entry?.custom) items.push(divider, action("Use defaults", () => void app.mcp(["folder", folder, "--reset"])));
+    const own = ownToo(entry?.alsoOwn);
+    if (own) items.push(divider, note(own));
     return items;
   }} />
 {/if}

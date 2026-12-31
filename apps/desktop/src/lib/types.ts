@@ -84,6 +84,35 @@ export interface Folder {
   runsOn?: RunsOn;
   /** The accounts Auto is limited to here; missing when Auto may use every account. */
   autoAccounts?: AutoAccounts;
+  /** The tool servers its chats start without; missing when nothing is chosen here or above. */
+  leftOutServers?: LeftOutServers;
+}
+
+export interface LeftOutServers {
+  leaveOut: string[];
+  /** The folder the choice is set on. */
+  setOn: string;
+  /** Set on the folder itself. */
+  own: boolean;
+}
+
+/** A tool server's name and where it comes from; never its settings. */
+export interface ToolServer {
+  name: string;
+  /** Missing for one left out earlier that is not set up here now. */
+  from?: string;
+  /** Every chat starts a process for it. */
+  process: boolean;
+  warning?: string;
+}
+
+export interface FolderServersAnswer {
+  folder: string;
+  choice?: LeftOutServers;
+  servers: ToolServer[];
+  problem?: string;
+  /** That Spillover's MCP servers are chosen under MCP, not here. */
+  underMcp?: string;
 }
 
 export interface AutoAccounts {
@@ -276,6 +305,8 @@ export interface McpFolder {
   on: string[];
   /** The folder has its own choice instead of the defaults. */
   custom: boolean;
+  /** Of Spillover's servers, those the folder's normal setup has too: turned off, that one starts instead. */
+  alsoOwn?: string[];
 }
 
 export interface McpCandidate {
@@ -556,6 +587,8 @@ export interface StateReport {
   folders: Folder[];
   /** Why the folders' models can't be read: every folder then runs Claude as usual. */
   folderModelsProblem?: string;
+  /** Why the tool servers folders leave out can't be read: chats then start with all of them. */
+  folderServersProblem?: string;
   folderModelChoices?: FolderModelChoice[];
   sessions: Session[];
   openWindows: OpenWindow[];

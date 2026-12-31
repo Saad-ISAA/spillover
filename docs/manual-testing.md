@@ -100,6 +100,18 @@ instead; the existing login must be kept.
       one runs on the tier's Claude model, and the page says why.
 - [ ] *Follow the folders above* returns the folder to what the folder above it has.
 
+## 11a. A folder's tool servers
+
+- [ ] *Folders & bots* → a folder's account menu → *Leave out tool servers…*: your servers by name,
+      nothing ticked. Tick one that runs on this computer and save. A new chat there does not list it
+      in `/mcp`, and its process is not running; a chat in another folder still has it.
+- [ ] A chat that was open keeps its servers until it restarts. A resumed one follows the choice.
+- [ ] Spillover's MCP servers are not in the list, and a line says they are chosen under MCP. One your
+      own setup has too is named there and at the end of the folder's *MCP* menu.
+- [ ] A server that hooks use, or whose plugin has hooks, warns before it is left out. Cancel changes
+      nothing.
+- [ ] *Follow the folders above* returns the folder to what the folder above it has.
+
 ## 12. The Orca panel follows the focused workspace
 
 You need a Mac with the Orca desktop app and Spillover, and a second computer, `user@host`, that runs

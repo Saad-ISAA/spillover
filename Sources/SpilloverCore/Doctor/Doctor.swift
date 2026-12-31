@@ -33,6 +33,17 @@ public struct Doctor {
                     id: "folder-models", title: "Folder models", status: .failure,
                     detail: "folder-models.json can't be used (\(problem)). Until it is fixed or removed, every folder runs Claude as usual."))
         }
+        if let problem = FolderServers(env: env).problem {
+            checks.append(
+                HealthCheck(
+                    id: "folder-servers", title: "Tool servers", status: .warning,
+                    detail: "\(FolderServers.fileName) can't be used (\(problem)). Until it is fixed or removed, chats start with every tool server."))
+        }
+        checks += LeftOutServers.problems(env: env).map {
+            HealthCheck(
+                id: "folder-servers:\($0.folder)", title: "Tool servers in \($0.folder)", status: .warning,
+                detail: "The last chat there started with every tool server, because \($0.why).")
+        }
         checks += editorChecks()
         checks += shimChecks()
         checks += loginChangeChecks(profiles: profiles)

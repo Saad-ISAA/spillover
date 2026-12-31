@@ -39,6 +39,9 @@ final class AppModel: ObservableObject {
     @Published var routes: [Route] = []
     /// Folders with a model of their own (`FolderModels`), and why they can't be read.
     @Published var folderModels: [FolderModels.Choice] = []
+    /// The tool servers folders leave out, and why they can't be read.
+    @Published var folderServers = FolderServers.Choices.none
+    @Published var folderServersProblem: String?
     @Published var folderModelsProblem: String?
     @Published var routesProblem: String?
     @Published var snapshots: [String: UsageSnapshot] = [:]
@@ -207,10 +210,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Folders with an account or a model of their own.
+    /// Folders with an account, a model or left-out tool servers of their own.
     var ownFolders: [String] {
-        let assigned = routes.map(\.folder)
-        return assigned + folderModels.map(\.folder).filter { !assigned.contains($0) }
+        (routes.map(\.folder) + folderModels.map(\.folder) + folderServers.folders).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     /// Folders the Folders page lists: those, then the recent ones.
@@ -495,6 +497,8 @@ final class AppModel: ObservableObject {
         }
         folderModels = FolderModels(env: env).all()
         folderModelsProblem = FolderModels(env: env).problem
+        folderServers = FolderServers(env: env).choices()
+        folderServersProblem = FolderServers(env: env).problem
         let installer = VSCodeInstaller(env: env)
         var editors: [Editor: InstallStatus] = [:]
         for e in Editor.allCases { editors[e] = installer.status(of: e) }
@@ -852,6 +856,18 @@ final class AppModel: ObservableObject {
             if let choice { try FolderModels(env: env).set(folder: folder, to: choice) } else { try FolderModels(env: env).reset(folder: folder) }
             refreshLocal()
             show(.success, "\((folder as NSString).lastPathComponent): new chats there and in the folders below it follow this. \(FolderModels.runningChats)")
+        } catch {
+            show(.error, error.localizedDescription)
+        }
+    }
+
+    /// Chats in the folder start without these tool servers; nil follows the folders above again.
+    func leaveOutServers(_ names: [String]?, folder: String) {
+        do {
+            let store = FolderServers(env: env)
+            if let names { try store.set(folder: folder, leaveOut: names) } else { try store.reset(folder: folder) }
+            refreshLocal()
+            show(.success, "\((folder as NSString).lastPathComponent): new chats follow this. \(FolderServers.runningChats)")
         } catch {
             show(.error, error.localizedDescription)
         }

@@ -342,15 +342,17 @@ struct AccountMenu: View {
     @EnvironmentObject var model: AppModel
     let folder: String
     @State private var auto: AutoAccountsSheet.Target?
+    @State private var leavingOut: LeaveOutServersSheet.Target?
 
     var body: some View {
         let exact = model.exactRoute(for: folder)
+        let leftOut = model.folderServers.choice(for: folder)
         let resolution = model.resolution(for: folder)
         let inherited = { (route: Route) in model.routes.contains { $0.folder == route.folder } }
         Dropdown(
             title: Self.chipText(exact: exact, resolution: resolution, defaultName: model.defaultName, inherited: inherited),
             look: .chip,
-            help: Self.helpText(exact: exact, resolution: resolution, limited: Resolver(env: model.env).autoAccounts(cwd: folder))
+            help: Self.helpText(exact: exact, resolution: resolution, limited: Resolver(env: model.env).autoAccounts(cwd: folder)) + Self.leftOutText(leftOut)
         ) {
             var items: [DropdownItem] = model.profiles.filter { !$0.isDefault }.map { p in
                 .action(p.displayName, checked: exact?.profileId == p.id) {
@@ -368,9 +370,22 @@ struct AccountMenu: View {
                 items.append(.divider)
                 items.append(.action("Remove assignment") { model.unassign(folder: folder) })
             }
+            // The ops bot's chats have only Spillover's tools already.
+            if !OpsLimit.applies(to: folder, env: model.env) {
+                let count = leftOut?.leaveOut.count ?? 0
+                items.append(.divider)
+                items.append(.action("Leave out tool servers\(count > 0 ? " (\(count))" : "")…") { leavingOut = .init(folder: folder) })
+            }
             return items
         }
         .sheet(item: $auto) { AutoAccountsSheet(folder: $0.folder) }
+        .sheet(item: $leavingOut) { LeaveOutServersSheet(folder: $0.folder) }
+    }
+
+    /// Which tool servers chats start without, after the account's help text.
+    static func leftOutText(_ choice: FolderServers.Choice?) -> String {
+        guard let choice, !choice.leaveOut.isEmpty else { return "" }
+        return " Chats start without these tool servers: \(choice.leaveOut.joined(separator: ", "))\(choice.own ? "" : " (from \(Fmt.shortFolder(choice.setOn)))")."
     }
 
     /// `inherited` says whether a route comes from an assigned folder above (rather than from the
@@ -490,6 +505,102 @@ struct AutoAccountsSheet: View {
         .onAppear {
             start = (try? RouteStore(env: model.env).autoChoice(for: folder)) ?? nil
             ticked = Set(model.profiles.map(\.id).filter { start?.accounts.contains($0) ?? true })
+        }
+    }
+}
+
+/// Which tool servers a folder's chats start without; a ticked one is left out.
+struct LeaveOutServersSheet: View {
+    struct Target: Identifiable {
+        let folder: String
+        var id: String { folder }
+    }
+
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let folder: String
+    @State private var out: Set<String> = []
+    @State private var servers: [ToolServers.Server]?
+    @State private var underMcp: String?
+
+    private func origin(_ s: ToolServers.Server) -> String {
+        guard let from = s.from else { return "Not set up here now" }
+        return from.prefix(1).uppercased() + from.dropFirst() + (s.process ? "" : " · remote, so leaving it out saves no memory")
+    }
+
+    private func meta(_ text: String, _ color: Color) -> some View {
+        Text(text).font(TypeScale.meta).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        let choice = model.folderServers.choice(for: folder)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Leave out tool servers in \(Fmt.folderName(folder))").font(TypeScale.section)
+                Text("Chats started here, and in the folders below, run without the ticked ones. That saves the memory of their processes; chats there can't use their tools.")
+                    .font(TypeScale.body).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem = model.folderServersProblem {
+                meta("The file with the saved choices can't be used (\(problem)), so chats start with every tool server.", Ink.warning)
+            }
+            if let servers {
+                if servers.isEmpty { Text("No tool servers are set up for this folder.").font(TypeScale.body).foregroundStyle(Ink.muted) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(servers, id: \.name) { s in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Toggle(s.name, isOn: Binding(
+                                    get: { out.contains(s.name) },
+                                    set: { on in if on { out.formUnion([s.name]) } else { out.subtract([s.name]) } }))
+                                    .toggleStyle(.checkbox)
+                                meta(origin(s), Ink.faint).padding(.leading, 20)
+                                if out.contains(s.name), let warning = s.warning { meta(warning, Ink.warning).padding(.leading, 20) }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Clear of a scroll bar that is always shown.
+                    .padding(.trailing, 14)
+                }
+                .frame(maxHeight: 360)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                meta("Reading the folder's tool servers…", Ink.faint)
+            }
+            if let underMcp { meta(underMcp, Ink.muted) }
+            if let choice, !choice.own {
+                meta("This folder follows \(Fmt.shortFolder(choice.setOn)). Saving gives it a choice of its own.", Ink.muted)
+            }
+            meta("Chats already open keep their tool servers until you restart them.", Ink.muted)
+            HStack {
+                if choice?.own == true {
+                    Button("Follow the folders above") {
+                        model.leaveOutServers(nil, folder: folder)
+                        dismiss()
+                    }
+                    .buttonStyle(LinkButtonStyle())
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle())
+                Button("Save") {
+                    model.leaveOutServers(out.sorted(), folder: folder)
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle()).disabled(servers == nil || model.folderServersProblem != nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .background(Ink.sheet)
+        .task {
+            let env = model.env, folder = folder, chosen = model.folderServers.choice(for: folder)?.leaveOut ?? []
+            out = Set(chosen)
+            let read = await Task.detached(priority: .userInitiated) {
+                let all = ToolServers(env: env)
+                return (servers: all.list(for: folder, chosen: chosen), underMcp: all.underMcp(for: folder))
+            }.value
+            underMcp = read.underMcp
+            servers = read.servers
         }
     }
 }
